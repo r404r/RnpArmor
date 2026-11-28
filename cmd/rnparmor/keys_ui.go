@@ -197,7 +197,7 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 				s.viewSubkeyCard(c, k.HasSecret, sub)
 			}
 
-			ui.Row(c).Gap(8).Padding(8, 0, 0, 0).Children(func() {
+			ui.Row(c).Gap(8).Wrap().Padding(8, 0, 0, 0).Children(func() {
 				if rnpButton(c, s.tr("btn.copy_public")).Clicked() {
 					s.run("action.copy_public", s.copyPublicKey)
 				}
@@ -209,7 +209,7 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 				}
 			})
 			if k.HasSecret {
-				ui.Row(c).Gap(8).Children(func() {
+				ui.Row(c).Gap(8).Wrap().Children(func() {
 					if rnpButton(c, s.tr("btn.export_secret_asc")).Clicked() {
 						s.exportArmored("secret")
 					}
