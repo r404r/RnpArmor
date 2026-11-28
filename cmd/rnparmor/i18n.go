@@ -1604,6 +1604,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "可选。留空则不使用口令保护",
 		LangJA: "任意。空欄ならパスフレーズによる保護を行いません",
 	},
+	"placeholder.cert_pass_required": {
+		LangEN: "Required to unlock the signing key",
+		LangZH: "必填，用于解锁签名钥匙",
+		LangJA: "必須。署名鍵を解錠します",
+	},
 	"desc.pass_unprotected": {
 		LangEN: "Both fields are empty. An unprotected secret key will be generated and stored unencrypted.",
 		LangZH: "两项均为空。将生成无口令保护的私钥，并以未加密形式保存。",

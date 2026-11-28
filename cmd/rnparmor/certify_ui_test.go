@@ -51,6 +51,37 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 	if Tr(LangZH, "placeholder.confirm_pass") != "再次输入口令，两项都留空则不设口令" {
 		t.Fatal("new-key passphrase sentence changed")
 	}
+	if Tr(LangEN, "placeholder.pass_required") != "Required to unlock the primary secret key and protect the new subkey" {
+		t.Fatal("subkey passphrase placeholder changed")
+	}
+	if Tr(LangEN, "placeholder.cert_pass_required") != "Required to unlock the signing key" ||
+		Tr(LangZH, "placeholder.cert_pass_required") != "必填，用于解锁签名钥匙" ||
+		Tr(LangJA, "placeholder.cert_pass_required") != "必須。署名鍵を解錠します" {
+		t.Fatal("certify passphrase placeholder")
+	}
+	banned := []string{"subkey", "子密钥", "副鍵"}
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		cases := []struct {
+			pass      string
+			protected bool
+			wantKey   string
+		}{
+			{"", true, "placeholder.cert_pass_required"},
+			{"session", true, "placeholder.pass_reuse"},
+			{"", false, "placeholder.pass_optional_unprotected"},
+		}
+		for _, tc := range cases {
+			got := certPassPlaceholder(&uiState{langIdx: LangIndex(lang), passphrase: tc.pass}, tc.protected)
+			if got != Tr(lang, tc.wantKey) {
+				t.Fatalf("%s placeholder %q, want %s", lang, got, tc.wantKey)
+			}
+			for _, word := range banned {
+				if strings.Contains(got, word) {
+					t.Fatalf("%s certify placeholder %q contains %q", lang, got, word)
+				}
+			}
+		}
+	}
 	if certLevelIDs()[0] != rnp.CertGeneric {
 		t.Fatal("default level is not generic")
 	}

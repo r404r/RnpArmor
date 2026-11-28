@@ -9,6 +9,16 @@ import (
 	"github.com/r404r/RnpArmor/internal/rnp"
 )
 
+func certPassPlaceholder(s *uiState, signerProtected bool) string {
+	if !signerProtected {
+		return s.tr("placeholder.pass_optional_unprotected")
+	}
+	if s.passphrase != "" {
+		return s.tr("placeholder.pass_reuse")
+	}
+	return s.tr("placeholder.cert_pass_required")
+}
+
 func certLevelIDs() []string {
 	return []string{rnp.CertGeneric, rnp.CertPositive, rnp.CertPersona, rnp.CertCasual}
 }
@@ -256,7 +266,7 @@ func (s *uiState) viewCertifyPick(c *ui.Context, levelIDs []string) {
 	if s.certSigner != "" {
 		protected := s.signerProtected(s.certSigner)
 		ui.Text(c, s.tr("label.session_pass")).Bold()
-		s.passphraseRow(c, &s.certPass, &s.certShowPass, subkeyPassPlaceholder(s, protected))
+		s.passphraseRow(c, &s.certPass, &s.certShowPass, certPassPlaceholder(s, protected))
 	}
 	ui.Row(c).Gap(8).Wrap().Children(func() {
 		if rnpPrimaryButton(c, s.tr("btn.cert_review")).Clicked() {
