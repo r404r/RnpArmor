@@ -45,6 +45,9 @@ func (s *uiState) viewKeys(c *ui.Context) {
 			if rnpButton(c, s.tr("btn.refresh")).Clicked() {
 				s.run("action.list_keys", s.reloadKeys)
 			}
+			if rnpButton(c, s.tr("btn.search_keyserver")).Clicked() {
+				s.openKeyserverSearch()
+			}
 			s.workspaceChooser(c)
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -200,6 +203,9 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 				}
 				if rnpButton(c, s.tr("btn.export_public_asc")).Clicked() {
 					s.exportArmored("public")
+				}
+				if rnpButton(c, s.tr("btn.publish_public")).Clicked() {
+					s.openKeyserverPublish()
 				}
 			})
 			if k.HasSecret {
@@ -472,6 +478,9 @@ func (s *uiState) openChild(title string, width, height int, content func(*ui.Co
 		win.SetMenu(nil)
 	}
 	win.OnClosed(func() {
+		if slot == &s.ksWin {
+			s.ksToken = ""
+		}
 		if *slot == win {
 			*slot = nil
 		}

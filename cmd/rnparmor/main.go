@@ -144,6 +144,20 @@ type uiState struct {
 	importBytes          []byte
 	closeImportOnSuccess bool
 
+	// Keyserver dialog state. ksToken is the keys.openpgp.org verify
+	// token for this window only. It is not part of the config file.
+	ksWin       *mygo.Window
+	ksSearchWin *mygo.Window
+	ksServer    int
+	ksQuery     string
+	ksHits      []ksHit
+	ksEmails    []ksEmailStatus
+	ksToken     string
+	ksErr       string
+	ksNote      string
+	ksBusy      bool
+	ksSearched  bool
+
 	exportPath string
 	exportKind string
 
@@ -323,6 +337,7 @@ func main() {
 			st.closeAddSubWindow()
 			st.closeExpiryWindow()
 			st.closeRevokeWindow()
+			st.closeKeyserverWindows()
 		})
 		st.mainWin = w
 		st.applyMainMenu()
@@ -444,6 +459,12 @@ func (s *uiState) setLang(l Lang) {
 	if s.revokeWin != nil && !s.revokeWin.IsDestroyed() {
 		s.revokeWin.SetTitle(s.tr("title.subkey_revoke"))
 	}
+	if s.ksWin != nil && !s.ksWin.IsDestroyed() {
+		s.ksWin.SetTitle(s.tr("title.publish_key"))
+	}
+	if s.ksSearchWin != nil && !s.ksSearchWin.IsDestroyed() {
+		s.ksSearchWin.SetTitle(s.tr("title.search_keyserver"))
+	}
 	s.invalidateAll()
 }
 
@@ -526,6 +547,12 @@ func (s *uiState) invalidateAll() {
 	}
 	if s.revokeWin != nil && !s.revokeWin.IsDestroyed() {
 		s.revokeWin.Invalidate()
+	}
+	if s.ksWin != nil && !s.ksWin.IsDestroyed() {
+		s.ksWin.Invalidate()
+	}
+	if s.ksSearchWin != nil && !s.ksSearchWin.IsDestroyed() {
+		s.ksSearchWin.Invalidate()
 	}
 }
 
@@ -930,6 +957,7 @@ type actionInput struct {
 	expirySeconds      uint32
 	revokeCode         string
 	revokeReason       string
+	ksServer           int
 }
 
 func (in actionInput) tr(key string) string {
@@ -964,6 +992,10 @@ type actionResult struct {
 	copyConcealed         bool
 	hasSelectSubkey       bool
 	selectSubkey          string
+	hasKeyserverArmor     bool
+	keyserverArmor        string
+	keyserverHost         string
+	keyserverLocale       string
 }
 
 type actionOutcome struct {
@@ -1009,6 +1041,7 @@ func (s *uiState) snapshot() actionInput {
 		expirySeconds:      s.expirySeconds,
 		revokeCode:         s.revokeCode,
 		revokeReason:       s.revokeReason,
+		ksServer:           s.ksServer,
 	}
 	if s.pendingEncSet {
 		in.encRecipients = s.pendingEncRecipients
@@ -1112,6 +1145,8 @@ func (s *uiState) applyUI(fn func()) {
 			addW := s.addSubWin
 			expW := s.expiryWin
 			revW := s.revokeWin
+			ksW := s.ksWin
+			ksSearch := s.ksSearchWin
 			closeNew := s.pendingCloseNew
 			closeImp := s.pendingCloseImport
 			closeAdd := s.pendingCloseAddSub
@@ -1142,6 +1177,12 @@ func (s *uiState) applyUI(fn func()) {
 			}
 			if revW != nil && !revW.IsDestroyed() {
 				revW.Invalidate()
+			}
+			if ksW != nil && !ksW.IsDestroyed() {
+				ksW.Invalidate()
+			}
+			if ksSearch != nil && !ksSearch.IsDestroyed() {
+				ksSearch.Invalidate()
 			}
 			if closeNew && newW != nil && !newW.IsDestroyed() {
 				newW.Close()
@@ -1246,6 +1287,10 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		if title == "action.revoke_key" {
 			s.revokeErr = s.lastErr
 		}
+		if title == "action.publish_key" {
+			s.ksBusy = false
+			s.ksErr = s.explainKS(out.err)
+		}
 		return
 	}
 	s.lastErr = ""
@@ -1271,6 +1316,13 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 	if title == "action.revoke_key" {
 		s.pendingCloseRevoke = true
 		s.resetRevokePassUI()
+	}
+	if title == "action.publish_key" && res.hasKeyserverArmor {
+		armor := res.keyserverArmor
+		host := res.keyserverHost
+		locale := res.keyserverLocale
+		res.keyserverArmor = ""
+		s.uploadPublishedArmor(host, locale, armor)
 	}
 }
 
