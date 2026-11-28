@@ -2043,4 +2043,174 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "文件任务已完成",
 		LangJA: "ファイル作業が完了しました",
 	},
+	"btn.publish_public": {
+		LangEN: "Publish Public Key",
+		LangZH: "发布公钥",
+		LangJA: "公開鍵を公開",
+	},
+	"btn.search_keyserver": {
+		LangEN: "Search Keyserver",
+		LangZH: "从公钥服务器搜索",
+		LangJA: "鍵サーバを検索",
+	},
+	"title.publish_key": {
+		LangEN: "Publish Public Key",
+		LangZH: "发布公钥",
+		LangJA: "公開鍵を公開",
+	},
+	"title.search_keyserver": {
+		LangEN: "Search Keyserver",
+		LangZH: "从公钥服务器搜索",
+		LangJA: "鍵サーバを検索",
+	},
+	"label.ks_server": {
+		LangEN: "Keyserver",
+		LangZH: "公钥服务器",
+		LangJA: "鍵サーバ",
+	},
+	"label.ks_uid": {
+		LangEN: "User ID",
+		LangZH: "用户名",
+		LangJA: "ユーザー名",
+	},
+	"label.ks_algo_unknown": {
+		LangEN: "Unknown",
+		LangZH: "未知",
+		LangJA: "不明",
+	},
+	"placeholder.ks_query": {
+		LangEN: "Email, fingerprint, or key ID",
+		LangZH: "邮箱、指纹或密钥编号",
+		LangJA: "メール、指紋、または鍵 ID",
+	},
+	"btn.ks_publish": {
+		LangEN: "Publish",
+		LangZH: "发布",
+		LangJA: "公開",
+	},
+	"btn.ks_search": {
+		LangEN: "Search",
+		LangZH: "搜索",
+		LangJA: "検索",
+	},
+	"btn.ks_import": {
+		LangEN: "Import",
+		LangZH: "导入",
+		LangJA: "インポート",
+	},
+	"btn.ks_download": {
+		LangEN: "Download",
+		LangZH: "下载",
+		LangJA: "ダウンロード",
+	},
+	"empty.ks_hits": {
+		LangEN: "No keys found.",
+		LangZH: "没有找到公钥。",
+		LangJA: "鍵は見つかりませんでした。",
+	},
+	"hint.ks_ubuntu": {
+		LangEN: "Publishing to keyserver.ubuntu.com cannot be undone. That server does not check email addresses, and other older servers may copy the key.",
+		LangZH: "发布到 keyserver.ubuntu.com 后不能撤销。这台服务器不验证邮箱，其他旧服务器也可能复制这把公钥。",
+		LangJA: "keyserver.ubuntu.com への公開は取り消せません。このサーバはメールを確認せず、他の古いサーバが鍵を複製することがあります。",
+	},
+	"hint.ks_ubuntu_done": {
+		LangEN: "Submitted to keyserver.ubuntu.com. This server does not send a confirmation email.",
+		LangZH: "已提交到 keyserver.ubuntu.com。这台服务器不发送确认信。",
+		LangJA: "keyserver.ubuntu.com に送信しました。このサーバは確認メールを送りません。",
+	},
+	"hint.ks_verify_email": {
+		LangEN: "Open the confirmation link in your inbox. Other people can search by that email only after you open it. This program cannot open the link for you.",
+		LangZH: "请到邮箱里点确认链接。点完之后，别人才能按这个邮箱搜到公钥。本程序不能替你点那个链接。",
+		LangJA: "受信箱の確認リンクを開いてください。開いてから、他の人がそのメールで検索できます。このプログラムが代わりにリンクを開くことはできません。",
+	},
+	"hint.ks_no_trust": {
+		LangEN: "Import does not mark this key as trusted.",
+		LangZH: "导入后不会自动标成可信任。",
+		LangJA: "インポートしても、この鍵を信頼済みにはしません。",
+	},
+	"dlg.ks_ubuntu_title": {
+		LangEN: "Publish to keyserver.ubuntu.com?",
+		LangZH: "发布到 keyserver.ubuntu.com？",
+		LangJA: "keyserver.ubuntu.com に公開しますか？",
+	},
+	"dlg.ks_import_title": {
+		LangEN: "Import this public key?",
+		LangZH: "导入这把公钥？",
+		LangJA: "この公開鍵をインポートしますか？",
+	},
+	"ks.status.unpublished": {
+		LangEN: "unpublished",
+		LangZH: "未公开",
+		LangJA: "未公開",
+	},
+	"ks.status.published": {
+		LangEN: "published",
+		LangZH: "已公开",
+		LangJA: "公開済み",
+	},
+	"ks.status.pending": {
+		LangEN: "pending",
+		LangZH: "待确认",
+		LangJA: "確認待ち",
+	},
+	"ks.status.revoked": {
+		LangEN: "revoked",
+		LangZH: "已吊销",
+		LangJA: "失効",
+	},
+	"err.ks_short_id": {
+		LangEN: "An 8-character short key ID is rejected because collisions are too easy. Use a 16-character key ID, a 40-character fingerprint, or an email address.",
+		LangZH: "8 位短密钥编号太容易撞车，已拒绝。请改用 16 位密钥编号、40 位指纹或邮箱。",
+		LangJA: "8 桁の短い鍵 ID は衝突しやすいので拒否しました。16 桁の鍵 ID、40 桁の指紋、またはメールを使ってください。",
+	},
+	"err.ks_bad_query": {
+		LangEN: "Enter an email address, a 16-character key ID, or a 40-character fingerprint.",
+		LangZH: "请输入邮箱、16 位密钥编号或 40 位指纹。",
+		LangJA: "メール、16 桁の鍵 ID、または 40 桁の指紋を入力してください。",
+	},
+	"err.ks_not_found": {
+		LangEN: "No key was found. On keys.openpgp.org an email stays hidden until the owner opens the confirmation link.",
+		LangZH: "没有找到公钥。在 keys.openpgp.org 上，邮箱若还没点过确认链接，也会显示为找不到。",
+		LangJA: "鍵は見つかりませんでした。keys.openpgp.org では、確認リンクを開くまでメールでは見つかりません。",
+	},
+	"err.ks_rate": {
+		LangEN: "The keyserver asked to slow down. Try again later.",
+		LangZH: "公钥服务器认为请求太频繁，请稍后再试。",
+		LangJA: "鍵サーバがリクエストが多すぎると返しました。しばらくしてから試してください。",
+	},
+	"err.ks_maintenance": {
+		LangEN: "The keyserver is down for maintenance.",
+		LangZH: "公钥服务器正在维护。",
+		LangJA: "鍵サーバはメンテナンス中です。",
+	},
+	"err.ks_too_large": {
+		LangEN: "The request or the response is larger than 1 MiB and was rejected.",
+		LangZH: "请求或响应超过 1 MiB，已拒绝。",
+		LangJA: "リクエストまたは応答が 1 MiB を超えたため拒否しました。",
+	},
+	"err.ks_secret": {
+		LangEN: "Upload refused because the text contains a private or secret key block.",
+		LangZH: "导出的文本里含有私钥块，已拒绝上传。",
+		LangJA: "秘密鍵ブロックが含まれているため、アップロードを拒否しました。",
+	},
+	"err.ks_not_public": {
+		LangEN: "Upload refused because the text is not a public key block.",
+		LangZH: "导出的文本不是公钥块，已拒绝上传。",
+		LangJA: "公開鍵ブロックではないため、アップロードを拒否しました。",
+	},
+	"err.ks_insecure": {
+		LangEN: "Refused a redirect away from HTTPS.",
+		LangZH: "已拒绝跳转到非 HTTPS 地址。",
+		LangJA: "HTTPS 以外への転送は拒否しました。",
+	},
+	"err.ks_network": {
+		LangEN: "The keyserver could not be reached.",
+		LangZH: "连不上公钥服务器。",
+		LangJA: "鍵サーバに接続できませんでした。",
+	},
+	"action.publish_key": {
+		LangEN: "Publish public key",
+		LangZH: "发布公钥",
+		LangJA: "公開鍵を公開",
+	},
 }

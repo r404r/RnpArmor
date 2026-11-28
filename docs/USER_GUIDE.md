@@ -205,6 +205,14 @@ Use this workspace as a master-detail key manager to browse your keyring folder,
    - **Crypto**: hash (`SHA256`, `SHA384`, `SHA512`, `SHA3-256`; UI tips recommend `SHA256` or `SHA512`) and symmetric cipher (`AES256`, `AES192`, `AES128`, `Camellia256`; UI tips recommend `AES256`).
 6. Click **`Generate Key`**.
 
+**Keyserver publish and search**
+
+- **`Publish Public Key`** sits next to **`Export Public (.asc)...`** on the key detail. Choose `keys.openpgp.org` (the default) or `keyserver.ubuntu.com`. Only HTTPS is used.
+- `keys.openpgp.org` uploads the public key and asks the server to email every address that is still unpublished. Open the link in that inbox before other people can search by the address. RnpArmor cannot open the link. The one-time verification token stays in memory for that window and is not written to the config file. Addresses that are already published or revoked are not asked again.
+- `keyserver.ubuntu.com` asks for confirmation first. That upload cannot be undone, the server does not check email, and older servers may copy the key. It does not send a confirmation message.
+- **`Search Keyserver`** on the keys page accepts an email, a 40-character fingerprint, or a 16-character key ID. An 8-character short key ID is rejected. `keys.openpgp.org` returns at most one exact match (a missing confirmation link is reported as not found). `keyserver.ubuntu.com` lists fingerprints and user IDs; the key block is downloaded only after you pick one.
+- Import shows the fingerprint, user ID, and algorithm, then writes the key into the current workspace only after you confirm. The key is not marked trusted. A response larger than 1 MiB is rejected, and a private-key block is never uploaded.
+
 **Non-clobbering Keyring Persistence:**
 
 - Read-only actions (**Open session**, **Refresh**, **Load keyring**, **Open+Load**, **Query features**, **Load JSON**, **Copy Public Key** / **Export Public (.asc)...**, **Copy Secret** / **Export Secret (.asc)...**, **Revocation Cert...**, text/file crypto & signing/verification, and **Dump packets**) never rewrite or overwrite `pubring.gpg` / `secring.gpg` on disk.
