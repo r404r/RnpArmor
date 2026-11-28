@@ -23,15 +23,15 @@ var (
 // a key in this session. IdentityTrusted is always false: a signature
 // check is not an identity or trust decision.
 type VerifyResult struct {
-	MathValid       bool
-	Status          uint32
-	StatusText      string
-	IdentityTrusted bool
-	SignerKeyID     string
+	MathValid         bool
+	Status            uint32
+	StatusText        string
+	IdentityTrusted   bool
+	SignerKeyID       string
 	SignerFingerprint string
-	CreatedUnix     uint32
-	ExpiresUnix     uint32
-	HashAlg         string
+	CreatedUnix       uint32
+	ExpiresUnix       uint32
+	HashAlg           string
 }
 
 type KeySummary struct {
@@ -52,6 +52,41 @@ type KeySummary struct {
 	IsPrimary   bool
 	IsSub       bool
 	Subkeys     []KeySummary
+	// UserIDs and Certifications are set for a primary key. Photo
+	// attributes are omitted. A certification is not a trust decision.
+	UserIDs        []string
+	Certifications []UserIDCertification
+}
+
+// Certification levels passed to rnp_key_certification_create.
+// Empty on a request means generic. Positive is never the default.
+const (
+	CertGeneric  = "generic"
+	CertPersona  = "persona"
+	CertCasual   = "casual"
+	CertPositive = "positive"
+)
+
+// UserIDCertification is one certification signature on a user ID.
+// SignerMissing is true when that signer's public key is not in this
+// session. Valid is only the signature check.
+type UserIDCertification struct {
+	UserID            string
+	SignerFingerprint string
+	Level             string
+	CreatedUnix       uint32
+	Valid             bool
+	SignerMissing     bool
+}
+
+// CertifyRequest signs each user ID once. Signer and target are primary
+// key fingerprints. The signer must be a secret key that can certify.
+// The target must be someone else's public key.
+type CertifyRequest struct {
+	SignerFingerprint string
+	TargetFingerprint string
+	UserIDs           []string
+	Level             string
 }
 
 // SubkeyGenRequest asks AddSubkey to append one subkey to an existing

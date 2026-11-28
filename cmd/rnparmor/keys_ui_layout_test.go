@@ -51,7 +51,7 @@ func TestKeyDetailActionButtonsStayInsideCard(t *testing.T) {
 			key:    public,
 			width:  1120,
 			height: 769,
-			labels: []string{"复制公钥", "导出公钥 (.asc)...", "发布公钥"},
+			labels: []string{"复制公钥", "导出公钥 (.asc)...", "发布公钥", "为这个用户名签名"},
 		},
 	}
 	for _, tc := range cases {

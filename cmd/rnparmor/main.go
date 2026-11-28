@@ -198,6 +198,20 @@ type uiState struct {
 	pendingCloseExpiry bool
 	pendingCloseRevoke bool
 
+	certWin          *mygo.Window
+	certTarget       string
+	certUIDs         []string
+	certPick         []bool
+	certSigner       string
+	certLevel        int
+	certPass         string
+	certShowPass     bool
+	certErr          string
+	certStep         int
+	certChecked      bool
+	certReq          rnp.CertifyRequest
+	pendingCloseCert bool
+
 	pendingToasts []ui.Toast
 	toastSeq      uint64
 	alertOpen     bool
@@ -958,6 +972,7 @@ type actionInput struct {
 	revokeCode         string
 	revokeReason       string
 	ksServer           int
+	certReq            rnp.CertifyRequest
 }
 
 func (in actionInput) tr(key string) string {
@@ -1052,6 +1067,8 @@ func (s *uiState) snapshot() actionInput {
 	}
 	in.opPassphrase = s.pendingOpPass
 	s.pendingOpPass = ""
+	in.certReq = s.certReq
+	in.certReq.UserIDs = append([]string(nil), s.certReq.UserIDs...)
 	s.importBytes = nil
 	s.exportPath = ""
 	s.exportKind = ""
@@ -1147,17 +1164,20 @@ func (s *uiState) applyUI(fn func()) {
 			revW := s.revokeWin
 			ksW := s.ksWin
 			ksSearch := s.ksSearchWin
+			certW := s.certWin
 			closeNew := s.pendingCloseNew
 			closeImp := s.pendingCloseImport
 			closeAdd := s.pendingCloseAddSub
 			closeExp := s.pendingCloseExpiry
 			closeRev := s.pendingCloseRevoke
+			closeCert := s.pendingCloseCert
 			openAbout := s.demoOpenAbout
 			s.pendingCloseNew = false
 			s.pendingCloseImport = false
 			s.pendingCloseAddSub = false
 			s.pendingCloseExpiry = false
 			s.pendingCloseRevoke = false
+			s.pendingCloseCert = false
 			s.demoOpenAbout = false
 			s.mu.Unlock()
 			if about != nil && !about.IsDestroyed() {
@@ -1184,6 +1204,9 @@ func (s *uiState) applyUI(fn func()) {
 			if ksSearch != nil && !ksSearch.IsDestroyed() {
 				ksSearch.Invalidate()
 			}
+			if certW != nil && !certW.IsDestroyed() {
+				certW.Invalidate()
+			}
 			if closeNew && newW != nil && !newW.IsDestroyed() {
 				newW.Close()
 			}
@@ -1199,6 +1222,9 @@ func (s *uiState) applyUI(fn func()) {
 			if closeRev && revW != nil && !revW.IsDestroyed() {
 				revW.Close()
 			}
+			if closeCert && certW != nil && !certW.IsDestroyed() {
+				certW.Close()
+			}
 			if openAbout {
 				s.openAboutWindow()
 			}
@@ -1212,6 +1238,7 @@ func (s *uiState) applyUI(fn func()) {
 	s.pendingCloseAddSub = false
 	s.pendingCloseExpiry = false
 	s.pendingCloseRevoke = false
+	s.pendingCloseCert = false
 	s.mu.Unlock()
 }
 
@@ -1291,6 +1318,9 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 			s.ksBusy = false
 			s.ksErr = s.explainKS(out.err)
 		}
+		if title == "action.certify_uids" {
+			s.certErr = s.lastErr
+		}
 		return
 	}
 	s.lastErr = ""
@@ -1316,6 +1346,13 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 	if title == "action.revoke_key" {
 		s.pendingCloseRevoke = true
 		s.resetRevokePassUI()
+	}
+	if title == "action.certify_uids" {
+		s.pendingCloseCert = true
+		s.resetCertPassUI()
+		s.certPass = ""
+		s.certChecked = false
+		s.certStep = 0
 	}
 	if title == "action.publish_key" && res.hasKeyserverArmor {
 		armor := res.keyserverArmor

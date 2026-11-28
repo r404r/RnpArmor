@@ -194,6 +194,7 @@ Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace 
 
 - Read-only `Workspace` path with native `Choose Folder...` picker and explicit `Open+Load` / `Save` / `Reload keys` controls (supporting public-only `pubring.gpg` as well as full `pubring.gpg` + `secring.gpg`). Startup defaults to the startup working directory; if that directory is the filesystem root (`/` from macOS Finder or the Dock), it uses the current user's home. Preferences are stored in a config file (`RnpArmor/config.json` in the user config directory, or `config.json` beside the executable when `PORTABLE.txt` is beside it). The passphrase is not written.
 - Publish the selected public key to `keys.openpgp.org` (default; confirmation mail stays in the inbox) or `keyserver.ubuntu.com` (no email check, and the upload cannot be undone), and search either server to import a chosen key into the current workspace without marking it trusted.
+- From the key detail, certify someone else's primary-key user IDs with one of your certify-capable secret keys after comparing both full fingerprints character by character; the signature is written onto that public key in the current workspace and does not mark the key trusted, change a secret key, or upload it.
 - Masked unlock `Passphrase` via `passphraseRow` + independent `rnpPassEye` show/hide toggle (empty at startup, used only in memory for active secret-key operations).
 
 ### 6) Platform-adapted menu bar, quit confirmation, frosted overlays & standalone About child window
