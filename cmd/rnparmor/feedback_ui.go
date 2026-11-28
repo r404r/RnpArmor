@@ -155,7 +155,7 @@ func (s *uiState) showAlert(title, msg string) {
 
 // noteActionFeedback applies scheme A after applyResult.
 // A child-window failure stays on that window's inline error
-// (newKeyErr, importErr, subErr, expiryErr, revokeErr). A main-window
+// (newKeyErr, importErr, subErr, expiryErr, revokeErr, certErr). A main-window
 // AlertDialog would open behind the child and pull focus off the field
 // the user is correcting. Once that child is closed, the alert is the
 // only place the error can be seen. Startup keyring load is silent.
@@ -198,7 +198,7 @@ func feedbackRoute(title string, failed, silent, childOpen bool) string {
 
 func childActionTitle(title string) bool {
 	switch title {
-	case "action.generate_key", "action.import_keys", "action.add_subkey", "action.set_key_expiry", "action.revoke_key":
+	case "action.generate_key", "action.import_keys", "action.add_subkey", "action.set_key_expiry", "action.revoke_key", "action.certify_uids":
 		return true
 	default:
 		return false
@@ -221,6 +221,8 @@ func (s *uiState) childOwnsError(title string) bool {
 		w = s.expiryWin
 	case "action.revoke_key":
 		w = s.revokeWin
+	case "action.certify_uids":
+		w = s.certWin
 	}
 	return w != nil && !w.IsDestroyed()
 }
@@ -229,7 +231,7 @@ func (s *uiState) safeNotice(msg string) string {
 	for _, sec := range []string{
 		s.passphrase, s.newKeyPass, s.newKeyPass2, s.encPassword, s.encPassword2,
 		s.fileEncPassword, s.fileEncPassword2, s.textDecryptPass, s.textSignPass,
-		s.fileDecryptPass, s.fileSignPass, s.subPass, s.expiryPass, s.revokePass,
+		s.fileDecryptPass, s.fileSignPass, s.subPass, s.expiryPass, s.revokePass, s.certPass,
 	} {
 		if len(sec) < 4 {
 			continue

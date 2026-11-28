@@ -1317,6 +1317,14 @@ func (s *Session) keySummaryFromHandle(key uintptr, includeSubkeys bool) (KeySum
 	if err := bound.check("key_is_sub", bound.keyIsSub(key, &out.IsSub)); err != nil {
 		return out, err
 	}
+	if out.IsPrimary {
+		uids, certs, err := s.readPrimaryIdentities(key)
+		if err != nil {
+			return out, err
+		}
+		out.UserIDs = uids
+		out.Certifications = certs
+	}
 	if includeSubkeys && out.IsPrimary {
 		var n uintptr
 		if err := bound.check("key_get_subkey_count", bound.keySubCount(key, &n)); err != nil {

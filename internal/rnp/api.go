@@ -118,6 +118,22 @@ type api struct {
 	supports     func(typ, name string, supported *bool) uint32
 	saveKeys     func(ffi uintptr, format string, out uintptr, flags uint32) uint32
 	loadKeys     func(ffi uintptr, format string, in uintptr, flags uint32) uint32
+	uidCount     func(key uintptr, n *uintptr) uint32
+	uidAt        func(key, idx uintptr, uid *uintptr) uint32
+	uidType      func(uid uintptr, typ *uint32) uint32
+	uidData      func(uid uintptr, data *uintptr, n *uintptr) uint32
+	uidSigCount  func(uid uintptr, n *uintptr) uint32
+	uidSigAt     func(uid, idx uintptr, sig *uintptr) uint32
+	uidDestroy   func(uid uintptr) uint32
+	certCreate   func(signer, uid uintptr, typ string, sig *uintptr) uint32
+	sigSign      func(sig uintptr) uint32
+	sigDestroy   func(sig uintptr) uint32
+	sigType      func(sig uintptr, typ *uintptr) uint32
+	sigCreated   func(sig uintptr, ts *uint32) uint32
+	sigFprint    func(sig uintptr, fp *uintptr) uint32
+	sigKeyID     func(sig uintptr, id *uintptr) uint32
+	sigSigner    func(sig uintptr, key *uintptr) uint32
+	sigValid     func(sig uintptr, flags uint32) uint32
 }
 
 var (
@@ -234,6 +250,22 @@ func bind(handle uintptr) error {
 		reg(&bound.supports, "rnp_supports_feature")
 		reg(&bound.saveKeys, "rnp_save_keys")
 		reg(&bound.loadKeys, "rnp_load_keys")
+		reg(&bound.uidCount, "rnp_key_get_uid_count")
+		reg(&bound.uidAt, "rnp_key_get_uid_handle_at")
+		reg(&bound.uidType, "rnp_uid_get_type")
+		reg(&bound.uidData, "rnp_uid_get_data")
+		reg(&bound.uidSigCount, "rnp_uid_get_signature_count")
+		reg(&bound.uidSigAt, "rnp_uid_get_signature_at")
+		reg(&bound.uidDestroy, "rnp_uid_handle_destroy")
+		reg(&bound.certCreate, "rnp_key_certification_create")
+		reg(&bound.sigSign, "rnp_key_signature_sign")
+		reg(&bound.sigDestroy, "rnp_signature_handle_destroy")
+		reg(&bound.sigType, "rnp_signature_get_type")
+		reg(&bound.sigCreated, "rnp_signature_get_creation")
+		reg(&bound.sigFprint, "rnp_signature_get_key_fprint")
+		reg(&bound.sigKeyID, "rnp_signature_get_keyid")
+		reg(&bound.sigSigner, "rnp_signature_get_signer")
+		reg(&bound.sigValid, "rnp_signature_is_valid")
 		if passCB == 0 {
 			// One process-lifetime trampoline. purego never releases it.
 			// Sessions release their slot, passphrase, and ffi handle.

@@ -213,10 +213,18 @@ Use this workspace as a master-detail key manager to browse your keyring folder,
 - **`Search Keyserver`** on the keys page accepts an email, a 40-character fingerprint, or a 16-character key ID. An 8-character short key ID is rejected. `keys.openpgp.org` returns at most one exact match (a missing confirmation link is reported as not found). `keyserver.ubuntu.com` lists fingerprints and user IDs; the key block is downloaded only after you pick one.
 - Import shows the fingerprint, user ID, and algorithm, then writes the key into the current workspace only after you confirm. The key is not marked trusted. A response larger than 1 MiB is rejected, and a private-key block is never uploaded.
 
+**Certify user IDs**
+
+- **Certify User IDs** appears on someone else's primary key, beside **Export Public (.asc)...**. It is not shown on your own key, which already has a self-signature from key generation.
+- The window lists every user ID on that key, all selected by default. Clear any you do not want to sign. Choose which of your own primary secret keys is allowed to certify, and choose a level. The default level is **Generic**. The others are **Carefully checked**, **Name only**, and **Briefly checked**. The default is not Carefully checked. A locked signing key uses the same unlock passphrase as other secret-key actions. The passphrase stays in memory and is not written to the config file.
+- The confirmation page shows both full fingerprints side by side, in groups of four hexadecimal characters, with the selected user IDs and the level. **Sign** stays off until you check **I compared the full fingerprint character by character**.
+- Each selected user ID is signed once. The signature is written onto that public key in the current workspace. The secret key is not changed, and the other key is not marked trusted. Use the existing **Export Public (.asc)...** action afterward. This version does not upload the certification.
+- The key detail lists certifications under each user ID: the signer's fingerprint, the level, the time, and whether the signature checked. If the signer's public key is not on this keyring, the fingerprint is still shown and the status reads **Signer's public key is not on this keyring**.
+
 **Non-clobbering Keyring Persistence:**
 
 - Read-only actions (**Open session**, **Refresh**, **Load keyring**, **Open+Load**, **Query features**, **Load JSON**, **Copy Public Key** / **Export Public (.asc)...**, **Copy Secret** / **Export Secret (.asc)...**, **Revocation Cert...**, text/file crypto & signing/verification, and **Dump packets**) never rewrite or overwrite `pubring.gpg` / `secring.gpg` on disk.
-- When **Workspace** is non-empty, **`Generate Key`**, **Import** (`Import File...` / `Import Text...`), and **`Delete Key...`** automatically persist changes to **Workspace**. Public-only keyrings write only `pubring.gpg` (no `secring.gpg`); keyrings with secret keys write both `pubring.gpg` and `0600` `secring.gpg`; deleting the last remaining key removes empty files.
+- When **Workspace** is non-empty, **`Generate Key`**, **Import** (`Import File...` / `Import Text...`), **`Delete Key...`**, and **`Certify User IDs`** automatically persist changes to **Workspace**. Public-only keyrings write only `pubring.gpg` (no `secring.gpg`); keyrings with secret keys write both `pubring.gpg` and `0600` `secring.gpg`; deleting the last remaining key removes empty files.
 - Explicit **`File → Save keyring`** / **`Portable Keyring → Save`** writes the active session keys; saving an empty session (`0` keys) returns an error and leaves existing files on disk intact.
 
 ### Workspace 2: `② Text Studio`

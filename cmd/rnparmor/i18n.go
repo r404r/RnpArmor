@@ -2213,4 +2213,144 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "发布公钥",
 		LangJA: "公開鍵を公開",
 	},
+	"btn.certify_uids": {
+		LangEN: "Certify User IDs",
+		LangZH: "为这个用户名签名",
+		LangJA: "このユーザー ID に署名",
+	},
+	"title.certify_uids": {
+		LangEN: "Certify User IDs",
+		LangZH: "为这个用户名签名",
+		LangJA: "このユーザー ID に署名",
+	},
+	"label.cert_uids": {
+		LangEN: "User IDs",
+		LangZH: "用户名",
+		LangJA: "ユーザー ID",
+	},
+	"label.cert_signer": {
+		LangEN: "Signing key",
+		LangZH: "签名钥匙",
+		LangJA: "署名する鍵",
+	},
+	"label.cert_level": {
+		LangEN: "Certification level",
+		LangZH: "签名等级",
+		LangJA: "署名の等級",
+	},
+	"label.cert_signer_fp": {
+		LangEN: "Signer's fingerprint",
+		LangZH: "签名人指纹",
+		LangJA: "署名者の指紋",
+	},
+	"label.cert_target_fp": {
+		LangEN: "This key's fingerprint",
+		LangZH: "这把钥匙的指纹",
+		LangJA: "この鍵の指紋",
+	},
+	"label.cert_selected_uids": {
+		LangEN: "Selected user IDs",
+		LangZH: "选中的用户名",
+		LangJA: "選んだユーザー ID",
+	},
+	"label.certifications": {
+		LangEN: "Certifications",
+		LangZH: "认证",
+		LangJA: "認証",
+	},
+	"check.cert_compared": {
+		LangEN: "I compared the full fingerprint character by character",
+		LangZH: "我已逐字核对完整指纹",
+		LangJA: "完全な指紋を一文字ずつ照合しました",
+	},
+	"btn.cert_review": {
+		LangEN: "Review fingerprints",
+		LangZH: "核对指纹",
+		LangJA: "指紋を照合",
+	},
+	"btn.cert_back": {
+		LangEN: "Back",
+		LangZH: "返回",
+		LangJA: "戻る",
+	},
+	"btn.cert_sign": {
+		LangEN: "Sign",
+		LangZH: "签名",
+		LangJA: "署名する",
+	},
+	"cert.level.generic": {
+		LangEN: "Generic",
+		LangZH: "普通",
+		LangJA: "通常",
+	},
+	"cert.level.positive": {
+		LangEN: "Carefully checked",
+		LangZH: "仔细核对",
+		LangJA: "慎重に確認",
+	},
+	"cert.level.persona": {
+		LangEN: "Name only",
+		LangZH: "只看过名字",
+		LangJA: "名前のみ",
+	},
+	"cert.level.casual": {
+		LangEN: "Briefly checked",
+		LangZH: "大致核对",
+		LangJA: "大まかに確認",
+	},
+	"cert.valid": {
+		LangEN: "Signature checked",
+		LangZH: "签名通过校验",
+		LangJA: "署名は検証できました",
+	},
+	"cert.invalid": {
+		LangEN: "Signature did not check",
+		LangZH: "签名未通过校验",
+		LangJA: "署名は検証できませんでした",
+	},
+	"cert.signer_missing": {
+		LangEN: "Signer's public key is not on this keyring",
+		LangZH: "签名人公钥不在本地",
+		LangJA: "署名者の公開鍵がローカルにありません",
+	},
+	"empty.certifications": {
+		LangEN: "No certifications on this key",
+		LangZH: "这把钥匙上还没有认证",
+		LangJA: "この鍵に認証はありません",
+	},
+	"empty.cert_for_uid": {
+		LangEN: "No certification for this user ID",
+		LangZH: "这个用户名还没有认证",
+		LangJA: "このユーザー ID に認証はありません",
+	},
+	"hint.cert_not_trust": {
+		LangEN: "This signs the user IDs. It does not mark the key trusted.",
+		LangZH: "这只给用户名签名，不会把这把钥匙标成可信任。",
+		LangJA: "ユーザー ID に署名するだけで、鍵を信頼済みにはしません。",
+	},
+	"err.cert_no_uid": {
+		LangEN: "Select at least one user ID.",
+		LangZH: "请至少选择一个用户名。",
+		LangJA: "ユーザー ID を1つ以上選んでください。",
+	},
+	"err.cert_no_signer": {
+		LangEN: "Choose one of your primary keys that can certify.",
+		LangZH: "请选择一把能认证的主钥。",
+		LangJA: "認証できる主鍵を選んでください。",
+	},
+	"err.cert_need_check": {
+		LangEN: "Check that you compared the full fingerprints character by character.",
+		LangZH: "请勾选已逐字核对完整指纹。",
+		LangJA: "完全な指紋を一文字ずつ照合したことを確認してください。",
+	},
+	"err.cert_pass": {
+		LangEN: "Enter the passphrase for the signing key, or unlock it on the keyring page.",
+		LangZH: "请填写签名钥匙的口令，或先在钥匙圈页解锁。",
+		LangJA: "署名鍵のパスフレーズを入力するか、鍵リングで解除してください。",
+	},
+	"action.certify_uids": {
+		LangEN: "Certify user IDs",
+		LangZH: "为用户名签名",
+		LangJA: "ユーザー ID に署名",
+	},
 }
