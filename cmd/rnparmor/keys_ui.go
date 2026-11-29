@@ -461,22 +461,38 @@ func (s *uiState) openImportTextWindow() {
 	s.openChild(s.tr("title.import_text"), 560, 420, s.viewImportText, &s.importWin)
 }
 
+// childWindowOptions is what openChild uses for every shared child
+// window. Modal stays false. The keyserver search window does not use it.
+func (s *uiState) childWindowOptions(title string, width, height int, content func(*ui.Context)) mygo.WindowOptions {
+	return s.ownedWindowOptions(title, width, height, false, content)
+}
+
+// ownedWindowOptions builds a child of the main window. modal is true only
+// for the keyserver search window.
+func (s *uiState) ownedWindowOptions(title string, width, height int, modal bool, content func(*ui.Context)) mygo.WindowOptions {
+	opts := mygo.WindowOptions{
+		Title:   title,
+		Width:   width,
+		Height:  height,
+		Modal:   modal,
+		Content: ui.View(content),
+	}
+	if s.mainWin != nil && !s.mainWin.IsDestroyed() {
+		opts.Parent = s.mainWin
+	}
+	return opts
+}
+
 func (s *uiState) openChild(title string, width, height int, content func(*ui.Context), slot **mygo.Window) {
 	if *slot != nil && !(*slot).IsDestroyed() {
 		(*slot).Show()
 		(*slot).Focus()
 		return
 	}
-	opts := mygo.WindowOptions{
-		Title:   title,
-		Width:   width,
-		Height:  height,
-		Modal:   false,
-		Content: ui.View(content),
-	}
-	if s.mainWin != nil && !s.mainWin.IsDestroyed() {
-		opts.Parent = s.mainWin
-	}
+	s.presentChild(s.childWindowOptions(title, width, height, content), slot)
+}
+
+func (s *uiState) presentChild(opts mygo.WindowOptions, slot **mygo.Window) {
 	win := mygo.NewWindow(opts)
 	if err := win.SetIcon(icons.AppIconPNG); err != nil {
 		log.Printf("child icon: %v", err)
