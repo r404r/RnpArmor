@@ -102,6 +102,7 @@ func (s *uiState) openIdentityWindow(k rnp.KeySummary, mode int) {
 	already := s.idWin != nil && !s.idWin.IsDestroyed()
 	s.openChild(title, 640, 640, s.viewIdentity, &s.idWin)
 	if s.idWin == nil || s.idWin.IsDestroyed() {
+		s.idWorkspace = ""
 		return
 	}
 	if already {
@@ -112,6 +113,7 @@ func (s *uiState) openIdentityWindow(k rnp.KeySummary, mode int) {
 		s.idChecked = false
 		s.idStep = 0
 		s.idErr = ""
+		s.idWorkspace = ""
 	})
 }
 
@@ -119,13 +121,35 @@ func (s *uiState) closeIdentityWindow() {
 	s.idChecked = false
 	s.idStep = 0
 	s.idErr = ""
+	s.idWorkspace = ""
 	if s.idWin != nil && !s.idWin.IsDestroyed() {
 		s.idWin.Close()
 	}
 }
 
+// noteIdentityWorkspaceSwitch closes an open check when the folder changes.
+// The window is not modal, so a later submit must not write the old user IDs
+// into the new folder. The alert is the only notice after the window closes.
+func (s *uiState) noteIdentityWorkspaceSwitch(next string) {
+	bound := strings.TrimSpace(s.idWorkspace)
+	if bound == "" {
+		return
+	}
+	nextDir, err := workspaceDir(next)
+	if err == nil && nextDir == bound {
+		return
+	}
+	s.showAlert(s.tr("alert.error"), s.tr("err.id_workspace_changed"))
+	s.closeIdentityWindow()
+}
+
 func (s *uiState) prepareIdentity(k rnp.KeySummary, mode int) {
 	s.ensureIdentityLoaded()
+	dir, err := workspaceDir(s.workspace)
+	if err != nil {
+		dir = ""
+	}
+	s.idWorkspace = dir
 	s.idMode = mode
 	s.idTarget = k.Fingerprint
 	s.idStep = 0
@@ -258,18 +282,48 @@ func (s *uiState) submitIdentity() {
 		s.idErr = s.tr("err.id_no_uid")
 		return
 	}
+	if s.idMode != idModeClear {
+		if s.idStep != 1 || !s.idChecked {
+			s.idErr = s.tr("err.id_need_check")
+			return
+		}
+	}
+	bound := strings.TrimSpace(s.idWorkspace)
+	live, lerr := workspaceDir(s.workspace)
+	if bound == "" || lerr != nil || live != bound {
+		s.idErr = s.tr("err.id_workspace_changed")
+		return
+	}
+	key, ok := s.identityTargetKey()
+	if !ok {
+		s.idErr = s.tr("err.id_target_gone")
+		return
+	}
 	var (
 		next identityBook
 		err  error
 	)
 	if s.idMode == idModeClear {
-		next, err = clearIdentityCheck(s.workspace, s.idTarget, selected)
-	} else {
-		if s.idStep != 1 || !s.idChecked {
-			s.idErr = s.tr("err.id_need_check")
+		book, loadErr := loadIdentityBook(bound)
+		if loadErr != nil {
+			s.idErr = s.identityErrText(loadErr)
+			if errors.Is(loadErr, errIdentityCorrupt) {
+				s.idBook = identityBook{}
+				s.idLoadErr = loadErr
+			}
 			return
 		}
-		next, err = confirmIdentityCheck(s.workspace, s.idTarget, selected, time.Now().Unix())
+		if !identityClearUIDsOK(key, book, selected) {
+			s.idErr = s.tr("err.id_uid_gone")
+			return
+		}
+		next, err = clearIdentityCheck(bound, s.idTarget, selected)
+	} else {
+		if !identityUIDsCurrent(key, selected) {
+			s.idErr = s.tr("err.id_uid_gone")
+			return
+		}
+		next, err = confirmIdentityCheck(bound, s.idTarget, selected, time.Now().Unix())
 	}
 	if err != nil {
 		s.idErr = s.identityErrText(err)
@@ -279,16 +333,63 @@ func (s *uiState) submitIdentity() {
 		}
 		return
 	}
-	dir, derr := workspaceDir(s.workspace)
-	if derr != nil {
-		dir = strings.TrimSpace(s.workspace)
-	}
 	s.idBook = next
 	s.idLoadErr = nil
-	s.idDir = dir
+	s.idDir = bound
 	s.idLoaded = true
 	s.idErr = ""
 	s.closeIdentityWindow()
+}
+
+func (s *uiState) identityTargetKey() (rnp.KeySummary, bool) {
+	want := normFP(s.idTarget)
+	if want == "" {
+		return rnp.KeySummary{}, false
+	}
+	for _, k := range s.keys {
+		if normFP(k.Fingerprint) != want || !isPrimaryRow(k) || k.HasSecret {
+			continue
+		}
+		return k, true
+	}
+	return rnp.KeySummary{}, false
+}
+
+func identityUIDsCurrent(k rnp.KeySummary, selected []string) bool {
+	have := map[string]bool{}
+	for _, uid := range k.UserIDs {
+		if uid != "" {
+			have[uid] = true
+		}
+	}
+	for _, uid := range selected {
+		if uid == "" || !have[uid] {
+			return false
+		}
+	}
+	return len(selected) > 0
+}
+
+func identityClearUIDsOK(k rnp.KeySummary, book identityBook, selected []string) bool {
+	have := map[string]bool{}
+	for _, uid := range k.UserIDs {
+		if uid != "" {
+			have[uid] = true
+		}
+	}
+	fp := normFP(k.Fingerprint)
+	recorded := map[string]bool{}
+	for _, rec := range book.Records {
+		if rec.Fingerprint == fp && rec.UID != "" {
+			recorded[rec.UID] = true
+		}
+	}
+	for _, uid := range selected {
+		if uid == "" || (!have[uid] && !recorded[uid]) {
+			return false
+		}
+	}
+	return len(selected) > 0
 }
 
 func selectedIdentityUIDs(choices []idChoice, picks []bool) []string {

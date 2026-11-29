@@ -273,6 +273,7 @@ func TestIdentityCheckUI(t *testing.T) {
 	for _, key := range []string{
 		"btn.id_check", "btn.id_clear", "check.id_compared", "label.id_status",
 		"label.id_stale", "err.id_corrupt", "err.id_save", "hint.id_local_only",
+		"err.id_workspace_changed", "err.id_target_gone", "err.id_uid_gone",
 	} {
 		for _, lang := range []Lang{LangEN, LangZH, LangJA} {
 			if v := strings.TrimSpace(Tr(lang, key)); v == "" || v == key {
@@ -288,6 +289,21 @@ func TestIdentityCheckUI(t *testing.T) {
 	}
 	if Tr(LangZH, "check.id_compared") != "我已逐字核对这把主钥的完整指纹" {
 		t.Fatal("checkbox copy")
+	}
+	if Tr(LangEN, "err.id_workspace_changed") != "The workspace folder changed. Nothing was written." ||
+		Tr(LangZH, "err.id_workspace_changed") != "工作目录已切换，没有向任何目录写入。" ||
+		Tr(LangJA, "err.id_workspace_changed") != "作業フォルダが変わったため、どのフォルダにも書き込んでいません。" {
+		t.Fatal("workspace-change copy")
+	}
+	if Tr(LangEN, "err.id_target_gone") != "This primary key is no longer the key being checked. Nothing was written." ||
+		Tr(LangZH, "err.id_target_gone") != "这把主钥已不是正在核对的钥匙，没有写入。" ||
+		Tr(LangJA, "err.id_target_gone") != "この主鍵は、確認していた鍵ではなくなりました。書き込んでいません。" {
+		t.Fatal("target-gone copy")
+	}
+	if Tr(LangEN, "err.id_uid_gone") != "A selected user ID is no longer on this primary key. Nothing was written." ||
+		Tr(LangZH, "err.id_uid_gone") != "所选的用户名已不在这把主钥上，没有写入。" ||
+		Tr(LangJA, "err.id_uid_gone") != "選択したユーザー ID は、この主鍵にもうありません。書き込んでいません。" {
+		t.Fatal("uid-gone copy")
 	}
 
 	fp := strings.Repeat("ab", 20)
@@ -372,15 +388,24 @@ func TestIdentityCheckUI(t *testing.T) {
 		t.Fatalf("corrupt detail %s", badText)
 	}
 
+	work := t.TempDir()
+	bound, err := workspaceDir(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkKey := sampleDetailKey(false)
+	checkKey.UserIDs = []string{uid}
 	win := &uiState{
-		langIdx:   LangIndex(LangEN),
-		workspace: t.TempDir(),
-		idMode:    idModeCheck,
-		idStep:    1,
-		idTarget:  fp,
-		idChoices: []idChoice{{uid: uid}},
-		idPick:    []bool{true},
-		idChecked: false,
+		langIdx:     LangIndex(LangEN),
+		workspace:   work,
+		keys:        []rnp.KeySummary{checkKey},
+		idMode:      idModeCheck,
+		idStep:      1,
+		idTarget:    fp,
+		idWorkspace: bound,
+		idChoices:   []idChoice{{uid: uid}},
+		idPick:      []bool{true},
+		idChecked:   false,
 	}
 	confirmView := ui.NewTester(func(c *ui.Context) { win.viewIdentity(c) }, 640, 640)
 	top, bottom := fingerprintLines(fp)
@@ -418,10 +443,206 @@ func TestIdentityCheckUI(t *testing.T) {
 	win.idChecked = false
 	win.idStep = 0
 	win.idPick = []bool{true}
+	win.idWorkspace = bound
 	win.idLoaded = true
 	win.idDir, _ = workspaceDir(win.workspace)
 	win.submitIdentity()
 	if win.idBook.checked(fp, uid) {
 		t.Fatal("clear left the note")
 	}
+}
+
+func TestIdentityCheckWorkspaceSwitchWritesNothing(t *testing.T) {
+	fp := strings.Repeat("ab", 20)
+	uid := "Alice Chen <alice@example.com>"
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	sentinel := []byte("{\"version\":1,\"records\":[]}\n")
+	pathA := filepath.Join(dirA, identityCheckFileName)
+	if err := os.WriteFile(pathA, sentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := sampleDetailKey(false)
+	key.UserIDs = []string{uid}
+	win := &uiState{
+		langIdx:   LangIndex(LangEN),
+		workspace: dirA,
+		keys:      []rnp.KeySummary{key},
+	}
+	win.prepareIdentity(key, idModeCheck)
+	bound, err := workspaceDir(dirA)
+	if err != nil || win.idWorkspace != bound {
+		t.Fatalf("bound %q want %q (%v)", win.idWorkspace, bound, err)
+	}
+	if len(win.idChoices) != 1 || win.idChoices[0].uid != uid {
+		t.Fatalf("choices %+v", win.idChoices)
+	}
+	win.idPick[0] = true
+	win.idStep = 1
+	win.idChecked = true
+	win.workspace = dirB
+	win.submitIdentity()
+	if win.idErr != Tr(LangEN, "err.id_workspace_changed") {
+		t.Fatalf("switch submit err %q", win.idErr)
+	}
+	got, err := os.ReadFile(pathA)
+	if err != nil || !bytes.Equal(got, sentinel) {
+		t.Fatalf("opened folder changed %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dirB, identityCheckFileName)); !os.IsNotExist(err) {
+		t.Fatal("new folder received a check file")
+	}
+	names, err := os.ReadDir(dirB)
+	if err != nil || len(names) != 0 {
+		t.Fatalf("new folder not empty: %+v %v", names, err)
+	}
+
+	win.workspace = dirA
+	win.idErr = ""
+	win.keys = nil
+	win.submitIdentity()
+	if win.idErr != Tr(LangEN, "err.id_target_gone") {
+		t.Fatalf("missing key err %q", win.idErr)
+	}
+	secret := key
+	secret.HasSecret = true
+	win.keys = []rnp.KeySummary{secret}
+	win.submitIdentity()
+	if win.idErr != Tr(LangEN, "err.id_target_gone") {
+		t.Fatalf("secret key err %q", win.idErr)
+	}
+	moved := key
+	moved.UserIDs = []string{"Other <other@example.com>"}
+	win.keys = []rnp.KeySummary{moved}
+	win.submitIdentity()
+	if win.idErr != Tr(LangEN, "err.id_uid_gone") {
+		t.Fatalf("missing uid err %q", win.idErr)
+	}
+	got, err = os.ReadFile(pathA)
+	if err != nil || !bytes.Equal(got, sentinel) {
+		t.Fatalf("refused submit changed the opened folder %q %v", got, err)
+	}
+
+	win.keys = []rnp.KeySummary{key}
+	win.idErr = ""
+	win.submitIdentity()
+	if win.idErr != "" || !win.idBook.checked(fp, uid) {
+		t.Fatalf("same folder save %q %+v", win.idErr, win.idBook)
+	}
+	if win.idWorkspace != "" {
+		t.Fatal("successful submit kept the bound folder")
+	}
+
+	staleDir := t.TempDir()
+	gone := "Gone User <gone@example.com>"
+	if _, err := confirmIdentityCheck(staleDir, fp, []string{gone}, 8); err != nil {
+		t.Fatal(err)
+	}
+	staleKey := key
+	staleKey.UserIDs = []string{uid}
+	clearWin := &uiState{
+		langIdx:   LangIndex(LangZH),
+		workspace: staleDir,
+		keys:      []rnp.KeySummary{staleKey},
+	}
+	clearWin.prepareIdentity(staleKey, idModeClear)
+	var stalePick int = -1
+	for i, choice := range clearWin.idChoices {
+		if choice.uid == gone && choice.stale {
+			stalePick = i
+		}
+	}
+	if stalePick < 0 {
+		t.Fatalf("stale choice missing %+v", clearWin.idChoices)
+	}
+	clearWin.idPick[stalePick] = true
+	clearWin.submitIdentity()
+	if clearWin.idErr != "" || clearWin.idBook.checked(fp, gone) {
+		t.Fatalf("stale clear %q %+v", clearWin.idErr, clearWin.idBook)
+	}
+
+	note := &uiState{langIdx: LangIndex(LangZH), workspace: dirA, keys: []rnp.KeySummary{key}}
+	note.prepareIdentity(key, idModeCheck)
+	note.noteIdentityWorkspaceSwitch(dirA)
+	if note.alertOpen || note.idWorkspace == "" {
+		t.Fatalf("same folder alert=%v bound=%q", note.alertOpen, note.idWorkspace)
+	}
+	note.noteIdentityWorkspaceSwitch(dirB)
+	if !note.alertOpen || note.alertTitle != Tr(LangZH, "alert.error") || note.alertMsg != Tr(LangZH, "err.id_workspace_changed") {
+		t.Fatalf("switch alert open=%v title=%q msg=%q", note.alertOpen, note.alertTitle, note.alertMsg)
+	}
+	if note.idWorkspace != "" {
+		t.Fatal("switch left the check bound to the old folder")
+	}
+	note.alertOpen = false
+	note.alertMsg = ""
+	note.noteIdentityWorkspaceSwitch(dirB)
+	if note.alertOpen || note.alertMsg != "" {
+		t.Fatal("closed check warned again")
+	}
+}
+
+func TestIdentityCheckSaveKeepsDestinationOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, identityCheckFileName)
+	orig := []byte("{\"version\":1,\"records\":[]}\n")
+	if err := os.WriteFile(path, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := publishIdentityFile
+	publishIdentityFile = func(string, string) error {
+		return errors.New("forced publish failure")
+	}
+	defer func() { publishIdentityFile = prev }()
+	fp := strings.Repeat("AB", 20)
+	book := identityBook{Records: []identityRecord{{
+		Fingerprint: fp,
+		UID:         "Ada <ada@example.com>",
+		CheckedUnix: 4,
+	}}}
+	if err := saveIdentityBook(dir, book); err == nil {
+		t.Fatal("forced publish failure still saved")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, orig) {
+		t.Fatalf("existing record changed %q %v", got, err)
+	}
+	if leftoverIdentityTemp(t, dir) {
+		t.Fatal("temp file left after a failed publish")
+	}
+
+	publishIdentityFile = prev
+	dirOnly := t.TempDir()
+	dest := filepath.Join(dirOnly, identityCheckFileName)
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveIdentityBook(dirOnly, book); err == nil {
+		t.Fatal("save replaced a directory")
+	}
+	info, err := os.Stat(dest)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("destination directory gone: %v %+v", err, info)
+	}
+	entries, err := os.ReadDir(dest)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("destination directory changed: %+v %v", entries, err)
+	}
+	if leftoverIdentityTemp(t, dirOnly) {
+		t.Fatal("temp file left after refusing a directory")
+	}
+}
+
+func leftoverIdentityTemp(t *testing.T, dir string) bool {
+	t.Helper()
+	names, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if strings.HasPrefix(name.Name(), ".rnparmor-id-") {
+			return true
+		}
+	}
+	return false
 }

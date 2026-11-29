@@ -2463,6 +2463,21 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "核对记录文件已损坏。没有任何用户名被当成已核对，文件也没有改动。",
 		LangJA: "確認記録ファイルが壊れています。どのユーザー ID も確認済みにはせず、ファイルも変更していません。",
 	},
+	"err.id_workspace_changed": {
+		LangEN: "The workspace folder changed. Nothing was written.",
+		LangZH: "工作目录已切换，没有向任何目录写入。",
+		LangJA: "作業フォルダが変わったため、どのフォルダにも書き込んでいません。",
+	},
+	"err.id_target_gone": {
+		LangEN: "This primary key is no longer the key being checked. Nothing was written.",
+		LangZH: "这把主钥已不是正在核对的钥匙，没有写入。",
+		LangJA: "この主鍵は、確認していた鍵ではなくなりました。書き込んでいません。",
+	},
+	"err.id_uid_gone": {
+		LangEN: "A selected user ID is no longer on this primary key. Nothing was written.",
+		LangZH: "所选的用户名已不在这把主钥上，没有写入。",
+		LangJA: "選択したユーザー ID は、この主鍵にもうありません。書き込んでいません。",
+	},
 	"empty.id_uids": {
 		LangEN: "This key has no user ID to check.",
 		LangZH: "这把钥匙没有可核对的用户名。",

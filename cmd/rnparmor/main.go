@@ -229,6 +229,9 @@ type uiState struct {
 	idDir     string
 	idLoaded  bool
 	idLoadErr error
+	// idWorkspace is the folder bound when the check window opened.
+	// Submit writes only there, and only while the live workspace still matches.
+	idWorkspace string
 
 	pendingToasts []ui.Toast
 	toastSeq      uint64

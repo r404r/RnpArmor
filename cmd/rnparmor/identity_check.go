@@ -19,6 +19,11 @@ const (
 var (
 	errIdentityCorrupt = errors.New("identity check file is damaged")
 	errIdentitySave    = errors.New("identity check file was not saved")
+	// publishIdentityFile replaces a regular file. On failure it must leave
+	// the destination untouched. os.Rename does that on Linux and Windows
+	// (MoveFileEx with MOVEFILE_REPLACE_EXISTING) and fails when the
+	// destination is a directory. Tests replace this to force a failed save.
+	publishIdentityFile = os.Rename
 )
 
 // identityRecord is one workspace note that a person compared a primary
@@ -243,17 +248,16 @@ func saveIdentityBook(dir string, book identityBook) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("%w: %v", errIdentitySave, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		// Windows refuses to replace an existing file. Match writeUserConfig.
-		_ = os.Remove(path)
-		if err2 := os.Rename(tmp, path); err2 != nil {
-			return fmt.Errorf("%w: %v", errIdentitySave, err2)
-		}
-	}
-	done = true
-	if err := os.Chmod(path, 0o600); err != nil {
+	// One publish. Do not remove the destination and try again: that can
+	// delete the previous record or an empty directory, and the second
+	// rename can fail too. The temp file is already mode 0600, so a
+	// successful replace keeps that mode. Do not Chmod the destination
+	// afterwards; a mode error would report failure after the new bytes
+	// are already in place.
+	if err := publishIdentityFile(tmp, path); err != nil {
 		return fmt.Errorf("%w: %v", errIdentitySave, err)
 	}
+	done = true
 	return nil
 }
 

@@ -283,6 +283,7 @@ func (s *uiState) chooseWorkspace() {
 			dir = abs
 		}
 		mygo.RunOnMain(func() {
+			s.noteIdentityWorkspaceSwitch(dir)
 			s.workspace = dir
 			if usableSavedWorkspace(dir) {
 				s.savedWorkspace = strings.TrimSpace(dir)
