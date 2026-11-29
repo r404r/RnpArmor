@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -36,8 +37,14 @@ func TestIdentityCheckStoreIsolation(t *testing.T) {
 		t.Fatal("uid or fingerprint matched too loosely")
 	}
 	info, err := os.Stat(filepath.Join(dirA, identityCheckFileName))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v %v", info, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("check path is not a regular file: %v", info.Mode())
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("check file permissions = %o, want 0600", info.Mode().Perm())
 	}
 	raw, err := os.ReadFile(filepath.Join(dirA, identityCheckFileName))
 	if err != nil || bytes.Contains(raw, pub) || bytes.Contains(raw, []byte("-----BEGIN")) {
