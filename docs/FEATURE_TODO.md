@@ -1,0 +1,73 @@
+# RnpArmor 功能调研与 TODO
+
+这里记录已调研但尚未实现或未完整发布的功能。发现新资料时更新对应条目，功能完成和发版时按 [项目规则](../AGENTS.md#6-功能调研与-todo) 核对实际实现范围与版本。
+
+## 公钥互签后续
+
+基线为 [v0.0.15](https://github.com/r404r/RnpArmor/releases/tag/v0.0.15)。认证签名和详情列表已随 [v0.0.13](https://github.com/r404r/RnpArmor/releases/tag/v0.0.13) 发布（[PR #31](https://github.com/r404r/RnpArmor/pull/31)）。钥匙详情按用户名（UID，通常包含姓名和邮箱）列出认证。签名校验结果反映这条签名，身份是否可信还取决于用户的核对和信任策略。
+
+### 撤回自己签发的认证
+
+- **状态**：实施中。**实现版本**：待发布。
+- **场景**：原认证已经发给别人，需要撤回对某个用户名的背书。
+- **已核实**：认证撤回是 OpenPGP 的 `0x30` 签名，使用原签名私钥针对原认证的数据签发，时间应晚于原认证。GnuPG 可按目标主钥、签名主钥及用户名撤回。项目固定的 librnp 0.18.1 和 Windows 便携构建源码都缺少公开的创建接口；现有吊销接口处理主钥或子钥。当前 RnpArmor 认证列表会略过 `0x30`。
+- **方案**：先用隔离的 GnuPG 环境制备样本，核对 librnp 保留、枚举及校验行为。随后补齐创建接口，优先向上游提交，并更新各平台构建。钥匙详情显示目标主钥、用户名和签名人，用原签名私钥确认撤回，保留原认证并标记「已撤回」。导出更新后的公钥交给持有人。
+- **验收**：双向互导，验证其他签名人、其他 UID 和对方主钥状态保持原值。覆盖无效撤回、缺少签名人公钥、无可用私钥、重复导入、较新的重新认证、保存失败和三语实窗。
+- **来源**：[RFC 9580](https://www.rfc-editor.org/rfc/rfc9580.html#section-5.2.1.13)、[GnuPG 手册](https://gnupg.org/documentation/manuals/gnupg26/gpg.1.html)、[librnp 固定源码](https://github.com/rnpgp/rnp/blob/aad1892e4d8423398a0b973bd0a7e4544c359afc/src/lib/rnp.cpp#L5998-L6031)、[Windows 固定源码](https://github.com/r404r/rnp/blob/5ede42bfd49c4992550d3c642d5d1b2286c1da9a/src/lib/rnp.cpp#L6304-L6341)、[RnpArmor 现有列表](https://github.com/r404r/RnpArmor/blob/v0.0.15/internal/rnp/certify.go#L168-L179)。
+
+### 本工作区的「已核对」记录
+
+- **状态**：实施中。**实现版本**：待发布。
+- **场景与方案**：用户亲自核对完整指纹后，可在详情确认或清除对某个 UID 的记录，以主钥完整指纹和具体 UID 匹配。记录放在便携工作目录的应用数据中，随目录备份。界面明示「本工作区已核对」，公钥导出、钥匙圈导出和服务器发布均不携带记录。
+- **验收**：重启、目录切换、清除、同名不同指纹、失效或已移除的 UID、导出隔离和三语实窗。确认现有的文件与文本验签结论不因记录改变。
+- **设计参考**：[Sequoia 区分直接确认与委托担保](https://sequoia-pgp.gitlab.io/sequoia-sq/man/sq-pki-link-add.1.html)。
+
+### 标准的不可导出认证签名
+
+- **状态**：延期。**实现版本**：待定。
+- **已核实**：GnuPG 的 `--lsign-key` 创建带不可导出标记的 OpenPGP 认证。RFC 9580 要求此标记为关键子包，普通外部导入和导出要过滤这类签名。项目固定 librnp 缺少设置这个标记的公开接口。「已核对」是单独的应用记录。
+- **方案和验收**：有跨工具需求时补齐底层创建与读取，区分内部钥匙圈保存和对外导出。验证复制公钥、文件导出、外部导入、服务器发布时的过滤，以及 GnuPG 正常导出与显式导出本地签名的行为。
+- **来源**：[RFC 9580 不可导出认证](https://www.rfc-editor.org/rfc/rfc9580.html#section-5.2.3.19)、[GnuPG 本地签名](https://gnupg.org/documentation/manuals/gnupg26/gpg.1.html)、[librnp 固定 API](https://github.com/rnpgp/rnp/blob/aad1892e4d8423398a0b973bd0a7e4544c359afc/include/rnp/rnp.h)。
+
+### 信任网、信任路径和自动判定
+
+- **状态**：延期，单独立项。**实现版本**：待定。
+- **已核实**：librnp 能校验签名，信任网还需要本地信任来源和策略。GnuPG 区分持有人替别人认证的资格与某个 UID 是否获得足够认证。Sequoia 可以解释从信任起点到目标身份的路径。
+- **方案和验收**：信任起点由用户明确指定。按本工作区有效认证计算具体 UID 的路径，展示谁担保谁以及依据。过期或撤回后重算。覆盖无信任起点、环、重复或非独立路径、部分信任与工作区隔离。导入公钥不会自动授予担保资格。
+- **来源**：[GnuPG 信任模型](https://gnupg.org/documentation/manuals/gnupg26/gpg.1.html)、[Sequoia 信任路径](https://sequoia-pgp.gitlab.io/sequoia-sq/man/sq-pki.1.html)。
+
+### Trust Signature（委托他人担保）
+
+- **状态**：延期，依赖信任模型。**实现版本**：待定。
+- **已核实**：OpenPGP 的 Trust Signature 子包表达担保传递的深度和额度，另一个子包可限制用户名范围。librnp 有设置和读取深度与额度的接口，范围表达仍需验证。
+- **方案和验收**：作为独立高级操作，明确委托对象、可担保范围、传播深度和是否导出。测试接收方如何解释这些字段，以及委托过期或撤回后的状态。
+- **来源**：[RFC 9580 信任签名](https://www.rfc-editor.org/rfc/rfc9580.html#section-5.2.3.21)、[librnp 固定 API](https://github.com/rnpgp/rnp/blob/aad1892e4d8423398a0b973bd0a7e4544c359afc/include/rnp/rnp.h)。
+
+### 签名聚会、批量名单与二维码
+
+- **状态**：延期，按使用需求排期。**实现版本**：待定。
+- **已核实**：Debian 的聚会流程要求核对身份及完整指纹，再认证指定 UID。现有工具可用二维码传递指纹，也可按 UID 分别交付认证。
+- **方案和验收**：先做离线指纹二维码和待核对名单。扫码只带入完整指纹，逐人逐 UID 核对后才可签。批量签发和邮件交付后做。测试错指纹、重复候选、格式错误、不同 UID 选择和取消。
+- **来源**：[Debian 签名聚会](https://www.debian.org/events/keysigning)、[GNOME Keysign 手册](https://manpages.debian.org/unstable/gnome-keysign/gnome-keysign.1.en.html)、[Debian pcaff 工作流](https://manpages.debian.org/unstable/pcaff/pcaff.1.en.html)。
+
+### Debian 与 Ubuntu 上传者资格
+
+- **状态**：延期，产品内以官方文档链接为候选。**实现版本**：待定。
+- **已核实与方案**：两项目都有各自的审核和上传权限管理。若用户指南新增贡献者说明，链接到官方申请和权限规则。资格由各项目方审批。
+- **来源**：[Debian 成员流程](https://wiki.debian.org/DebianDeveloper/JoinTheProject/NewMember)、[Ubuntu 上传权限规则](https://documentation.ubuntu.com/project/who-makes-ubuntu/councils/dmb-rules/)。
+
+### 互签的服务器分发
+
+- **状态**：专项功能延期。现有公钥发布已随 v0.0.13 交付（[PR #30](https://github.com/r404r/RnpArmor/pull/30)）。**专项实现版本**：待定。
+- **已核实**：`keys.openpgp.org` 默认不分发第三方认证，持有人明确认可的认证存在例外。RnpArmor 现有发布流程将所选公钥导出后上传，沿用两台服务器。
+- **方案和验收**：互签和撤回默认导出更新后的公钥，由用户交给持有人。保留现有发布流程和协议。将来若做专项分发，分别验证服务器接收、下载保留认证或撤回信息、对方客户端导入三个环节。真服务器分发尚未实测。
+- **来源**：[keys.openpgp.org 官方 FAQ](https://keys.openpgp.org/about/faq/)、[Ubuntu 公钥服务器](https://keyserver.ubuntu.com/)、[RnpArmor 发布路径](https://github.com/r404r/RnpArmor/blob/v0.0.15/cmd/rnparmor/keyserver_ui.go#L263-L302)。
+
+### 钥匙详情的认证状态样式
+
+- **状态**：设计待确认。**实现版本**：待定。
+- **已核实**：认证按 UID 分组。现有画面把普通认证和自签的状态放在等级及日期之后，两者都可能显示「签名校验通过」。整张卡片着色会让单条签名状态看起来像钥匙整体状态。
+- **方案**：浅绿色徽章仅用于由「我的钥匙」签发、校验通过且未撤回的第三方认证。在这条记录旁显示勾号和「由我的钥匙签发」。其他签名人校验通过时显示「签名校验通过」，使用普通底色。自签、签名人公钥缺失、已撤回或失效分别显示状态。「本工作区已核对」放在 UID 上，使用独立的中性色标签。长文本可换行，指纹保持可读。
+- **上线条件**：现版详情会略过撤回签名，只有应用能识别撤回并正确更新认证状态后才启用绿色徽章。如需在滚动前就看到，可验证在详情顶部使用中性色计数「由我的钥匙签发：N 条」并定位到认证区；首轮只评审单条徽章。
+- **待验证**：浅色主题下可先试深绿 `#14532D` 配浅绿 `#E7F6EC`，文字对比度约 8.15:1。验收三语窄窗、多条认证、混合状态和系统高对比度模式，确保单看文字与符号也能辨认。
+- **来源**：[现有认证状态实现](https://github.com/r404r/RnpArmor/blob/v0.0.15/cmd/rnparmor/certify_ui.go#L160-L183)、[W3C 色彩使用](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)、[W3C 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)。
