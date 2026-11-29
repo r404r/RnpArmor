@@ -199,14 +199,16 @@ func readOneCert(sig uintptr, user, primaryFP string) (UserIDCertification, bool
 	_ = bound.sigSigner(sig, &signer)
 	missing := signer == 0
 	verified := ""
-	hasSecret := false
+	usableSecret := false
 	if signer != 0 {
 		if got, err := keyFingerprint(signer); err == nil {
 			verified = got
 		}
 		var secret bool
-		if bound.keySecret(signer, &secret) == 0 {
-			hasSecret = secret
+		if bound.keySecret(signer, &secret) == 0 && secret {
+			if typ, ok := secretProtectionOf(signer); ok && realSecretProtection(typ) && keyMaterialValid(signer) {
+				usableSecret = true
+			}
 		}
 		bound.keyDestroy(signer)
 	}
@@ -218,18 +220,21 @@ func readOneCert(sig uintptr, user, primaryFP string) (UserIDCertification, bool
 		// A key ID, or a fingerprint from a signature that did not check,
 		// is not a usable verified fingerprint.
 		verified = ""
-		hasSecret = false
+		usableSecret = false
 		if !missing {
 			valid = false
 		}
 	}
-	if kind == CertSigRevocation && (revocableUnknown || targetUnknown) {
-		// A subpacket we could not read must not become a confirmed withdrawal.
+	if kind == CertSigRevocation && targetUnknown {
+		// An unreadable signature target must not become a confirmed withdrawal.
 		hasTarget = true
 	}
+	var expires uint32
+	expireKnown := bound.sigExpires(sig, &expires) == 0
 	self := valid && fpEqual(verified, primaryFP)
 	return UserIDCertification{
-		UserID:              user,
+		UserID:              strings.TrimRight(user, "\x00"),
+		userIDRaw:           user,
 		SignerFingerprint:   fp,
 		Level:               level,
 		CreatedUnix:         created,
@@ -237,12 +242,40 @@ func readOneCert(sig uintptr, user, primaryFP string) (UserIDCertification, bool
 		SignerMissing:       missing,
 		SigKind:             kind,
 		VerifiedFingerprint: verified,
-		SignerHasSecret:     hasSecret && valid,
+		SignerHasSecret:     usableSecret && valid,
 		SelfSigned:          self,
 		NotRevocable:        notRevocable,
+		RevocableUnknown:    revocableUnknown,
 		HasSignatureTarget:  hasTarget,
 		RevokerFingerprint:  revoker,
+		ExpireSeconds:       expires,
+		ExpireKnown:         expireKnown,
 	}, true, nil
+}
+
+func realSecretProtection(kind string) bool {
+	switch kind {
+	case "None", "Encrypted", "Encrypted-Hashed":
+		return true
+	default:
+		return false
+	}
+}
+
+func secretProtectionOf(key uintptr) (string, bool) {
+	var p uintptr
+	if bound.keyProtectType(key, &p) != 0 {
+		return "", false
+	}
+	return takeAllocatedCString(p), true
+}
+
+func keyMaterialValid(key uintptr) bool {
+	var valid bool
+	if bound.keyIsValid(key, &valid) != 0 {
+		return false
+	}
+	return valid
 }
 
 func certSigKind(raw string) (kind, level string, ok bool) {
@@ -352,7 +385,7 @@ func uidString(uid uintptr) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimRight(string(b), "\x00"), nil
+	return string(b), nil
 }
 
 func takeAllocatedBytes(p uintptr, n uintptr) ([]byte, error) {

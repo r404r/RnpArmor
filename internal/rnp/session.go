@@ -44,18 +44,39 @@ type KeySummary struct {
 	HasSecret   bool
 	IsLocked    bool
 	IsProtected bool // secret only; public keys stay false
-	IsRevoked   bool
-	CanSign     bool
-	CanEncrypt  bool
-	CanCertify  bool
-	CanAuth     bool
-	IsPrimary   bool
-	IsSub       bool
-	Subkeys     []KeySummary
+	// KeyMaterialValid is rnp_key_is_valid. It ignores the secret.
+	// SecretProtection is rnp_key_get_protection_type when a secret part
+	// exists. Both stay empty or false when the call fails.
+	KeyMaterialValid bool
+	SecretProtection string
+	IsRevoked        bool
+	CanSign          bool
+	CanEncrypt       bool
+	CanCertify       bool
+	CanAuth          bool
+	IsPrimary        bool
+	IsSub            bool
+	Subkeys          []KeySummary
 	// UserIDs and Certifications are set for a primary key. Photo
 	// attributes are omitted. A certification is not a trust decision.
 	UserIDs        []string
 	Certifications []UserIDCertification
+}
+
+// UsableSecret reports a real secret this process can use. None,
+// Encrypted, and Encrypted-Hashed count, including a passphrase-locked
+// secret. GPG-None, GPG-Smartcard, Unknown, and a failed read do not.
+// An invalid or revoked key does not.
+func (k KeySummary) UsableSecret() bool {
+	if !k.HasSecret || !k.KeyMaterialValid || k.IsRevoked {
+		return false
+	}
+	switch k.SecretProtection {
+	case "None", "Encrypted", "Encrypted-Hashed":
+		return true
+	default:
+		return false
+	}
 }
 
 // Certification levels passed to rnp_key_certification_create.
@@ -75,13 +96,20 @@ const (
 // session. Valid is only the signature check.
 //
 // Standing is the read-only recognition for this signature. It does not
-// mark the key trusted. CertificationBadgeGreen is the only gate for a
-// green badge: the workspace holds that signer's secret key, the
-// signature is not a self-signature, the check succeeded, the verified
-// fingerprint is complete, and the certification is definitely not
-// withdrawn. Every other standing stays ordinary.
+// mark the key trusted. CertificationBadgeGreen is the only gate for the
+// pale badge: the check succeeded, the signer has a real usable secret,
+// the signature is not a self-signature, the verified fingerprint is
+// complete, the expiration was read and has not passed, and the
+// certification is definitely not withdrawn. Every other standing stays
+// ordinary.
+//
+// ExpireSeconds is the value from rnp_signature_get_expiration: seconds
+// after CreatedUnix, not an absolute time. Zero means no expiration.
+// ExpireKnown is false when that read fails. RevocableUnknown means the
+// Revocable subpacket could not be read, which is not the same as absent.
 type UserIDCertification struct {
 	UserID              string
+	userIDRaw           string
 	SignerFingerprint   string
 	Level               string
 	CreatedUnix         uint32
@@ -93,8 +121,11 @@ type UserIDCertification struct {
 	SelfSigned          bool
 	Standing            string
 	NotRevocable        bool
+	RevocableUnknown    bool
 	HasSignatureTarget  bool
 	RevokerFingerprint  string
+	ExpireSeconds       uint32
+	ExpireKnown         bool
 }
 
 // CertifyRequest signs each user ID once. Signer and target are primary

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -133,25 +135,27 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 	}
 	order := append([]string(nil), k.UserIDs...)
 	seen := map[string]bool{}
+	now := time.Now()
 	for _, uid := range order {
 		seen[uid] = true
 	}
 	for _, cert := range k.Certifications {
-		if seen[cert.UserID] {
+		raw := cert.RawUserID()
+		if seen[raw] {
 			continue
 		}
-		order = append(order, cert.UserID)
-		seen[cert.UserID] = true
+		order = append(order, raw)
+		seen[raw] = true
 	}
 	for _, uid := range order {
-		ui.Text(c, uid)
+		ui.Text(c, s.certUIDLabel(uid, order))
 		any := false
 		for _, cert := range k.Certifications {
-			if cert.UserID != uid {
+			if cert.RawUserID() != uid {
 				continue
 			}
 			any = true
-			s.viewOneCert(c, cert)
+			s.viewOneCert(c, cert, s.ownActiveCertification(k, cert, now), now)
 		}
 		if !any {
 			ui.Text(c, s.tr("empty.cert_for_uid")).FontSize(12).TextColor(t.TextMuted)
@@ -159,7 +163,60 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 	}
 }
 
-func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification) {
+func (s *uiState) certUIDLabel(raw string, group []string) string {
+	visible := strings.TrimRight(raw, "\x00")
+	collides := false
+	for _, other := range group {
+		if other == raw {
+			continue
+		}
+		if strings.TrimRight(other, "\x00") == visible {
+			collides = true
+			break
+		}
+	}
+	if !collides {
+		if visible == "" {
+			return "—"
+		}
+		return visible
+	}
+	note := s.tr("label.cert_uid_raw") + " " + hex.EncodeToString([]byte(raw))
+	if visible == "" {
+		return note
+	}
+	return visible + " · " + note
+}
+
+func (s *uiState) ownActiveCertification(target rnp.KeySummary, cert rnp.UserIDCertification, now time.Time) bool {
+	if !cert.CertificationBadgeGreen(now) || !target.KeyMaterialValid || target.IsRevoked ||
+		fpEqualText(target.Fingerprint, cert.VerifiedFingerprint) {
+		return false
+	}
+	for _, signer := range s.keys {
+		if isPrimaryRow(signer) && signer.UsableSecret() && fpEqualText(signer.Fingerprint, cert.VerifiedFingerprint) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *uiState) certEffectLine(cert rnp.UserIDCertification, now time.Time) string {
+	if !cert.ExpireKnown {
+		return s.tr("cert.effect.unknown")
+	}
+	if cert.ExpireSeconds == 0 {
+		return s.tr("cert.effect.none")
+	}
+	if cert.CertificationExpired(now) {
+		return s.tr("cert.effect.expired")
+	}
+	end := uint64(cert.CreatedUnix) + uint64(cert.ExpireSeconds)
+	when := time.Unix(int64(end), 0).UTC().Format("2006-01-02")
+	return s.tr("cert.effect.until") + " " + when
+}
+
+func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification, ownActive bool, now time.Time) {
 	t := c.Theme()
 	kind := s.tr(certLevelLabelKey(cert.Level))
 	if cert.SigKind == rnp.CertSigRevocation {
@@ -184,8 +241,12 @@ func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification) {
 		ui.Text(c, displayCertFingerprint(cert.SignerFingerprint)).FontSize(12).TextColor(t.TextMuted)
 	}
 	ui.Textf(c, "%s · %s · %s", kind, when, state).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(c, s.certEffectLine(cert, now)).FontSize(12).TextColor(t.TextMuted)
 	if cert.Standing != "" {
 		ui.Text(c, s.tr(certStandingKey(cert.Standing))).FontSize(12).TextColor(t.TextMuted)
+	}
+	if ownActive {
+		renderOwnCertificationBadge(c, s.tr("cert.badge.own_active"))
 	}
 }
 
@@ -211,6 +272,8 @@ func certStandingKey(standing string) string {
 		return "cert.standing.signer_missing"
 	case rnp.CertStandingTargetUnverified:
 		return "cert.standing.target_unverified"
+	case rnp.CertStandingWithdrawalUncertain:
+		return "cert.standing.withdrawal_uncertain"
 	case rnp.CertStandingOutsider:
 		return "cert.standing.outsider"
 	case rnp.CertStandingOtherUID:
@@ -269,7 +332,7 @@ func (s *uiState) viewCertifyPick(c *ui.Context, levelIDs []string) {
 		ui.Text(c, s.tr("empty.cert_for_uid")).FontSize(12).TextColor(c.Theme().TextMuted)
 	}
 	for i := range s.certUIDs {
-		ui.Checkbox(c, &s.certPick[i], s.certUIDs[i])
+		ui.Checkbox(c, &s.certPick[i], s.certUIDLabel(s.certUIDs[i], s.certUIDs))
 	}
 	ui.Text(c, s.tr("label.cert_signer")).Bold()
 	if len(signerIDs) == 0 {
@@ -334,7 +397,7 @@ func (s *uiState) viewCertifyConfirm(c *ui.Context, levelIDs []string) {
 	})
 	ui.Text(c, s.tr("label.cert_selected_uids")).Bold()
 	for _, uid := range selected {
-		ui.Text(c, uid)
+		ui.Text(c, s.certUIDLabel(uid, s.certUIDs))
 	}
 	ui.Textf(c, "%s: %s", s.tr("label.cert_level"), level)
 	ui.Text(c, s.tr("hint.cert_not_trust")).FontSize(12).TextColor(c.Theme().TextMuted)

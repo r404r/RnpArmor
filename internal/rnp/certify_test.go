@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCertifyUserIDRoundTrip(t *testing.T) {
@@ -111,7 +112,7 @@ func TestCertifyUserIDRoundTrip(t *testing.T) {
 		t.Fatalf("in-session generic certs=%d %+v", n, signed.Certifications)
 	}
 	live := findCert(signed, signer.Fingerprint, uid, CertGeneric)
-	if live == nil || !live.CertificationBadgeGreen() || live.SelfSigned || !live.SignerHasSecret ||
+	if live == nil || !live.CertificationBadgeGreen(time.Now()) || live.SelfSigned || !live.SignerHasSecret ||
 		live.Standing != CertStandingActive || !fpEqual(live.VerifiedFingerprint, signer.Fingerprint) ||
 		len(stripFP(live.VerifiedFingerprint)) != 40 {
 		t.Fatalf("in-workspace certification was not green %+v", live)
@@ -149,7 +150,7 @@ func TestCertifyUserIDRoundTrip(t *testing.T) {
 	if !fpEqual(got.SignerFingerprint, signer.Fingerprint) {
 		t.Fatalf("signer fingerprint %q", got.SignerFingerprint)
 	}
-	if got.SignerHasSecret || got.SelfSigned || got.CertificationBadgeGreen() || got.Standing != CertStandingActive ||
+	if got.SignerHasSecret || got.SelfSigned || got.CertificationBadgeGreen(time.Now()) || got.Standing != CertStandingActive ||
 		!fpEqual(got.VerifiedFingerprint, signer.Fingerprint) {
 		t.Fatalf("public-only signer must stay ordinary %+v", got)
 	}
@@ -169,7 +170,7 @@ func TestCertifyUserIDRoundTrip(t *testing.T) {
 	if missing.Valid || !missing.SignerMissing {
 		t.Fatalf("absent signer should not verify: %+v", missing)
 	}
-	if missing.CertificationBadgeGreen() || missing.VerifiedFingerprint != "" || missing.SignerHasSecret ||
+	if missing.CertificationBadgeGreen(time.Now()) || missing.VerifiedFingerprint != "" || missing.SignerHasSecret ||
 		missing.Standing != CertStandingSignerMissing {
 		t.Fatalf("absent signer looked confirmed %+v", missing)
 	}

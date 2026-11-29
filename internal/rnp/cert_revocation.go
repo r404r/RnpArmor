@@ -1,6 +1,9 @@
 package rnp
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // Signature kinds stored on a user ID. Key and subkey revocations are
 // separate packets and are not represented here.
@@ -14,18 +17,19 @@ const (
 // certification and CertStandingApplies on the revocation. The other
 // values keep the evidence without calling the withdrawal confirmed.
 const (
-	CertStandingActive           = "active"
-	CertStandingRevoked          = "revoked"
-	CertStandingOrderUnknown     = "order_unknown"
-	CertStandingNotRevocable     = "not_revocable"
-	CertStandingSignerMissing    = "signer_missing"
-	CertStandingInvalid          = "invalid"
-	CertStandingTargetUnverified = "target_unverified"
-	CertStandingOutsider         = "outsider"
-	CertStandingOtherUID         = "other_uid"
-	CertStandingNoMatch          = "no_match"
-	CertStandingDelegated        = "delegated"
-	CertStandingApplies          = "applies"
+	CertStandingActive              = "active"
+	CertStandingRevoked             = "revoked"
+	CertStandingOrderUnknown        = "order_unknown"
+	CertStandingNotRevocable        = "not_revocable"
+	CertStandingSignerMissing       = "signer_missing"
+	CertStandingInvalid             = "invalid"
+	CertStandingTargetUnverified    = "target_unverified"
+	CertStandingWithdrawalUncertain = "withdrawal_uncertain"
+	CertStandingOutsider            = "outsider"
+	CertStandingOtherUID            = "other_uid"
+	CertStandingNoMatch             = "no_match"
+	CertStandingDelegated           = "delegated"
+	CertStandingApplies             = "applies"
 )
 
 const (
@@ -34,20 +38,49 @@ const (
 	rnpErrorNotFound      = 0x10000008
 )
 
-// CertificationBadgeGreen reports whether this row may use the green
-// badge. True only when the signature is a certification, its check
-// succeeded, the workspace holds that signer's secret key, it is not a
-// self-signature, the verified fingerprint is complete, and the
-// certification is definitely not withdrawn. Every other explicit state
-// stays ordinary.
-func (c UserIDCertification) CertificationBadgeGreen() bool {
+// CertificationBadgeGreen reports whether this row may use the pale badge
+// at now. True only when the signature is a certification, its check
+// succeeded, the signer has a real usable secret, it is not a
+// self-signature, the verified fingerprint is complete, the expiration
+// was read and has not passed, and the certification is definitely not
+// withdrawn. Every other explicit state stays ordinary.
+func (c UserIDCertification) CertificationBadgeGreen(now time.Time) bool {
 	if c.SigKind != CertSigCertification || c.Standing != CertStandingActive {
 		return false
 	}
 	if !c.Valid || c.SignerMissing || c.SelfSigned || !c.SignerHasSecret {
 		return false
 	}
+	if !c.ExpireKnown || c.CertificationExpired(now) {
+		return false
+	}
 	return fullFingerprint(c.VerifiedFingerprint)
+}
+
+// CertificationExpired reports whether a known lifetime has ended.
+// Expiration is seconds after creation. Zero means there is no lifetime.
+// The sum is wider than uint32 so a late creation time does not wrap.
+func (c UserIDCertification) CertificationExpired(now time.Time) bool {
+	if !c.ExpireKnown || c.ExpireSeconds == 0 {
+		return false
+	}
+	unix := now.Unix()
+	if unix < 0 {
+		return false
+	}
+	end := uint64(c.CreatedUnix) + uint64(c.ExpireSeconds)
+	return uint64(unix) >= end
+}
+
+// RawUserID is the user ID packet bytes. UserID may have trailing NUL
+// bytes removed for display.
+func (c UserIDCertification) RawUserID() string {
+	return c.certificationUserID()
+}
+
+// VisibleUserID is the raw user ID with trailing NUL bytes removed.
+func (c UserIDCertification) VisibleUserID() string {
+	return strings.TrimRight(c.RawUserID(), "\x00")
 }
 
 func fullFingerprint(fp string) bool {
@@ -65,6 +98,13 @@ func fullFingerprint(fp string) bool {
 		}
 	}
 	return true
+}
+
+func (c UserIDCertification) certificationUserID() string {
+	if c.userIDRaw != "" {
+		return c.userIDRaw
+	}
+	return c.UserID
 }
 
 func applyCertificationStandings(rows []UserIDCertification) []UserIDCertification {
@@ -85,12 +125,12 @@ func applyCertificationStandings(rows []UserIDCertification) []UserIDCertificati
 		if signerUIDs[fp] == nil {
 			signerUIDs[fp] = map[string]bool{}
 		}
-		signerUIDs[fp][row.UserID] = true
+		signerUIDs[fp][row.certificationUserID()] = true
 	}
 	for i := range out {
 		switch out[i].SigKind {
 		case CertSigCertification:
-			out[i].Standing = certificationStanding(out, i)
+			out[i].Standing = certificationStanding(out, i, revokers)
 		case CertSigRevocation:
 			out[i].Standing = revocationStanding(out, i, revokers, signerUIDs)
 		default:
@@ -100,7 +140,7 @@ func applyCertificationStandings(rows []UserIDCertification) []UserIDCertificati
 	return out
 }
 
-func certificationStanding(rows []UserIDCertification, i int) string {
+func certificationStanding(rows []UserIDCertification, i int, revokers map[string]bool) string {
 	row := rows[i]
 	if row.SignerMissing {
 		return CertStandingSignerMissing
@@ -112,8 +152,20 @@ func certificationStanding(rows []UserIDCertification, i int) string {
 	later := false
 	same := false
 	blocked := false
+	uncertain := false
+	revocablePending := false
 	for _, rev := range rows {
-		if !sameSignerRevocation(rev, row.UserID, fp) {
+		if !sameSignerRevocation(rev, row.certificationUserID(), fp) {
+			continue
+		}
+		if row.RevocableUnknown && rev.CreatedUnix >= row.CreatedUnix {
+			// The Revocable bit could not be read, so a matching
+			// revocation cannot confirm a withdrawal.
+			revocablePending = true
+			continue
+		}
+		if rev.HasSignatureTarget {
+			uncertain = uncertain || rev.CreatedUnix >= row.CreatedUnix
 			continue
 		}
 		if row.NotRevocable {
@@ -137,14 +189,45 @@ func certificationStanding(rows []UserIDCertification, i int) string {
 	if same {
 		return CertStandingOrderUnknown
 	}
+	if uncertain || revocablePending {
+		return CertStandingWithdrawalUncertain
+	}
+	if delegatedCovers(rows, row, revokers) {
+		if row.NotRevocable {
+			return CertStandingNotRevocable
+		}
+		return CertStandingWithdrawalUncertain
+	}
 	return CertStandingActive
 }
 
+func delegatedCovers(rows []UserIDCertification, cert UserIDCertification, revokers map[string]bool) bool {
+	uid := cert.certificationUserID()
+	own := strings.ToUpper(stripFP(cert.VerifiedFingerprint))
+	for _, rev := range rows {
+		if rev.SigKind != CertSigRevocation || !rev.Valid || rev.HasSignatureTarget {
+			continue
+		}
+		if rev.certificationUserID() != uid || rev.CreatedUnix < cert.CreatedUnix {
+			continue
+		}
+		if !fullFingerprint(rev.VerifiedFingerprint) {
+			continue
+		}
+		fp := strings.ToUpper(stripFP(rev.VerifiedFingerprint))
+		if fp == own || !revokers[fp] {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func sameSignerRevocation(rev UserIDCertification, uid, fp string) bool {
-	if rev.SigKind != CertSigRevocation || rev.UserID != uid {
+	if rev.SigKind != CertSigRevocation || rev.certificationUserID() != uid {
 		return false
 	}
-	if !rev.Valid || rev.HasSignatureTarget || !fullFingerprint(rev.VerifiedFingerprint) {
+	if !rev.Valid || !fullFingerprint(rev.VerifiedFingerprint) {
 		return false
 	}
 	return strings.ToUpper(stripFP(rev.VerifiedFingerprint)) == fp
@@ -167,14 +250,21 @@ func revocationStanding(rows []UserIDCertification, i int, revokers map[string]b
 	matched := false
 	revocable := false
 	notRevocable := false
+	unknownCovered := false
 	for _, cert := range rows {
-		if cert.SigKind != CertSigCertification || cert.UserID != row.UserID || !cert.Valid {
+		if cert.SigKind != CertSigCertification || cert.certificationUserID() != row.certificationUserID() || !cert.Valid {
 			continue
 		}
 		if !fullFingerprint(cert.VerifiedFingerprint) || strings.ToUpper(stripFP(cert.VerifiedFingerprint)) != fp {
 			continue
 		}
 		matched = true
+		if cert.RevocableUnknown {
+			if cert.CreatedUnix <= row.CreatedUnix {
+				unknownCovered = true
+			}
+			continue
+		}
 		if cert.NotRevocable {
 			notRevocable = true
 			continue
@@ -190,19 +280,22 @@ func revocationStanding(rows []UserIDCertification, i int, revokers map[string]b
 		if revokers[fp] {
 			return CertStandingDelegated
 		}
-		if uids := signerUIDs[fp]; len(uids) > 0 && !uids[row.UserID] {
+		if uids := signerUIDs[fp]; len(uids) > 0 && !uids[row.certificationUserID()] {
 			return CertStandingOtherUID
 		}
 		return CertStandingOutsider
-	}
-	if !revocable && notRevocable {
-		return CertStandingNotRevocable
 	}
 	if earlier {
 		return CertStandingApplies
 	}
 	if same {
 		return CertStandingOrderUnknown
+	}
+	if unknownCovered {
+		return CertStandingWithdrawalUncertain
+	}
+	if !revocable && notRevocable {
+		return CertStandingNotRevocable
 	}
 	return CertStandingNoMatch
 }

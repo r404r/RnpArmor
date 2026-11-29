@@ -2378,6 +2378,41 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "这条撤回指定了签名目标，但目标没有核验，不能当成已确认撤回。",
 		LangJA: "この撤回は署名対象を指定していますが、対象は未検証です。確認済みの撤回にはしません。",
 	},
+	"cert.standing.withdrawal_uncertain": {
+		LangEN: "Withdrawal status undetermined",
+		LangZH: "撤回状态未确定",
+		LangJA: "撤回状態を確認できません",
+	},
+	"cert.badge.own_active": {
+		LangEN: "Signed by my key",
+		LangZH: "由我的钥匙签发",
+		LangJA: "自分の鍵による署名",
+	},
+	"label.cert_uid_raw": {
+		LangEN: "Raw user ID bytes",
+		LangZH: "原始用户名字节",
+		LangJA: "生のユーザー ID バイト",
+	},
+	"cert.effect.none": {
+		LangEN: "No expiration time",
+		LangZH: "没有到期时间",
+		LangJA: "有効期限はありません",
+	},
+	"cert.effect.expired": {
+		LangEN: "This certification is expired",
+		LangZH: "这条认证已到期",
+		LangJA: "この認証は期限切れです",
+	},
+	"cert.effect.until": {
+		LangEN: "Currently in effect until",
+		LangZH: "当前仍然有效，至",
+		LangJA: "現在有効、期限",
+	},
+	"cert.effect.unknown": {
+		LangEN: "The expiration could not be read, so this is not treated as currently in effect.",
+		LangZH: "没能读出认证期限，不能当成当前有效。",
+		LangJA: "有効期限を読めないため、現在有効とは扱いません。",
+	},
 	"cert.standing.outsider": {
 		LangEN: "This revocation is not from a signer of this user ID, so it is not a confirmed withdrawal.",
 		LangZH: "这条撤回不是这个用户名的签发人发出的，不能当成已确认撤回。",

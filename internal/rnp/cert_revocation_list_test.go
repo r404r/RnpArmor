@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestGnuPGCertificationRevocationRecognition(t *testing.T) {
@@ -44,7 +45,7 @@ func TestGnuPGCertificationRevocationRecognition(t *testing.T) {
 		t.Fatalf("target-only signatures %d", len(alone.Certifications))
 	}
 	for _, row := range alone.Certifications {
-		if row.CertificationBadgeGreen() || row.Standing == CertStandingRevoked || row.Standing == CertStandingApplies {
+		if row.CertificationBadgeGreen(time.Now()) || row.Standing == CertStandingRevoked || row.Standing == CertStandingApplies {
 			t.Fatalf("target-only row looked withdrawn %+v", row)
 		}
 		if fpEqual(row.SignerFingerprint, target) {
@@ -100,7 +101,7 @@ func TestGnuPGCertificationRevocationRecognition(t *testing.T) {
 			t.Fatalf("%s %s %s %d = %s, want %s", tc.uid, tc.issuer, tc.kind, tc.at, got, tc.want)
 		}
 		row := findStanding(later, tc.uid, tc.issuer, tc.kind, tc.at)
-		if row.CertificationBadgeGreen() {
+		if row.CertificationBadgeGreen(time.Now()) {
 			t.Fatalf("sample row was green %+v", row)
 		}
 		if tc.issuer == target {

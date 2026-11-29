@@ -1,10 +1,11 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -92,6 +93,9 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 		"cert.standing.not_revocable", "cert.standing.signer_missing", "cert.standing.invalid",
 		"cert.standing.target_unverified", "cert.standing.outsider", "cert.standing.other_uid",
 		"cert.standing.no_match", "cert.standing.delegated", "cert.standing.applies",
+		"cert.standing.withdrawal_uncertain", "cert.badge.own_active",
+		"label.cert_uid_raw", "cert.effect.none", "cert.effect.expired",
+		"cert.effect.until", "cert.effect.unknown",
 	} {
 		for _, lang := range []Lang{LangEN, LangZH, LangJA} {
 			if v := strings.TrimSpace(Tr(lang, key)); v == "" || v == key {
@@ -105,16 +109,6 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 	if Tr(LangZH, "cert.standing.active") != "未撤回" || Tr(LangEN, "cert.standing.revoked") != "Withdrawn by a later revocation" || Tr(LangJA, "cert.kind.revocation") != "認証の撤回" {
 		t.Fatal("revocation recognition copy")
 	}
-	uiRaw, err := os.ReadFile("certify_ui.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{"Badge(", "Success", "Green", "certification_badge_ui"} {
-		if strings.Contains(string(uiRaw), bad) {
-			t.Fatalf("certify ui contains %s", bad)
-		}
-	}
-
 	uids := []string{"Alice <a@ex>", "Bob <b@ex>"}
 	picks := []bool{true, false}
 	got, errKey := validateCertifyDraft(uids, picks, "ABC", true, "typed", false, false)
@@ -205,6 +199,7 @@ func TestCertificationRevocationDetail(t *testing.T) {
 			Valid:               true,
 			SignerHasSecret:     true,
 			Standing:            rnp.CertStandingActive,
+			ExpireKnown:         true,
 		},
 		{
 			UserID:            uid,
@@ -225,7 +220,7 @@ func TestCertificationRevocationDetail(t *testing.T) {
 			Standing:            rnp.CertStandingOrderUnknown,
 		},
 	}
-	if !key.Certifications[0].CertificationBadgeGreen() || key.Certifications[1].CertificationBadgeGreen() || key.Certifications[2].CertificationBadgeGreen() {
+	if !key.Certifications[0].CertificationBadgeGreen(time.Unix(1700000300, 0)) || key.Certifications[1].CertificationBadgeGreen(time.Unix(1700000300, 0)) || key.Certifications[2].CertificationBadgeGreen(time.Unix(1700000300, 0)) {
 		t.Fatal("green gate")
 	}
 	st := &uiState{
@@ -248,5 +243,161 @@ func TestCertificationRevocationDetail(t *testing.T) {
 	}
 	if !strings.Contains(texts, groupFingerprint(short)) {
 		t.Fatalf("packet issuer missing %s", texts)
+	}
+}
+
+func TestCertificationBadgeOnlyMarksOwnActiveCertification(t *testing.T) {
+	uid := "Bob Tanaka <bob@example.org>"
+	target := sampleDetailKey(false)
+	target.Subkeys = nil
+	target.UserIDs = []string{uid}
+	signer := sampleDetailKey(true)
+	signer.Fingerprint = strings.Repeat("ef", 20)
+	signer.Subkeys = nil
+	active := rnp.UserIDCertification{
+		UserID: uid, SigKind: rnp.CertSigCertification, Level: rnp.CertGeneric,
+		Valid: true, Standing: rnp.CertStandingActive, SignerHasSecret: true,
+		VerifiedFingerprint: signer.Fingerprint, SignerFingerprint: signer.Fingerprint,
+		ExpireKnown: true,
+	}
+	target.KeyMaterialValid = true
+	signer.KeyMaterialValid = true
+	signer.SecretProtection = "Encrypted"
+	withdrawn := active
+	withdrawn.Standing = rnp.CertStandingRevoked
+	uncertain := active
+	uncertain.Standing = rnp.CertStandingWithdrawalUncertain
+	other := active
+	other.SignerHasSecret = false
+	target.Certifications = []rnp.UserIDCertification{active, withdrawn, uncertain, other}
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		s := &uiState{
+			langIdx: LangIndex(lang), keys: []rnp.KeySummary{target, signer},
+			selected: target.Fingerprint, keySplitPct: 58, workspace: t.TempDir(),
+		}
+		view := func(c *ui.Context) { s.view(c) }
+		label := "✓ " + s.tr("cert.badge.own_active")
+		visible := strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+		if strings.Count(visible, label) != 1 {
+			t.Fatalf("%s: want one badge for %q", lang, label)
+		}
+		s.keys[1].IsRevoked = true
+		visible = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+		if strings.Contains(visible, label) {
+			t.Fatalf("%s: a revoked signing key must not produce a badge", lang)
+		}
+	}
+}
+
+func TestCertificationBadgeRejectsPlaceholderSecretsAndExpiry(t *testing.T) {
+	uid := "Bob Tanaka <bob@example.org>"
+	target := sampleDetailKey(false)
+	target.Subkeys = nil
+	target.UserIDs = []string{uid}
+	target.KeyMaterialValid = true
+	signer := sampleDetailKey(true)
+	signer.Fingerprint = strings.Repeat("ef", 20)
+	signer.Subkeys = nil
+	signer.KeyMaterialValid = true
+	signer.SecretProtection = "Encrypted"
+	active := rnp.UserIDCertification{
+		UserID: uid, SigKind: rnp.CertSigCertification, Level: rnp.CertGeneric,
+		Valid: true, Standing: rnp.CertStandingActive, SignerHasSecret: true,
+		VerifiedFingerprint: signer.Fingerprint, SignerFingerprint: signer.Fingerprint,
+		ExpireKnown: true, CreatedUnix: 1_700_000_000,
+	}
+	target.Certifications = []rnp.UserIDCertification{active}
+	s := &uiState{
+		langIdx: LangIndex(LangZH), keys: []rnp.KeySummary{target, signer},
+		selected: target.Fingerprint, keySplitPct: 58, workspace: t.TempDir(),
+	}
+	view := func(c *ui.Context) { s.view(c) }
+	label := "✓ " + s.tr("cert.badge.own_active")
+	count := func() int {
+		t.Helper()
+		visible := strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+		return strings.Count(visible, label)
+	}
+	if count() != 1 {
+		t.Fatal("encrypted secret did not show one badge")
+	}
+	for _, protection := range []string{"None", "Encrypted-Hashed"} {
+		s.keys[1].SecretProtection = protection
+		if count() != 1 {
+			t.Fatalf("%s secret did not show one badge", protection)
+		}
+	}
+	for _, protection := range []string{"", "GPG-None", "GPG-Smartcard", "Unknown"} {
+		s.keys[1].SecretProtection = protection
+		if count() != 0 {
+			t.Fatalf("%s secret showed a badge", protection)
+		}
+	}
+	s.keys[1].SecretProtection = "Encrypted"
+	s.keys[0].KeyMaterialValid = false
+	if count() != 0 {
+		t.Fatal("invalid target showed a badge")
+	}
+	s.keys[0].KeyMaterialValid = true
+	s.keys[0].Certifications[0].ExpireKnown = false
+	visible := strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	if strings.Contains(visible, label) || !strings.Contains(visible, "签名通过校验") || !strings.Contains(visible, "没能读出认证期限") {
+		t.Fatal("unreadable expiration was treated as in effect")
+	}
+	s.keys[0].Certifications[0].ExpireKnown = true
+	s.keys[0].Certifications[0].ExpireSeconds = 10
+	s.keys[0].Certifications[0].CreatedUnix = 1000
+	visible = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	if strings.Contains(visible, label) || !strings.Contains(visible, "签名通过校验") || !strings.Contains(visible, "这条认证已到期") {
+		t.Fatal("expired certification was still marked")
+	}
+	s.keys[0].Certifications[0].ExpireSeconds = 0
+	s.keys[0].Certifications[0].CreatedUnix = 1_700_000_000
+	visible = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	if !strings.Contains(visible, label) || !strings.Contains(visible, "没有到期时间") {
+		t.Fatal("certification without an expiration lost its badge")
+	}
+}
+
+func TestCertificationGroupsUseRawUserID(t *testing.T) {
+	visibleName := "Ada <ada@example.invalid>"
+	rawA := visibleName + "\x00"
+	rawB := visibleName + "\x00\x00"
+	unique := "Bea <bea@example.invalid>"
+	target := sampleDetailKey(false)
+	target.Subkeys = nil
+	target.KeyMaterialValid = true
+	target.UserIDs = []string{rawA, rawB, unique}
+	signer := sampleDetailKey(true)
+	signer.Fingerprint = strings.Repeat("ef", 20)
+	signer.Subkeys = nil
+	signer.KeyMaterialValid = true
+	signer.SecretProtection = "None"
+	target.Certifications = []rnp.UserIDCertification{{
+		UserID: rawA, SigKind: rnp.CertSigCertification, Level: rnp.CertGeneric,
+		Valid: true, Standing: rnp.CertStandingActive, SignerHasSecret: true,
+		VerifiedFingerprint: signer.Fingerprint, SignerFingerprint: signer.Fingerprint,
+		ExpireKnown: true,
+	}}
+	s := &uiState{
+		langIdx: LangIndex(LangZH), keys: []rnp.KeySummary{target, signer},
+		selected: target.Fingerprint, keySplitPct: 58, workspace: t.TempDir(),
+	}
+	texts := strings.Join(ui.NewTester(func(c *ui.Context) { s.view(c) }, 1120, 769).Texts(), "\n")
+	rawLabel := s.tr("label.cert_uid_raw")
+	if strings.Count(texts, rawLabel) != 2 {
+		t.Fatalf("collision notes %d\n%s", strings.Count(texts, rawLabel), texts)
+	}
+	if !strings.Contains(texts, hex.EncodeToString([]byte(rawA))) || !strings.Contains(texts, hex.EncodeToString([]byte(rawB))) {
+		t.Fatal("colliding user IDs were not distinguished")
+	}
+	if strings.Contains(texts, unique+" ·") || strings.Contains(texts, unique+" 1") || strings.Contains(texts, unique+" 2") {
+		t.Fatal("unique user ID was numbered")
+	}
+	if !strings.Contains(texts, unique) || !strings.Contains(texts, "这个用户名还没有认证") {
+		t.Fatal("unsigned user ID was dropped")
+	}
+	if strings.Count(texts, "✓ "+s.tr("cert.badge.own_active")) != 1 {
+		t.Fatal("colliding user IDs shared one badge")
 	}
 }

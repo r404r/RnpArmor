@@ -1295,6 +1295,13 @@ func (s *Session) keySummaryFromHandle(key uintptr, includeSubkeys bool) (KeySum
 		if err := bound.check("key_is_protected", bound.keyProtected(key, &out.IsProtected)); err != nil {
 			return out, err
 		}
+		if typ, ok := secretProtectionOf(key); ok {
+			out.SecretProtection = typ
+		}
+	}
+	var material bool
+	if bound.keyIsValid(key, &material) == 0 {
+		out.KeyMaterialValid = material
 	}
 	if err := bound.check("key_is_revoked", bound.keyRevoked(key, &out.IsRevoked)); err != nil {
 		return out, err
