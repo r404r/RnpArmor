@@ -41,21 +41,19 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	later.ExpireSeconds = 90
 	target.Certifications = []rnp.UserIDCertification{active, later}
 	keys := []rnp.KeySummary{target, signer}
-	deadline, ok := nextBadgeDeadline(keys, target.Fingerprint, now)
+	gate := uiState{keys: keys}
+	deadline, ok := gate.nextBadgeDeadline(target, now)
 	if !ok || !deadline.Equal(time.Unix(int64(keyEnd), 0)) {
 		t.Fatalf("deadline %v ok %v", deadline, ok)
 	}
 	signer.ValidTillUnix = ^uint64(0)
 	keys[1] = signer
-	deadline, ok = nextBadgeDeadline(keys, target.Fingerprint, now)
+	deadline, ok = gate.nextBadgeDeadline(target, now)
 	if !ok || !deadline.Equal(time.Unix(int64(certEnd), 0)) {
 		t.Fatalf("certification deadline %v ok %v", deadline, ok)
 	}
-	if _, ok = nextBadgeDeadline(keys, "missing", now); ok {
-		t.Fatal("unselected key armed a redraw")
-	}
 	past := now.Add(100 * time.Second)
-	if _, ok = nextBadgeDeadline(keys, target.Fingerprint, past); ok {
+	if _, ok = gate.nextBadgeDeadline(target, past); ok {
 		t.Fatal("already expired badge armed another redraw")
 	}
 
@@ -81,22 +79,19 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	edgeKeys := []rnp.KeySummary{target, signer}
 	edgeKeys[0].Certifications = []rnp.UserIDCertification{edgeCert}
 	edgeKeys[1].ValidTillUnix = ^uint64(0)
-	gate := uiState{keys: edgeKeys, selected: target.Fingerprint}
+	gate.keys = edgeKeys
 	if !gate.ownActiveCertification(edgeKeys[0], edgeCert, drawAt) {
 		t.Fatal("badge was already off at the drawing clock")
 	}
-	delay, delayOK := badgeFrameDelay(edgeKeys, target.Fingerprint, drawAt)
+	delay, delayOK := gate.badgeFrameDelay(edgeKeys[0], drawAt)
 	if !delayOK || delay != time.Second {
 		t.Fatalf("frame delay %v ok %v", delay, delayOK)
 	}
 	if gate.ownActiveCertification(edgeKeys[0], edgeCert, edge) {
 		t.Fatal("badge stayed green at the deadline")
 	}
-	if _, laterOK := badgeFrameDelay(edgeKeys, target.Fingerprint, edge); laterOK {
+	if _, laterOK := gate.badgeFrameDelay(edgeKeys[0], edge); laterOK {
 		t.Fatal("a later clock scheduled a badge that was already off")
-	}
-	if _, otherOK := badgeFrameDelay(edgeKeys, "missing", drawAt); otherOK {
-		t.Fatal("a key that is not the visible detail scheduled a frame")
 	}
 
 	kept := []rnp.KeySummary{target}
@@ -189,6 +184,61 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
 	if strings.Contains(texts, label) || !strings.Contains(texts, "签名通过校验") || !strings.Contains(texts, "没能读出签名时间，不能当成当前有效。") || strings.Contains(texts, "签名未通过校验") || strings.Contains(texts, "这条认证已到期") || !strings.Contains(texts, top) {
 		t.Fatalf("unreadable signature time was a failed check or looked expired: %s", texts)
+	}
+}
+
+func TestBadgeDeadlineRequiresVisibleKeyDetail(t *testing.T) {
+	target := openEndedKey(sampleDetailKey(false))
+	target.Subkeys = nil
+	target.UserIDs = []string{target.PrimaryUID}
+	signer := openEndedKey(sampleDetailKey(true))
+	signer.Fingerprint = strings.Repeat("ef", 20)
+	signer.Subkeys = nil
+	signer.SecretProtection = "Encrypted"
+	signer.ValidTillUnix = uint64(time.Now().Add(40 * time.Second).Unix())
+	target.Certifications = []rnp.UserIDCertification{{
+		UserID: target.PrimaryUID, SigKind: rnp.CertSigCertification, Level: rnp.CertGeneric,
+		Valid: true, Standing: rnp.CertStandingActive, SignerHasSecret: true,
+		VerifiedFingerprint: signer.Fingerprint, SignerFingerprint: signer.Fingerprint,
+		ExpireKnown: true,
+	}}
+	for _, tc := range []struct {
+		name, search string
+		wantFrames   int
+	}{
+		{name: "visible detail", wantFrames: 1},
+		{name: "filtered detail", search: "no matching keys"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &uiState{
+				keys: []rnp.KeySummary{target, signer}, selected: target.Fingerprint,
+				langIdx: LangIndex(LangEN), keySplitPct: 58,
+			}
+			frames := 0
+			tester := ui.NewTesterWith(func(c *ui.Context) {
+				frames++
+				s.view(c)
+			}, 1120, 769, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+			badge := "✓ " + s.tr("cert.badge.own_active")
+			if !tester.HasText(badge) {
+				t.Fatal("the visible certification did not show a badge")
+			}
+			if tc.search != "" {
+				s.keySearch = tc.search
+				tester.Frame()
+				if tester.HasText(badge) {
+					t.Fatal("the filter did not hide the detail")
+				}
+			}
+			before := frames
+			tester.Advance(45 * time.Second)
+			if elapsed := frames - before; elapsed != tc.wantFrames {
+				t.Fatalf("drew %d expiration frames, want %d", elapsed, tc.wantFrames)
+			}
+			if tester.HasText(badge) {
+				t.Fatal("badge stayed green after expiry")
+			}
+		})
 	}
 }
 

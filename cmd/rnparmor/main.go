@@ -234,11 +234,7 @@ type uiState struct {
 	// return only when a refresh for the workspace that is still current
 	// succeeds. A later unrelated failure does not clear it, and a result
 	// from an earlier workspace does not either.
-	badgesSuspended bool
-	// badgeFrame is the clock of the frame that draws certification badges.
-	// The same value schedules the next frame. It is not a background timer.
-	badgeFrame time.Time
-
+	badgesSuspended  bool
 	demoSceneApplied bool
 	demoOpenAbout    bool
 
@@ -756,15 +752,6 @@ func (s *uiState) quitConfirmMessage() string {
 }
 
 func (s *uiState) view(c *ui.Context) {
-	now := time.Time{}
-	if c != nil {
-		now = c.Now()
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	s.badgeFrame = now
-	defer s.scheduleBadgeFrame(c, now)
 	prepareSurface(c)
 	s.flushPendingToasts(c)
 	ui.Column(c).Fill().Children(func() {

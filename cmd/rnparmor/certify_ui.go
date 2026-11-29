@@ -135,9 +135,12 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 	}
 	order := append([]string(nil), k.UserIDs...)
 	seen := map[string]bool{}
-	now := s.badgeFrame
+	now := c.Now()
 	if now.IsZero() {
 		now = time.Now()
+	}
+	if delay, ok := s.badgeFrameDelay(k, now); ok {
+		c.After(delay)
 	}
 	for _, uid := range order {
 		seen[uid] = true
@@ -537,18 +540,7 @@ const maxBadgeUnix = uint64(1<<63 - 1)
 // nextBadgeDeadline is the soonest future end among visible pale badges:
 // the certification lifetime and the finite 64-bit end of the target or
 // signing primary. Unlimited ends and badges that are already off are omitted.
-func nextBadgeDeadline(keys []rnp.KeySummary, selected string, now time.Time) (time.Time, bool) {
-	var target *rnp.KeySummary
-	for i := range keys {
-		if isPrimaryRow(keys[i]) && fpEqualText(keys[i].Fingerprint, selected) {
-			target = &keys[i]
-			break
-		}
-	}
-	if target == nil {
-		return time.Time{}, false
-	}
-	gate := uiState{keys: keys, selected: selected}
+func (s *uiState) nextBadgeDeadline(target rnp.KeySummary, now time.Time) (time.Time, bool) {
 	var soonest time.Time
 	found := false
 	consider := func(at time.Time) {
@@ -567,7 +559,7 @@ func nextBadgeDeadline(keys []rnp.KeySummary, selected string, now time.Time) (t
 		consider(time.Unix(int64(k.ValidTillUnix), 0))
 	}
 	for _, cert := range target.Certifications {
-		if !gate.ownActiveCertification(*target, cert, now) {
+		if !s.ownActiveCertification(target, cert, now) {
 			continue
 		}
 		if cert.ExpireKnown && cert.ExpireSeconds != 0 {
@@ -576,8 +568,8 @@ func nextBadgeDeadline(keys []rnp.KeySummary, selected string, now time.Time) (t
 				consider(time.Unix(int64(end), 0))
 			}
 		}
-		considerTill(*target)
-		for _, signer := range keys {
+		considerTill(target)
+		for _, signer := range s.keys {
 			if isPrimaryRow(signer) && fpEqualText(signer.Fingerprint, cert.VerifiedFingerprint) {
 				considerTill(signer)
 			}
@@ -589,9 +581,9 @@ func nextBadgeDeadline(keys []rnp.KeySummary, selected string, now time.Time) (t
 // badgeFrameDelay is how long the visible key detail waits before the
 // nearest badge end. It uses only the clock that drew the badges, so a
 // deadline between two clock reads cannot stay green without a later frame.
-// Keys that are not the selected detail do not schedule one.
-func badgeFrameDelay(keys []rnp.KeySummary, selected string, now time.Time) (time.Duration, bool) {
-	when, ok := nextBadgeDeadline(keys, selected, now)
+// The certification view passes the key it is actually rendering.
+func (s *uiState) badgeFrameDelay(target rnp.KeySummary, now time.Time) (time.Duration, bool) {
+	when, ok := s.nextBadgeDeadline(target, now)
 	if !ok {
 		return 0, false
 	}
@@ -600,18 +592,4 @@ func badgeFrameDelay(keys []rnp.KeySummary, selected string, now time.Time) (tim
 		return 0, false
 	}
 	return delay, true
-}
-
-// scheduleBadgeFrame asks mygo for one later frame at the visible badge
-// deadline. Context.After posts that request on the frame clock. There is
-// no application timer, and this does not touch a window handle.
-func (s *uiState) scheduleBadgeFrame(c *ui.Context, now time.Time) {
-	if c == nil || s.mainClosed || s.badgesSuspended || s.tab != 0 {
-		return
-	}
-	delay, ok := badgeFrameDelay(s.keys, s.selected, now)
-	if !ok {
-		return
-	}
-	c.After(delay)
 }
