@@ -244,7 +244,13 @@ type uiState struct {
 	quitConfirmOpen bool
 	quitConfirmed   bool
 	mainClosed      bool
-
+	// badgesSuspended hides certification badges without dropping the key
+	// list. A workspace directory change sets it immediately. A save whose
+	// key-list refresh failed sets it when that result is applied. Badges
+	// return only when a refresh for the workspace that is still current
+	// succeeds. A later unrelated failure does not clear it, and a result
+	// from an earlier workspace does not either.
+	badgesSuspended  bool
 	demoSceneApplied bool
 	demoOpenAbout    bool
 
@@ -1047,11 +1053,15 @@ type actionResult struct {
 }
 
 type actionOutcome struct {
-	res      actionResult
-	keys     []rnp.KeySummary
-	selected string
-	haveKeys bool
-	err      error
+	res           actionResult
+	keys          []rnp.KeySummary
+	selected      string
+	haveKeys      bool
+	suspendBadges bool
+	// workspace is the directory this action started for. A key list or a
+	// badge pause applies only when it is still the current workspace.
+	workspace string
+	err       error
 }
 
 func (s *uiState) snapshot() actionInput {
@@ -1298,7 +1308,8 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 	if res.hasFileOutput {
 		s.fileOutput = res.fileOutput
 	}
-	if out.haveKeys {
+	if sameWorkspace(s.workspace, out.workspace) && out.haveKeys {
+		s.badgesSuspended = false
 		kept := s.selected
 		s.keys = out.keys
 		if res.hasForceSelect {
@@ -1322,6 +1333,9 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		} else if s.selectedSubkey != "" && !subkeyStillPresent(s.keys, s.selected, s.selectedSubkey) {
 			s.selectedSubkey = ""
 		}
+	}
+	if sameWorkspace(s.workspace, out.workspace) && out.suspendBadges {
+		s.badgesSuspended = true
 	}
 	if res.hasSessionLoaded {
 		s.sessionLoaded = res.sessionLoaded
@@ -1472,10 +1486,45 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 		res.sessionLoaded = true
 	}
 	keys, selected, kerr := refreshKeyList(sess, ctx, in.selected)
+	return finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
+}
+
+// finishKeyRefresh keeps the caller's key list when the refresh fails.
+// A failure after a successful workspace save pauses certification badges
+// so a stale list cannot keep another workspace's badges. Any other failure
+// leaves an existing pause as it is. A successful refresh clears it only
+// when applyResult still sees this same workspace.
+func finishKeyRefresh(res actionResult, ws string, keys []rnp.KeySummary, selected, fallback string, kerr error) actionOutcome {
 	if kerr != nil {
-		return fail(res, kerr)
+		out := actionOutcome{res: res, selected: fallback, err: kerr, workspace: ws}
+		if strings.TrimSpace(ws) != "" && (res.persist != persistNone || res.saved) {
+			out.suspendBadges = true
+		}
+		return out
 	}
-	return actionOutcome{res: res, keys: keys, selected: selected, haveKeys: true}
+	return actionOutcome{res: res, keys: keys, selected: selected, haveKeys: true, workspace: ws}
+}
+
+func sameWorkspace(current, result string) bool {
+	return strings.TrimSpace(current) == strings.TrimSpace(result)
+}
+
+// adoptWorkspace makes dir the current workspace. A busy UI rejects the
+// change, so a dropped action cannot clear a pause or publish another
+// directory. A real path change pauses certification badges before the
+// refresh returns. The same path does not pause.
+func (s *uiState) adoptWorkspace(dir string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir = strings.TrimSpace(dir)
+	if dir == "" || s.busy {
+		return false
+	}
+	if s.workspace != dir {
+		s.workspace = dir
+		s.badgesSuspended = true
+	}
+	return true
 }
 
 func (s *uiState) openSession(sess *rnp.Session, ctx context.Context, _ actionInput) (actionResult, error) {
@@ -1826,7 +1875,9 @@ func (s *uiState) autoLoadKeyring() {
 	if err != nil || !hasKeyringFiles(abs) {
 		return
 	}
-	s.workspace = abs
+	if !s.adoptWorkspace(abs) {
+		return
+	}
 	s.runSilent("action.load_keyring", s.loadKeyring)
 }
 
