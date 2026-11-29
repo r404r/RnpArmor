@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -133,25 +135,33 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 	}
 	order := append([]string(nil), k.UserIDs...)
 	seen := map[string]bool{}
+	now := c.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if delay, ok := s.badgeFrameDelay(k, now); ok {
+		c.After(delay)
+	}
 	for _, uid := range order {
 		seen[uid] = true
 	}
 	for _, cert := range k.Certifications {
-		if seen[cert.UserID] {
+		raw := cert.RawUserID()
+		if seen[raw] {
 			continue
 		}
-		order = append(order, cert.UserID)
-		seen[cert.UserID] = true
+		order = append(order, raw)
+		seen[raw] = true
 	}
 	for _, uid := range order {
-		ui.Text(c, uid)
+		ui.Text(c, s.certUIDLabel(uid, order))
 		any := false
 		for _, cert := range k.Certifications {
-			if cert.UserID != uid {
+			if cert.RawUserID() != uid {
 				continue
 			}
 			any = true
-			s.viewOneCert(c, cert)
+			s.viewOneCert(c, cert, s.ownActiveCertification(k, cert, now), now)
 		}
 		if !any {
 			ui.Text(c, s.tr("empty.cert_for_uid")).FontSize(12).TextColor(t.TextMuted)
@@ -159,11 +169,73 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 	}
 }
 
-func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification) {
+func (s *uiState) certUIDLabel(raw string, group []string) string {
+	visible := strings.TrimRight(raw, "\x00")
+	collides := false
+	for _, other := range group {
+		if other == raw {
+			continue
+		}
+		if strings.TrimRight(other, "\x00") == visible {
+			collides = true
+			break
+		}
+	}
+	if !collides {
+		if visible == "" {
+			return "—"
+		}
+		return visible
+	}
+	note := s.tr("label.cert_uid_raw") + " " + hex.EncodeToString([]byte(raw))
+	if visible == "" {
+		return note
+	}
+	return visible + " · " + note
+}
+
+func (s *uiState) ownActiveCertification(target rnp.KeySummary, cert rnp.UserIDCertification, now time.Time) bool {
+	if s.badgesSuspended {
+		return false
+	}
+	if !cert.CertificationBadgeGreen(now) || !target.KeyMaterialValid || !target.KeyValidAt(now) || target.IsRevoked ||
+		fpEqualText(target.Fingerprint, cert.VerifiedFingerprint) {
+		return false
+	}
+	for _, signer := range s.keys {
+		if isPrimaryRow(signer) && signer.UsableSecret() && signer.KeyValidAt(now) && fpEqualText(signer.Fingerprint, cert.VerifiedFingerprint) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *uiState) certEffectLine(cert rnp.UserIDCertification, now time.Time) string {
+	if cert.SignatureFuture {
+		return s.tr("cert.effect.future")
+	}
+	if cert.SignatureTimeUnknown {
+		return s.tr("cert.effect.time_unknown")
+	}
+	if cert.SignatureExpired || cert.CertificationExpired(now) {
+		return s.tr("cert.effect.expired")
+	}
+	if !cert.ExpireKnown {
+		return s.tr("cert.effect.unknown")
+	}
+	if cert.ExpireSeconds == 0 {
+		return s.tr("cert.effect.none")
+	}
+	end := uint64(cert.CreatedUnix) + uint64(cert.ExpireSeconds)
+	when := time.Unix(int64(end), 0).UTC().Format("2006-01-02")
+	return s.tr("cert.effect.until") + " " + when
+}
+
+func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification, ownActive bool, now time.Time) {
 	t := c.Theme()
-	fp := groupFingerprint(cert.SignerFingerprint)
-	if fp == "" {
-		fp = "—"
+	kind := s.tr(certLevelLabelKey(cert.Level))
+	if cert.SigKind == rnp.CertSigRevocation {
+		kind = s.tr("cert.kind.revocation")
 	}
 	when := "—"
 	if cert.CreatedUnix != 0 {
@@ -178,8 +250,58 @@ func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification) {
 	default:
 		state = s.tr("cert.invalid")
 	}
-	ui.Text(c, fp).FontSize(12)
-	ui.Textf(c, "%s · %s · %s", s.tr(certLevelLabelKey(cert.Level)), when, state).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(c, displayCertFingerprint(cert.VerifiedFingerprint)).FontSize(12).TextColor(t.TextMuted)
+	if !fpEqualText(cert.VerifiedFingerprint, cert.SignerFingerprint) {
+		ui.Text(c, displayCertFingerprint(cert.SignerFingerprint)).FontSize(12).TextColor(t.TextMuted)
+	}
+	ui.Textf(c, "%s · %s · %s", kind, when, state).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(c, s.certEffectLine(cert, now)).FontSize(12).TextColor(t.TextMuted)
+	if cert.Standing != "" {
+		ui.Text(c, s.tr(certStandingKey(cert.Standing))).FontSize(12).TextColor(t.TextMuted)
+	}
+	if ownActive {
+		renderOwnCertificationBadge(c, s.tr("cert.badge.own_active"))
+	}
+}
+
+func displayCertFingerprint(fp string) string {
+	grouped := groupFingerprint(fp)
+	if grouped == "" {
+		return "—"
+	}
+	return grouped
+}
+
+func certStandingKey(standing string) string {
+	switch standing {
+	case rnp.CertStandingActive:
+		return "cert.standing.active"
+	case rnp.CertStandingRevoked:
+		return "cert.standing.revoked"
+	case rnp.CertStandingOrderUnknown:
+		return "cert.standing.order_unknown"
+	case rnp.CertStandingNotRevocable:
+		return "cert.standing.not_revocable"
+	case rnp.CertStandingSignerMissing:
+		return "cert.standing.signer_missing"
+	case rnp.CertStandingTargetUnverified:
+		return "cert.standing.target_unverified"
+	case rnp.CertStandingWithdrawalUncertain:
+		return "cert.standing.withdrawal_uncertain"
+	case rnp.CertStandingOutsider:
+		return "cert.standing.outsider"
+	case rnp.CertStandingOtherUID:
+		return "cert.standing.other_uid"
+	case rnp.CertStandingNoMatch:
+		return "cert.standing.no_match"
+	case rnp.CertStandingDelegated:
+		return "cert.standing.delegated"
+	case rnp.CertStandingApplies:
+		return "cert.standing.applies"
+	default:
+		return "cert.standing.invalid"
+	}
 }
 
 func (s *uiState) viewCertify(c *ui.Context) {
@@ -225,7 +347,7 @@ func (s *uiState) viewCertifyPick(c *ui.Context, levelIDs []string) {
 		ui.Text(c, s.tr("empty.cert_for_uid")).FontSize(12).TextColor(c.Theme().TextMuted)
 	}
 	for i := range s.certUIDs {
-		ui.Checkbox(c, &s.certPick[i], s.certUIDs[i])
+		ui.Checkbox(c, &s.certPick[i], s.certUIDLabel(s.certUIDs[i], s.certUIDs))
 	}
 	ui.Text(c, s.tr("label.cert_signer")).Bold()
 	if len(signerIDs) == 0 {
@@ -290,7 +412,7 @@ func (s *uiState) viewCertifyConfirm(c *ui.Context, levelIDs []string) {
 	})
 	ui.Text(c, s.tr("label.cert_selected_uids")).Bold()
 	for _, uid := range selected {
-		ui.Text(c, uid)
+		ui.Text(c, s.certUIDLabel(uid, s.certUIDs))
 	}
 	ui.Textf(c, "%s: %s", s.tr("label.cert_level"), level)
 	ui.Text(c, s.tr("hint.cert_not_trust")).FontSize(12).TextColor(c.Theme().TextMuted)
@@ -411,4 +533,63 @@ func fingerprintLines(fp string) (string, string) {
 
 func fpEqualText(a, b string) bool {
 	return strings.EqualFold(stripID(a), stripID(b))
+}
+
+const maxBadgeUnix = uint64(1<<63 - 1)
+
+// nextBadgeDeadline is the soonest future end among visible pale badges:
+// the certification lifetime and the finite 64-bit end of the target or
+// signing primary. Unlimited ends and badges that are already off are omitted.
+func (s *uiState) nextBadgeDeadline(target rnp.KeySummary, now time.Time) (time.Time, bool) {
+	var soonest time.Time
+	found := false
+	consider := func(at time.Time) {
+		if !at.After(now) {
+			return
+		}
+		if !found || at.Before(soonest) {
+			soonest = at
+			found = true
+		}
+	}
+	considerTill := func(k rnp.KeySummary) {
+		if !k.ValidTillKnown || k.ValidTillUnix == 0 || k.ValidTillUnix == ^uint64(0) || k.ValidTillUnix > maxBadgeUnix {
+			return
+		}
+		consider(time.Unix(int64(k.ValidTillUnix), 0))
+	}
+	for _, cert := range target.Certifications {
+		if !s.ownActiveCertification(target, cert, now) {
+			continue
+		}
+		if cert.ExpireKnown && cert.ExpireSeconds != 0 {
+			end := uint64(cert.CreatedUnix) + uint64(cert.ExpireSeconds)
+			if end <= maxBadgeUnix {
+				consider(time.Unix(int64(end), 0))
+			}
+		}
+		considerTill(target)
+		for _, signer := range s.keys {
+			if isPrimaryRow(signer) && fpEqualText(signer.Fingerprint, cert.VerifiedFingerprint) {
+				considerTill(signer)
+			}
+		}
+	}
+	return soonest, found
+}
+
+// badgeFrameDelay is how long the visible key detail waits before the
+// nearest badge end. It uses only the clock that drew the badges, so a
+// deadline between two clock reads cannot stay green without a later frame.
+// The certification view passes the key it is actually rendering.
+func (s *uiState) badgeFrameDelay(target rnp.KeySummary, now time.Time) (time.Duration, bool) {
+	when, ok := s.nextBadgeDeadline(target, now)
+	if !ok {
+		return 0, false
+	}
+	delay := when.Sub(now)
+	if delay <= 0 {
+		return 0, false
+	}
+	return delay, true
 }

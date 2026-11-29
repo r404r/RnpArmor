@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/r404r/RnpArmor/internal/loadlib"
 )
@@ -44,18 +45,59 @@ type KeySummary struct {
 	HasSecret   bool
 	IsLocked    bool
 	IsProtected bool // secret only; public keys stay false
-	IsRevoked   bool
-	CanSign     bool
-	CanEncrypt  bool
-	CanCertify  bool
-	CanAuth     bool
-	IsPrimary   bool
-	IsSub       bool
-	Subkeys     []KeySummary
+	// KeyMaterialValid is rnp_key_is_valid. It ignores the secret and can
+	// stay true after the 64-bit validity end. SecretProtection is
+	// rnp_key_get_protection_type when a secret part exists. ValidTillKnown
+	// is rnp_key_valid_till64: false when that read fails. ValidTillUnix is
+	// the absolute end. The unlimited sentinel is ^uint64(0). Zero means
+	// the key was never valid. A revocation is folded into that end.
+	KeyMaterialValid bool
+	SecretProtection string
+	ValidTillKnown   bool
+	ValidTillUnix    uint64
+	IsRevoked        bool
+	CanSign          bool
+	CanEncrypt       bool
+	CanCertify       bool
+	CanAuth          bool
+	IsPrimary        bool
+	IsSub            bool
+	Subkeys          []KeySummary
 	// UserIDs and Certifications are set for a primary key. Photo
 	// attributes are omitted. A certification is not a trust decision.
 	UserIDs        []string
 	Certifications []UserIDCertification
+}
+
+// UsableSecret reports a real secret this process can use. None,
+// Encrypted, and Encrypted-Hashed count, including a passphrase-locked
+// secret. GPG-None, GPG-Smartcard, Unknown, and a failed read do not.
+// An invalid or revoked key does not.
+func (k KeySummary) UsableSecret() bool {
+	if !k.HasSecret || !k.KeyMaterialValid || k.IsRevoked {
+		return false
+	}
+	switch k.SecretProtection {
+	case "None", "Encrypted", "Encrypted-Hashed":
+		return true
+	default:
+		return false
+	}
+}
+
+// KeyValidAt reports whether the 64-bit validity end still covers now.
+// A failed read, the never-valid sentinel 0, and an end at or before now
+// are not covered. The unlimited sentinel stays covered. This is separate
+// from KeyMaterialValid: rnp_key_is_valid can stay true after the end.
+func (k KeySummary) KeyValidAt(now time.Time) bool {
+	if !k.ValidTillKnown {
+		return false
+	}
+	unix := now.Unix()
+	if unix < 0 {
+		return false
+	}
+	return uint64(unix) < k.ValidTillUnix
 }
 
 // Certification levels passed to rnp_key_certification_create.
@@ -67,16 +109,55 @@ const (
 	CertPositive = "positive"
 )
 
-// UserIDCertification is one certification signature on a user ID.
+// UserIDCertification is one certification or certification-revocation
+// signature on a user ID. SignerFingerprint is the issuer stored in the
+// packet and may be only a key ID. VerifiedFingerprint is the signer's
+// full fingerprint, and only after the signature check succeeds.
 // SignerMissing is true when that signer's public key is not in this
 // session. Valid is only the signature check.
+//
+// Standing is the read-only recognition for this signature. It does not
+// mark the key trusted. CertificationBadgeGreen is the only gate for the
+// pale badge: the check succeeded, the signer has a real usable secret,
+// the signature is not a self-signature, the verified fingerprint is
+// complete, the expiration was read and has not passed, the signature is
+// already in effect, its time detail was readable, and the certification
+// is definitely not withdrawn. The signing and target primaries also
+// need KeyValidAt. Every other standing stays ordinary.
+//
+// ExpireSeconds is the value from rnp_signature_get_expiration: seconds
+// after CreatedUnix, not an absolute time. Zero means no expiration.
+// ExpireKnown is false when that read fails. RevocableUnknown means the
+// Revocable subpacket could not be read, which is not the same as absent.
 type UserIDCertification struct {
 	UserID            string
+	userIDRaw         string
 	SignerFingerprint string
 	Level             string
 	CreatedUnix       uint32
 	Valid             bool
-	SignerMissing     bool
+	// SignatureExpired is the true-expiry detail RNP_ERROR_SIG_EXPIRED.
+	// The top-level RNP_ERROR_SIGNATURE_EXPIRED is not enough: that status
+	// is also returned when the only detail is a future timestamp.
+	// SignatureFuture is that not-yet-valid detail. SignatureTimeUnknown
+	// means the detail list could not be read as one of those two.
+	// None of the three is a failed check, and the verified fingerprint
+	// stays for each of them as well as for a clean success.
+	SignatureExpired     bool
+	SignatureFuture      bool
+	SignatureTimeUnknown bool
+	SignerMissing        bool
+	SigKind              string
+	VerifiedFingerprint  string
+	SignerHasSecret      bool
+	SelfSigned           bool
+	Standing             string
+	NotRevocable         bool
+	RevocableUnknown     bool
+	HasSignatureTarget   bool
+	RevokerFingerprint   string
+	ExpireSeconds        uint32
+	ExpireKnown          bool
 }
 
 // CertifyRequest signs each user ID once. Signer and target are primary
