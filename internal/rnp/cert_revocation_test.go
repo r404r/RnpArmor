@@ -241,8 +241,8 @@ func TestCertificationBoundaryFixes(t *testing.T) {
 	junk := rev(uid1, fpJ, 20)
 	delegated := rev(uid1, fpR, 20)
 	covered := applyCertificationStandings([]UserIDCertification{base, otherUID, sameUID, junk, delegated})
-	if covered[0].Standing != CertStandingWithdrawalUncertain || covered[2].Standing != CertStandingWithdrawalUncertain {
-		t.Fatalf("delegated revocation left a coverable certification active: %+v", covered)
+	if covered[0].Standing != CertStandingWithdrawalUncertain || covered[2].Standing != CertStandingActive {
+		t.Fatalf("delegated revocation did not stay on the certification that named the revoker: %+v", covered)
 	}
 	if covered[1].Standing != CertStandingActive || covered[3].Standing != CertStandingOutsider || covered[4].Standing != CertStandingDelegated {
 		t.Fatalf("delegated revocation changed an unrelated row: %+v", covered)
@@ -295,5 +295,89 @@ func TestCertificationBoundaryFixes(t *testing.T) {
 	}
 	if (KeySummary{HasSecret: true, KeyMaterialValid: true, SecretProtection: "None", IsRevoked: true}).UsableSecret() {
 		t.Fatal("revoked key was usable")
+	}
+
+	alone := cert(uid1, fpA, 10)
+	alone.RevocableUnknown = true
+	alone.SignerHasSecret = true
+	only := applyCertificationStandings([]UserIDCertification{alone})
+	if only[0].Standing != CertStandingWithdrawalUncertain || only[0].CertificationBadgeGreen(time.Unix(30, 0)) {
+		t.Fatalf("unreadable revocable bit with no revocation was active: %+v", only)
+	}
+
+	designated := cert(uid1, fpA, 10)
+	designated.RevokerFingerprint = fpR
+	designated.SignerHasSecret = true
+	bystander := cert(uid1, fpB, 10)
+	bystander.SignerHasSecret = true
+	targeted := rev(uid1, fpR, 20)
+	targeted.HasSignatureTarget = true
+	narrowed := applyCertificationStandings([]UserIDCertification{designated, bystander, targeted})
+	if narrowed[0].Standing != CertStandingWithdrawalUncertain || narrowed[0].CertificationBadgeGreen(time.Unix(30, 0)) {
+		t.Fatalf("unverified signature target left the designating certification green: %+v", narrowed[0])
+	}
+	if narrowed[1].Standing != CertStandingActive || !narrowed[1].CertificationBadgeGreen(time.Unix(30, 0)) {
+		t.Fatalf("same user ID without that revoker was changed: %+v", narrowed[1])
+	}
+	if narrowed[2].Standing != CertStandingTargetUnverified && narrowed[2].Standing != CertStandingDelegated {
+		t.Fatalf("targeted delegated revocation was confirmed: %+v", narrowed[2])
+	}
+	if narrowed[2].Standing == CertStandingApplies || narrowed[0].Standing == CertStandingRevoked {
+		t.Fatal("designated revoker confirmed a user ID withdrawal")
+	}
+
+	short := cert(uid1, fpA, 10)
+	short.RevokerFingerprint = "AABBCCDDEEFF0011"
+	if applyCertificationStandings([]UserIDCertification{short, rev(uid1, fpR, 20)})[0].Standing != CertStandingActive {
+		t.Fatal("short revoker id changed a certification")
+	}
+
+	keyAuth := rev(uid1, fpR, 20)
+	keyAuth.RevokerFingerprint = fpR
+	untargeted := applyCertificationStandings([]UserIDCertification{cert(uid1, fpA, 10), keyAuth})
+	if untargeted[0].Standing != CertStandingActive || untargeted[1].Standing == CertStandingApplies || untargeted[1].Standing == CertStandingRevoked {
+		t.Fatalf("key revocation authority confirmed a user ID withdrawal: %+v", untargeted)
+	}
+
+	nowTill := time.Unix(1_700_000_061, 0)
+	past := KeySummary{ValidTillKnown: true, ValidTillUnix: 1_700_000_060, KeyMaterialValid: true}
+	if !past.KeyMaterialValid || past.KeyValidAt(nowTill) {
+		t.Fatal("a key still reported valid after its 64-bit end stayed eligible")
+	}
+	unlimited := KeySummary{ValidTillKnown: true, ValidTillUnix: ^uint64(0), KeyMaterialValid: true}
+	if !unlimited.KeyValidAt(nowTill) {
+		t.Fatal("unlimited key was treated as expired")
+	}
+	never := KeySummary{ValidTillKnown: true, ValidTillUnix: 0, KeyMaterialValid: true}
+	if never.KeyValidAt(nowTill) {
+		t.Fatal("never-valid sentinel stayed eligible")
+	}
+	unread := KeySummary{KeyMaterialValid: true}
+	if unread.KeyValidAt(nowTill) {
+		t.Fatal("failed validity-end read stayed eligible")
+	}
+	revokedKey := KeySummary{ValidTillKnown: true, ValidTillUnix: 1_700_000_060, KeyMaterialValid: true, IsRevoked: true, HasSecret: true, SecretProtection: "Encrypted"}
+	if revokedKey.UsableSecret() || revokedKey.KeyValidAt(nowTill) {
+		t.Fatal("revoked key past its 64-bit end stayed eligible")
+	}
+
+	checked, expired := signatureChecked(0)
+	if !checked || expired {
+		t.Fatal("success was not a clean check")
+	}
+	checked, expired = signatureChecked(rnpErrorSignatureExpired)
+	if !checked || !expired {
+		t.Fatal("expired signature was treated as a failed check")
+	}
+	checked, expired = signatureChecked(0x1200000d)
+	if checked || expired {
+		t.Fatal("verification failure was treated as a checked signature")
+	}
+	expiredRow := cert(uid1, fpA, 10)
+	expiredRow.SignerHasSecret = true
+	expiredRow.SignatureExpired = true
+	expiredRow.Standing = CertStandingActive
+	if expiredRow.CertificationBadgeGreen(time.Unix(30, 0)) || !expiredRow.Valid {
+		t.Fatal("expired signature was green or lost its check")
 	}
 }

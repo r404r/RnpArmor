@@ -140,7 +140,10 @@ type api struct {
 	sigRevoker     func(sig uintptr, revoker *uintptr) uint32
 	keyProtectType func(key uintptr, typ *uintptr) uint32
 	keyIsValid     func(key uintptr, valid *bool) uint32
+	keyValidTill64 func(key uintptr, till *uint64) uint32
 	sigExpires     func(sig uintptr, sec *uint32) uint32
+	ffiSetTime     func(ffi uintptr, unix uint64) uint32
+	signExpire     func(op uintptr, expire uint32) uint32
 }
 
 var (
@@ -279,7 +282,10 @@ func bind(handle uintptr) error {
 		reg(&bound.sigRevoker, "rnp_signature_get_revoker")
 		reg(&bound.keyProtectType, "rnp_key_get_protection_type")
 		reg(&bound.keyIsValid, "rnp_key_is_valid")
+		reg(&bound.keyValidTill64, "rnp_key_valid_till64")
 		reg(&bound.sigExpires, "rnp_signature_get_expiration")
+		reg(&bound.ffiSetTime, "rnp_set_timestamp")
+		reg(&bound.signExpire, "rnp_op_sign_set_expiration_time")
 		if passCB == 0 {
 			// One process-lifetime trampoline. purego never releases it.
 			// Sessions release their slot, passphrase, and ffi handle.

@@ -228,6 +228,14 @@ type uiState struct {
 	quitConfirmOpen bool
 	quitConfirmed   bool
 	mainClosed      bool
+	// badgesSuspended is set only after a workspace save whose key-list
+	// refresh failed. The existing list stays operable. Badges return on
+	// the next successful refresh. A later unrelated failure does not clear it.
+	badgesSuspended bool
+	badgeMu         sync.Mutex
+	badgeTimer      *time.Timer
+	badgeDeadline   time.Time
+	badgeScope      string
 
 	demoSceneApplied bool
 	demoOpenAbout    bool
@@ -350,6 +358,7 @@ func main() {
 		}
 		w.OnClosed(func() {
 			st.mainClosed = true
+			st.stopBadgeTimer()
 			st.closeAboutWindow()
 			st.closeNewKeyWindow()
 			st.closeImportWindow()
@@ -746,6 +755,7 @@ func (s *uiState) quitConfirmMessage() string {
 }
 
 func (s *uiState) view(c *ui.Context) {
+	defer func() { s.syncBadgeTimer(time.Now()) }()
 	prepareSurface(c)
 	s.flushPendingToasts(c)
 	ui.Column(c).Fill().Children(func() {
@@ -1020,11 +1030,12 @@ type actionResult struct {
 }
 
 type actionOutcome struct {
-	res      actionResult
-	keys     []rnp.KeySummary
-	selected string
-	haveKeys bool
-	err      error
+	res           actionResult
+	keys          []rnp.KeySummary
+	selected      string
+	haveKeys      bool
+	suspendBadges bool
+	err           error
 }
 
 func (s *uiState) snapshot() actionInput {
@@ -1272,6 +1283,7 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		s.fileOutput = res.fileOutput
 	}
 	if out.haveKeys {
+		s.badgesSuspended = false
 		kept := s.selected
 		s.keys = out.keys
 		if res.hasForceSelect {
@@ -1295,6 +1307,9 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		} else if s.selectedSubkey != "" && !subkeyStillPresent(s.keys, s.selected, s.selectedSubkey) {
 			s.selectedSubkey = ""
 		}
+	}
+	if out.suspendBadges {
+		s.badgesSuspended = true
 	}
 	if res.hasSessionLoaded {
 		s.sessionLoaded = res.sessionLoaded
@@ -1445,8 +1460,20 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 		res.sessionLoaded = true
 	}
 	keys, selected, kerr := refreshKeyList(sess, ctx, in.selected)
+	return finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
+}
+
+// finishKeyRefresh keeps the caller's key list when the refresh fails.
+// A failure after a successful workspace save pauses certification badges
+// so a stale list cannot keep another workspace's badges. Any other failure
+// leaves an existing pause as it is. A successful refresh clears it.
+func finishKeyRefresh(res actionResult, ws string, keys []rnp.KeySummary, selected, fallback string, kerr error) actionOutcome {
 	if kerr != nil {
-		return fail(res, kerr)
+		out := actionOutcome{res: res, selected: fallback, err: kerr}
+		if strings.TrimSpace(ws) != "" && (res.persist != persistNone || res.saved) {
+			out.suspendBadges = true
+		}
+		return out
 	}
 	return actionOutcome{res: res, keys: keys, selected: selected, haveKeys: true}
 }

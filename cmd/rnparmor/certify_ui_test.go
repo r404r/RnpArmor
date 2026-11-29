@@ -261,7 +261,11 @@ func TestCertificationBadgeOnlyMarksOwnActiveCertification(t *testing.T) {
 		ExpireKnown: true,
 	}
 	target.KeyMaterialValid = true
+	target.ValidTillKnown = true
+	target.ValidTillUnix = ^uint64(0)
 	signer.KeyMaterialValid = true
+	signer.ValidTillKnown = true
+	signer.ValidTillUnix = ^uint64(0)
 	signer.SecretProtection = "Encrypted"
 	withdrawn := active
 	withdrawn.Standing = rnp.CertStandingRevoked
@@ -295,10 +299,14 @@ func TestCertificationBadgeRejectsPlaceholderSecretsAndExpiry(t *testing.T) {
 	target.Subkeys = nil
 	target.UserIDs = []string{uid}
 	target.KeyMaterialValid = true
+	target.ValidTillKnown = true
+	target.ValidTillUnix = ^uint64(0)
 	signer := sampleDetailKey(true)
 	signer.Fingerprint = strings.Repeat("ef", 20)
 	signer.Subkeys = nil
 	signer.KeyMaterialValid = true
+	signer.ValidTillKnown = true
+	signer.ValidTillUnix = ^uint64(0)
 	signer.SecretProtection = "Encrypted"
 	active := rnp.UserIDCertification{
 		UserID: uid, SigKind: rnp.CertSigCertification, Level: rnp.CertGeneric,
@@ -367,11 +375,15 @@ func TestCertificationGroupsUseRawUserID(t *testing.T) {
 	target := sampleDetailKey(false)
 	target.Subkeys = nil
 	target.KeyMaterialValid = true
+	target.ValidTillKnown = true
+	target.ValidTillUnix = ^uint64(0)
 	target.UserIDs = []string{rawA, rawB, unique}
 	signer := sampleDetailKey(true)
 	signer.Fingerprint = strings.Repeat("ef", 20)
 	signer.Subkeys = nil
 	signer.KeyMaterialValid = true
+	signer.ValidTillKnown = true
+	signer.ValidTillUnix = ^uint64(0)
 	signer.SecretProtection = "None"
 	target.Certifications = []rnp.UserIDCertification{{
 		UserID: rawA, SigKind: rnp.CertSigCertification, Level: rnp.CertGeneric,

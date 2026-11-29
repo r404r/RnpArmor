@@ -212,15 +212,17 @@ func readOneCert(sig uintptr, user, primaryFP string) (UserIDCertification, bool
 		}
 		bound.keyDestroy(signer)
 	}
-	valid := bound.sigValid(sig, signatureRevalidate) == 0
+	valid, signatureExpired := signatureChecked(bound.sigValid(sig, signatureRevalidate))
 	if missing {
 		valid = false
+		signatureExpired = false
 	}
 	if !valid || !fullFingerprint(verified) {
 		// A key ID, or a fingerprint from a signature that did not check,
-		// is not a usable verified fingerprint.
+		// is not a usable verified fingerprint. Expired-but-checked keeps both.
 		verified = ""
 		usableSecret = false
+		signatureExpired = false
 		if !missing {
 			valid = false
 		}
@@ -239,6 +241,7 @@ func readOneCert(sig uintptr, user, primaryFP string) (UserIDCertification, bool
 		Level:               level,
 		CreatedUnix:         created,
 		Valid:               valid,
+		SignatureExpired:    signatureExpired,
 		SignerMissing:       missing,
 		SigKind:             kind,
 		VerifiedFingerprint: verified,

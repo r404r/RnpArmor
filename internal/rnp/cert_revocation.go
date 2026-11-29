@@ -33,9 +33,10 @@ const (
 )
 
 const (
-	sigSubRevocable       = 7
-	sigSubSignatureTarget = 31
-	rnpErrorNotFound      = 0x10000008
+	sigSubRevocable          = 7
+	sigSubSignatureTarget    = 31
+	rnpErrorNotFound         = 0x10000008
+	rnpErrorSignatureExpired = 0x1200000c // rnp_result_to_string: "Expired signature"
 )
 
 // CertificationBadgeGreen reports whether this row may use the pale badge
@@ -48,13 +49,28 @@ func (c UserIDCertification) CertificationBadgeGreen(now time.Time) bool {
 	if c.SigKind != CertSigCertification || c.Standing != CertStandingActive {
 		return false
 	}
-	if !c.Valid || c.SignerMissing || c.SelfSigned || !c.SignerHasSecret {
+	if !c.Valid || c.SignatureExpired || c.SignerMissing || c.SelfSigned || !c.SignerHasSecret {
 		return false
 	}
 	if !c.ExpireKnown || c.CertificationExpired(now) {
 		return false
 	}
 	return fullFingerprint(c.VerifiedFingerprint)
+}
+
+// signatureChecked separates a succeeded check from RNP_ERROR_SIGNATURE_EXPIRED.
+// That code means the signature checked and then its lifetime ended. Every
+// other non-zero code, including a check that could not be performed, is not
+// a confirmed signature. Callers keep a fingerprint only when valid is true.
+func signatureChecked(code uint32) (valid, expired bool) {
+	switch code {
+	case 0:
+		return true, false
+	case rnpErrorSignatureExpired:
+		return true, true
+	default:
+		return false, false
+	}
 }
 
 // CertificationExpired reports whether a known lifetime has ended.
@@ -116,11 +132,13 @@ func applyCertificationStandings(rows []UserIDCertification) []UserIDCertificati
 			continue
 		}
 		fp := strings.ToUpper(stripFP(row.VerifiedFingerprint))
-		if rev := strings.ToUpper(stripFP(row.RevokerFingerprint)); fullFingerprint(rev) {
-			revokers[rev] = true
-		}
 		if row.SigKind != CertSigCertification {
 			continue
+		}
+		// Only a certification's own full revoker fingerprint authorizes
+		// that source. A revocation packet does not add one.
+		if rev := strings.ToUpper(stripFP(row.RevokerFingerprint)); fullFingerprint(rev) {
+			revokers[rev] = true
 		}
 		if signerUIDs[fp] == nil {
 			signerUIDs[fp] = map[string]bool{}
@@ -130,7 +148,7 @@ func applyCertificationStandings(rows []UserIDCertification) []UserIDCertificati
 	for i := range out {
 		switch out[i].SigKind {
 		case CertSigCertification:
-			out[i].Standing = certificationStanding(out, i, revokers)
+			out[i].Standing = certificationStanding(out, i)
 		case CertSigRevocation:
 			out[i].Standing = revocationStanding(out, i, revokers, signerUIDs)
 		default:
@@ -140,7 +158,7 @@ func applyCertificationStandings(rows []UserIDCertification) []UserIDCertificati
 	return out
 }
 
-func certificationStanding(rows []UserIDCertification, i int, revokers map[string]bool) string {
+func certificationStanding(rows []UserIDCertification, i int) string {
 	row := rows[i]
 	if row.SignerMissing {
 		return CertStandingSignerMissing
@@ -192,20 +210,33 @@ func certificationStanding(rows []UserIDCertification, i int, revokers map[strin
 	if uncertain || revocablePending {
 		return CertStandingWithdrawalUncertain
 	}
-	if delegatedCovers(rows, row, revokers) {
+	if delegatedCovers(rows, row) {
 		if row.NotRevocable {
 			return CertStandingNotRevocable
 		}
 		return CertStandingWithdrawalUncertain
 	}
+	// An unreadable Revocable subpacket is neutral even when no revocation exists.
+	if row.RevocableUnknown {
+		return CertStandingWithdrawalUncertain
+	}
 	return CertStandingActive
 }
 
-func delegatedCovers(rows []UserIDCertification, cert UserIDCertification, revokers map[string]bool) bool {
+// delegatedCovers is true only for this certification's own designated
+// revoker. The source must be that certification's full revoker fingerprint.
+// The same raw user ID, a time at or after the certification, and a
+// revocation by that source are required. An unverified signature target
+// still counts, and the result is pending rather than a confirmed withdrawal.
+func delegatedCovers(rows []UserIDCertification, cert UserIDCertification) bool {
+	source := strings.ToUpper(stripFP(cert.RevokerFingerprint))
+	if !fullFingerprint(source) {
+		return false
+	}
 	uid := cert.certificationUserID()
 	own := strings.ToUpper(stripFP(cert.VerifiedFingerprint))
 	for _, rev := range rows {
-		if rev.SigKind != CertSigRevocation || !rev.Valid || rev.HasSignatureTarget {
+		if rev.SigKind != CertSigRevocation || !rev.Valid {
 			continue
 		}
 		if rev.certificationUserID() != uid || rev.CreatedUnix < cert.CreatedUnix {
@@ -215,7 +246,7 @@ func delegatedCovers(rows []UserIDCertification, cert UserIDCertification, revok
 			continue
 		}
 		fp := strings.ToUpper(stripFP(rev.VerifiedFingerprint))
-		if fp == own || !revokers[fp] {
+		if fp == own || fp != source {
 			continue
 		}
 		return true

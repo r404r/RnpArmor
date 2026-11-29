@@ -837,6 +837,15 @@ func (s *Session) SetKeyExpiration(ctx context.Context, fprint string, expiryFro
 	})
 }
 
+// SetTimestamp makes this session treat unix seconds as the current time
+// for key and signature creation and for verification. Zero restores the
+// system clock. The value lasts for the whole FFI session.
+func (s *Session) SetTimestamp(ctx context.Context, unix uint64) error {
+	return s.Do(ctx, func(context.Context) error {
+		return bound.check("set_timestamp", bound.ffiSetTime(s.ffi, unix))
+	})
+}
+
 // RevokeKey revokes one primary key or subkey. code defaults to retired.
 // An empty or unknown code becomes retired. flags stay 0 and the hash is SHA256.
 func (s *Session) RevokeKey(ctx context.Context, fprint, code, reason string) error {
@@ -976,7 +985,7 @@ func (s *Session) DecryptText(ctx context.Context, armored string) (DecryptVerif
 func (s *Session) SignText(ctx context.Context, plain string, signerFprint string, mode SignMode, hashAlg string) (string, error) {
 	var out string
 	err := s.Do(ctx, func(context.Context) error {
-		b, err := s.signWithMode([]byte(plain), signerFprint, mode, hashAlg, true)
+		b, err := s.signWithMode([]byte(plain), signerFprint, mode, hashAlg, true, 0)
 		if err != nil {
 			return err
 		}
@@ -1076,7 +1085,7 @@ func (s *Session) SignFileWithOpts(ctx context.Context, src, dst string, signerF
 			return err
 		}
 		defer wipe(data)
-		sig, err := s.signWithMode(data, signerFprint, mode, hashAlg, armored)
+		sig, err := s.signWithMode(data, signerFprint, mode, hashAlg, armored, 0)
 		if err != nil {
 			wipe(sig)
 			return err
@@ -1303,6 +1312,11 @@ func (s *Session) keySummaryFromHandle(key uintptr, includeSubkeys bool) (KeySum
 	if bound.keyIsValid(key, &material) == 0 {
 		out.KeyMaterialValid = material
 	}
+	var till uint64
+	if bound.keyValidTill64(key, &till) == 0 {
+		out.ValidTillKnown = true
+		out.ValidTillUnix = till
+	}
 	if err := bound.check("key_is_revoked", bound.keyRevoked(key, &out.IsRevoked)); err != nil {
 		return out, err
 	}
@@ -1447,7 +1461,7 @@ func (s *Session) encryptWithOpts(plain []byte, opts EncryptOptions, armor bool,
 	return takeOutput(output)
 }
 
-func (s *Session) signWithMode(data []byte, signerFprint string, mode SignMode, hashAlg string, armored bool) ([]byte, error) {
+func (s *Session) signWithMode(data []byte, signerFprint string, mode SignMode, hashAlg string, armored bool, expire uint32) ([]byte, error) {
 	if mode == "" {
 		mode = SignModeDetached
 	}
@@ -1496,6 +1510,11 @@ func (s *Session) signWithMode(data []byte, signerFprint string, mode SignMode, 
 	}
 	if err := bound.check("sign", bound.signHash(op, defaultAlg(hashAlg, "SHA256"))); err != nil {
 		return nil, err
+	}
+	if expire != 0 {
+		if err := bound.check("sign", bound.signExpire(op, expire)); err != nil {
+			return nil, err
+		}
 	}
 	if mode != SignModeCleartext {
 		if err := bound.check("sign", bound.signArmor(op, armored)); err != nil {

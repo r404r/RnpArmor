@@ -189,12 +189,15 @@ func (s *uiState) certUIDLabel(raw string, group []string) string {
 }
 
 func (s *uiState) ownActiveCertification(target rnp.KeySummary, cert rnp.UserIDCertification, now time.Time) bool {
-	if !cert.CertificationBadgeGreen(now) || !target.KeyMaterialValid || target.IsRevoked ||
+	if s.badgesSuspended {
+		return false
+	}
+	if !cert.CertificationBadgeGreen(now) || !target.KeyMaterialValid || !target.KeyValidAt(now) || target.IsRevoked ||
 		fpEqualText(target.Fingerprint, cert.VerifiedFingerprint) {
 		return false
 	}
 	for _, signer := range s.keys {
-		if isPrimaryRow(signer) && signer.UsableSecret() && fpEqualText(signer.Fingerprint, cert.VerifiedFingerprint) {
+		if isPrimaryRow(signer) && signer.UsableSecret() && signer.KeyValidAt(now) && fpEqualText(signer.Fingerprint, cert.VerifiedFingerprint) {
 			return true
 		}
 	}
@@ -202,14 +205,14 @@ func (s *uiState) ownActiveCertification(target rnp.KeySummary, cert rnp.UserIDC
 }
 
 func (s *uiState) certEffectLine(cert rnp.UserIDCertification, now time.Time) string {
+	if cert.SignatureExpired || cert.CertificationExpired(now) {
+		return s.tr("cert.effect.expired")
+	}
 	if !cert.ExpireKnown {
 		return s.tr("cert.effect.unknown")
 	}
 	if cert.ExpireSeconds == 0 {
 		return s.tr("cert.effect.none")
-	}
-	if cert.CertificationExpired(now) {
-		return s.tr("cert.effect.expired")
 	}
 	end := uint64(cert.CreatedUnix) + uint64(cert.ExpireSeconds)
 	when := time.Unix(int64(end), 0).UTC().Format("2006-01-02")
@@ -518,4 +521,132 @@ func fingerprintLines(fp string) (string, string) {
 
 func fpEqualText(a, b string) bool {
 	return strings.EqualFold(stripID(a), stripID(b))
+}
+
+const maxBadgeUnix = uint64(1<<63 - 1)
+
+// nextBadgeDeadline is the soonest future end among visible pale badges:
+// the certification lifetime and the finite 64-bit end of the target or
+// signing primary. Unlimited ends and badges that are already off are omitted.
+func nextBadgeDeadline(keys []rnp.KeySummary, selected string, now time.Time) (time.Time, bool) {
+	var target *rnp.KeySummary
+	for i := range keys {
+		if isPrimaryRow(keys[i]) && fpEqualText(keys[i].Fingerprint, selected) {
+			target = &keys[i]
+			break
+		}
+	}
+	if target == nil {
+		return time.Time{}, false
+	}
+	gate := uiState{keys: keys, selected: selected}
+	var soonest time.Time
+	found := false
+	consider := func(at time.Time) {
+		if !at.After(now) {
+			return
+		}
+		if !found || at.Before(soonest) {
+			soonest = at
+			found = true
+		}
+	}
+	considerTill := func(k rnp.KeySummary) {
+		if !k.ValidTillKnown || k.ValidTillUnix == 0 || k.ValidTillUnix == ^uint64(0) || k.ValidTillUnix > maxBadgeUnix {
+			return
+		}
+		consider(time.Unix(int64(k.ValidTillUnix), 0))
+	}
+	for _, cert := range target.Certifications {
+		if !gate.ownActiveCertification(*target, cert, now) {
+			continue
+		}
+		if cert.ExpireKnown && cert.ExpireSeconds != 0 {
+			end := uint64(cert.CreatedUnix) + uint64(cert.ExpireSeconds)
+			if end <= maxBadgeUnix {
+				consider(time.Unix(int64(end), 0))
+			}
+		}
+		considerTill(*target)
+		for _, signer := range keys {
+			if isPrimaryRow(signer) && fpEqualText(signer.Fingerprint, cert.VerifiedFingerprint) {
+				considerTill(signer)
+			}
+		}
+	}
+	return soonest, found
+}
+
+func (s *uiState) stopBadgeTimer() {
+	s.badgeMu.Lock()
+	s.stopBadgeTimerLocked()
+	s.badgeMu.Unlock()
+}
+
+func (s *uiState) stopBadgeTimerLocked() {
+	if s.badgeTimer != nil {
+		s.badgeTimer.Stop()
+		s.badgeTimer = nil
+	}
+	s.badgeDeadline = time.Time{}
+}
+
+// syncBadgeTimer keeps one timer for the current workspace and selected key.
+// Headless runs and a paused badge gate do not arm one. The callback does
+// not touch a window while s.mu is held.
+func (s *uiState) syncBadgeTimer(now time.Time) {
+	s.mu.Lock()
+	keys := s.keys
+	selected := s.selected
+	workspace := s.workspace
+	suspended := s.badgesSuspended
+	closed := s.mainClosed
+	win := s.mainWin
+	s.mu.Unlock()
+	live := win != nil && !closed && !win.IsDestroyed()
+	var when time.Time
+	ok := false
+	if live && !suspended {
+		when, ok = nextBadgeDeadline(keys, selected, now)
+	}
+	scope := workspace + "\x00" + selected
+	delay := time.Duration(0)
+	if ok {
+		delay = when.Sub(now)
+		if delay < 0 {
+			delay = 0
+		}
+	}
+	s.armBadgeTimer(scope, when, live && !suspended && ok, delay)
+}
+
+func (s *uiState) armBadgeTimer(scope string, when time.Time, arm bool, delay time.Duration) {
+	s.badgeMu.Lock()
+	defer s.badgeMu.Unlock()
+	if !arm {
+		s.stopBadgeTimerLocked()
+		s.badgeScope = scope
+		return
+	}
+	if s.badgeTimer != nil && s.badgeDeadline.Equal(when) && s.badgeScope == scope {
+		return
+	}
+	s.stopBadgeTimerLocked()
+	s.badgeDeadline = when
+	s.badgeScope = scope
+	s.badgeTimer = time.AfterFunc(delay, s.onBadgeDeadline)
+}
+
+func (s *uiState) onBadgeDeadline() {
+	s.mu.Lock()
+	win := s.mainWin
+	closed := s.mainClosed || s.badgesSuspended
+	s.mu.Unlock()
+	s.badgeMu.Lock()
+	s.badgeTimer = nil
+	s.badgeMu.Unlock()
+	if closed || win == nil || win.IsDestroyed() {
+		return
+	}
+	win.Invalidate()
 }
