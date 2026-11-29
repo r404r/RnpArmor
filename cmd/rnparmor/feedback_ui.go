@@ -229,7 +229,7 @@ func (s *uiState) childOwnsError(title string) bool {
 
 func (s *uiState) safeNotice(msg string) string {
 	for _, sec := range []string{
-		s.passphrase, s.newKeyPass, s.newKeyPass2, s.encPassword, s.encPassword2,
+		s.passphrase, s.pendingOpPass, s.opPass, s.newKeyPass, s.newKeyPass2, s.encPassword, s.encPassword2,
 		s.fileEncPassword, s.fileEncPassword2, s.textDecryptPass, s.textSignPass,
 		s.fileDecryptPass, s.fileSignPass, s.subPass, s.expiryPass, s.revokePass, s.certPass,
 	} {

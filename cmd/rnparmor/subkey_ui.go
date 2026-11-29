@@ -235,13 +235,13 @@ func subkeyUsageRowKey(k rnp.KeySummary) string {
 	}
 }
 
-func validateAddSubkey(usage, alg, curve, hash, cipher string, bits, expiry int, typed, sessionPass string, primaryProtected bool) (rnp.SubkeyGenRequest, string) {
+func validateAddSubkey(usage, alg, curve, hash, cipher string, bits, expiry int, typed string, primaryProtected bool) (rnp.SubkeyGenRequest, string) {
 	usage = normalizeUIUsage(usage)
 	alg, curve, bits = syncAddedSubkey(usage, alg, curve, bits)
 	if !rnp.UsageAllowsAlg(usage, alg) {
 		return rnp.SubkeyGenRequest{}, "err.subkey_alg"
 	}
-	if primaryProtected && typed == "" && sessionPass == "" {
+	if primaryProtected && typed == "" {
 		return rnp.SubkeyGenRequest{}, "err.pass_empty"
 	}
 	if strings.TrimSpace(hash) == "" {
@@ -281,9 +281,6 @@ func (s *uiState) primaryProtected() bool {
 func subkeyPassPlaceholder(s *uiState, primaryProtected bool) string {
 	if !primaryProtected {
 		return s.tr("placeholder.pass_optional_unprotected")
-	}
-	if s.passphrase != "" {
-		return s.tr("placeholder.pass_reuse")
 	}
 	return s.tr("placeholder.pass_required")
 }
@@ -435,14 +432,13 @@ func (s *uiState) viewAddSubkey(c *ui.Context) {
 					}
 					ui.Row(c).Gap(8).Children(func() {
 						if rnpPrimaryButton(c, s.tr("btn.add_subkey_do")).Clicked() {
-							req, errKey := validateAddSubkey(s.subUsage, s.subAlg, s.subCurve, s.subHash, s.subCipher, s.subBits, s.subExpiry, s.subPass, s.passphrase, primaryProtected)
+							req, errKey := validateAddSubkey(s.subUsage, s.subAlg, s.subCurve, s.subHash, s.subCipher, s.subBits, s.subExpiry, s.subPass, primaryProtected)
 							if errKey != "" {
 								s.subErr = s.tr(errKey)
 								return
 							}
-							if s.subPass != "" {
-								s.adoptPassphrase(s.subPass)
-							}
+							s.pendingOpPass = s.subPass
+							s.subPass = ""
 							s.subErr = ""
 							s.subShowPass = false
 							s.subReq = req
@@ -530,7 +526,7 @@ func (s *uiState) viewSubkeyExpiry(c *ui.Context) {
 			}
 			ui.Row(c).Gap(8).Children(func() {
 				if rnpPrimaryButton(c, s.tr("btn.apply_expiry")).Clicked() {
-					if primaryProtected && s.expiryPass == "" && s.passphrase == "" {
+					if primaryProtected && s.expiryPass == "" {
 						s.expiryErr = s.tr("err.pass_empty")
 						return
 					}
@@ -538,9 +534,8 @@ func (s *uiState) viewSubkeyExpiry(c *ui.Context) {
 						s.expiryErr = s.tr("err.no_key_selected")
 						return
 					}
-					if s.expiryPass != "" {
-						s.adoptPassphrase(s.expiryPass)
-					}
+					s.pendingOpPass = s.expiryPass
+					s.expiryPass = ""
 					years := 0
 					switch s.expiryChoice {
 					case 1:
@@ -626,7 +621,7 @@ func (s *uiState) viewRevokeSubkey(c *ui.Context) {
 }
 
 func (s *uiState) confirmRevokeSubkey() {
-	if s.primaryProtected() && s.revokePass == "" && s.passphrase == "" {
+	if s.primaryProtected() && s.revokePass == "" {
 		s.revokeErr = s.tr("err.pass_empty")
 		return
 	}
@@ -669,9 +664,8 @@ func (s *uiState) confirmRevokeSubkey() {
 			return
 		}
 		mygo.RunOnMain(func() {
-			if typed != "" {
-				s.adoptPassphrase(typed)
-			}
+			s.pendingOpPass = typed
+			s.revokePass = ""
 			s.revokeShowPass = false
 			s.revokeCode = code
 			s.revokeReason = reason

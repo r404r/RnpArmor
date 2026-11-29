@@ -127,7 +127,7 @@ Linux 运行时主窗口实机截图（`1120×780`，融合式 `文件 / 工作�
   - `feedback_ui.go`：主窗口底部固定状态栏（`viewStatusBar`：半透明浅色底栏展示 `librnp` 版本、单行省略可悬停看全路径并点击复制的动态库路径、主密钥数量计数与 `就绪` / `忙碌 · <操作>` 状态）、位于状态栏正上方的 `toastGlass` 磨砂玻璃轻提示视口（`viewToastViewport`，`toastLifetime = 4s`、悬停暂停、手动 `×` 关闭）、方案 A 分级路由（`noteActionFeedback` / `feedbackRoute`：成功 Toast、验签结果与主窗口错误 `AlertDialog`、未关闭子窗口内联报错保留、启动静默加载）与 `safeNotice` 脱敏（口令替换 `••••` 并隐藏 `BEGIN PGP PRIVATE` / `BEGIN PGP SECRET` 区块）。
   - `keys_ui.go`：Phase 1 `rnpCard` 双栏钥匙圈管理工作区（`+ 新建密钥`、`导入文件...`、`粘贴导入...`、`刷新`、只读工作目录 + 原生`选择文件夹...`）、所有权分段过滤（`全部` / `我的密钥` / `公钥`）、`密钥 ID (16)` ↔ `指纹 (40)` 切换、实时搜索（覆盖主密钥与子密钥）、可排序可折叠主密钥树形表（`▾` / `▸` 采用 `rnpDisclosure`）、右侧详情检视栏（4 字符分组指纹复制并触发 `copyFingerprintText` 轻提示、徽章含主密钥`认证`与`无口令保护`、内嵌子密钥操作卡片与 `+ 添加子密钥...`、带确认提示/隐秘剪贴板/`0600` 落盘的公钥/私钥/吊销证书导出、原生二次确认 `删除密钥...`、可折叠 `原始密钥 JSON`）、脱敏异步错误弹窗（`reportAsyncErr`）、`validateNewKey`、`resetNewKeyPassUI`（在新建密钥弹窗打开、关闭及 `OnClosed` 回调时复位口令显示开关与校验报错），以及 `rnpCard` 样式的`粘贴导入密钥`独立子窗口。
   - `subkey_ui.go`：左侧树形可折叠子密钥行构建与选中高亮联动（默认展开的 `  └ 子密钥` 缩进行，联动 16/40 位 ID 展示）以及基于 `rnpCard` 的完整子密钥生命周期弹窗（`添加子密钥` `560×680` 按用途约束算法与曲线/位宽联动、`修改子密钥有效期` `480×420`、`吊销子密钥` `500×460` + 二次确认、警告确认`删除...`、子密钥`无口令保护`徽章、子密钥指纹复制轻提示、3 个子密钥弹窗的 `passphraseRow` + `rnpPassEye` 显隐开关与打开/关闭/`OnClosed`/提交自动复位函数 `resetAddSubPassUI`/`resetExpiryPassUI`/`resetRevokePassUI`，以及对无口令主密钥免填会话口令的支持——主动填写口令时仍可单独加密新子密钥）。
-  - `keygen_ui.go`：采用 `rnpCard` 布局的可滚动 `560×640` `+ 新建密钥` 弹窗，提供 5 档算法预设（`现代推荐（Ed25519 + Curve25519）` 默认推荐、`RSA 4096 + RSA 4096`、`RSA 3072 + RSA 3072`、`NIST P-256（合规）` 与自动展开高级区的`自定义`）、预设偏离自动切回自定义逻辑、随所选主密钥/加密子密钥算法联动的有效曲线或位数选择器、`passphraseRow` 附带 `rnpPassEye` 口令显隐开关（打开/关闭/提交后自动复位隐藏）、口令不一致实时字段高亮与自动清除（`passMismatchVisible` / `syncNewKeyPassError`）、`submitNewKey` 拦截提交并显示红色内联错误框（覆盖单侧留空）、实时加密/未加密保存提示（双口令均留空时生成 RFC 4880 无口令私钥并通过 `takeNewKeyPassphrase` 保留现有会话口令），以及三语动态说明与悬停 Tooltip 提示。
+  - `keygen_ui.go`：采用 `rnpCard` 布局的可滚动 `560×640` `+ 新建密钥` 弹窗，提供 5 档算法预设（`现代推荐（Ed25519 + Curve25519）` 默认推荐、`RSA 4096 + RSA 4096`、`RSA 3072 + RSA 3072`、`NIST P-256（合规）` 与自动展开高级区的`自定义`）、预设偏离自动切回自定义逻辑、随所选主密钥/加密子密钥算法联动的有效曲线或位数选择器、`passphraseRow` 附带 `rnpPassEye` 口令显隐开关（打开/关闭/提交后自动复位隐藏）、口令不一致实时字段高亮与自动清除（`passMismatchVisible` / `syncNewKeyPassError`）、`submitNewKey` 拦截提交并显示红色内联错误框（覆盖单侧留空）、实时加密/未加密保存提示（双口令均留空时生成 RFC 4880 无口令私钥；`takeNewKeyPassphrase` 只把填写的口令用于这一把钥匙，不留成下一次的默认口令），以及三语动态说明与悬停 Tooltip 提示。
   - `studio_ui.go`：Phase 2 共享主密钥收件人下拉选择器（`+ 添加` 忽略大小写与空格去重、`清除` 及手动编辑列表）、含私钥主密钥签名者下拉框（`使用当前选中密钥（默认）` + 手动指纹覆盖）以及文件工作区与 Packet 页的 Fluent 按钮与原生 `浏览...` / `另存为...` 文件对话窗封装。
   - `i18n.go`：EN/ZH/JA 三语词典（中文统一使用「主密钥 / 子密钥」，英文 `Primary Key / Subkey`，日文 `主鍵 / 副鍵`）、状态栏/轻提示/弹窗词条、三语退出确认与忙碌提示词条（`dlg.quit_title`、`dlg.quit_msg`、`dlg.quit_busy_msg`、`btn.quit`）、新建密钥预设、口令显隐悬停提示（`tip.show_passphrase` / `tip.hide_passphrase`）、无口令保护徽章/未加密提示与子密钥管理说明/悬停提示、语言解析与完整性校验。
   - `main_test.go`：冒烟输出与文件写入、菜单模板结构（`TestMenuTemplateLayoutAndRadioLanguage`、校验 Linux/Windows 4 组菜单 vs macOS 含标准应用菜单及单点 `Cmd+Q` 绑定的 `TestMenuTemplateForOS`）、`TestQuitConfirmState`（校验退出拦截、`SessionEnding`/`mainClosed`/非 Darwin 放行、取消恢复与三语空闲/忙碌退出提示）、`TestFluentGlassChrome`（Windows 隐藏标题栏+Mica vs Linux/macOS 默认标题栏、融合菜单栏开关、浅色画布与高对比度/字号偏好、主/次/危险按钮外观及 `menuGlass` / `toastGlass` 校验）、`TestPassphraseEyeEverywhere`（验证全部 6 处工作区/子密钥显隐开关默认隐藏、`flipPassVisible` 空指针保护、彼此独立切换、关闭/`reset*PassUI`/`applyResult` 成功路径复位与失败报错保留、三语眼睛提示校验及 `.Password(` 仅存于 `keygen_ui.go` `passphraseRow` 的回归守卫）、状态联动、`TestKeyManagerFilterSearchSortAndForms`（钥匙圈筛选/搜索/排序/ID 切换、设口令与空口令校验、眼睛显隐切换与关闭复位、口令不一致实时字段提示/提交拦截不改动会话口令及修改一致后自动清除）、`TestKeygenPresetsSyncAndTips`、`TestSubkeyTableExpiryUsageAndCatalog`、`TestStudioKeyPickersAndFileDialogPaths`、`TestI18nComplete`、`TestStatusBarAndFeedback`、文本解密/验签输入解析、收件人留空回退规则单元测试，以及基于真实 `librnp` 的端到端 GUI 动作回归单测（`TestUIStateActionsEndToEnd` 与 `TestUIStateEmptyPassphraseLifecycle`）。
@@ -169,7 +169,7 @@ Linux 运行时主窗口实机截图（`1120×780`，融合式 `文件 / 工作�
 - 加密方式二选一：密码或收件人公钥。没有可用公钥时默认密码，有公钥时默认公钥；手动选择后保持选择，不会静默回退到当前选中密钥。
 - 密码加密需填写密码和确认密码，均可通过眼睛按钮显隐；确认框非空且不一致时实时提示，空密码或不一致会阻止提交。公钥模式需要收件人。未启用混合加密时只提交所选方式的凭证。
 - 默认折叠的高级选项包括加密算法、压缩、加密同时签名及混合加密。混合加密默认关闭；公钥或密码任一方式都能解密，并非双重加锁。
-- 解密和签名可在本页填写口令，优先用于本次操作；留空则使用便携钥匙圈会话口令或无口令私钥。密文粘贴到解密任务的输入框。结果可复制或清空，加密和签名结果可分别送去解密或验签测试。
+- 解密和签名仍在本页留有钥匙口令框。已经填写就用填的，不再弹窗。框是空的且私钥有口令时，会再问一次。没设口令的私钥不问。密文粘贴到解密任务的输入框。结果可复制或清空，加密和签名结果可分别送去解密或验签测试。
 
 ### 3）文件工作区
 
@@ -183,10 +183,10 @@ Linux 运行时主窗口实机截图（`1120×780`，融合式 `文件 / 工作�
 
 ### 5）便携钥匙圈存储
 
-- 只读**工作目录**展示 + 原生**选择文件夹...** 选择器，支持显式`打开并加载`、`保存`与`刷新密钥`（兼容仅 `pubring.gpg` 与完整 `pubring.gpg` + `secring.gpg`）。启动默认为启动工作目录；若该目录是文件系统根（macOS 从访达或程序坞打开时为 `/`），则使用当前用户的主目录。偏好保存在配置文件中（用户配置目录下的 `RnpArmor/config.json`；仅当可执行文件旁有 `PORTABLE.txt` 时，写在其旁的 `config.json`）。口令不会写入该文件。
+- 只读**工作目录**展示 + 原生**选择文件夹...** 选择器，支持显式`打开并加载`、`保存`与`刷新密钥`（兼容仅 `pubring.gpg` 与完整 `pubring.gpg` + `secring.gpg`）。启动默认为启动工作目录；若该目录是文件系统根（macOS 从访达或程序坞打开时为 `/`），则使用当前用户的主目录。偏好保存在配置文件中（用户配置目录下的 `RnpArmor/config.json`；仅当可执行文件旁有 `PORTABLE.txt` 时，写在其旁的 `config.json`）。口令不会写入该文件。这一页没有口令，有口令的私钥在复制、导出、签名或解密时再问。
 - 可将选中的公钥发布到 `keys.openpgp.org`（默认；确认信留在邮箱里）或 `keyserver.ubuntu.com`（不核验邮箱，且发布后不能撤销），也可在这两台服务器上搜索并把选中的结果导入当前工作目录，导入后不会自动标成可信任。搜索用模态窗口打开，结果放在标为「搜索结果」的线框里。
 - 可在钥匙详情里用自己能认证的私钥给别人的主钥用户名签名：先逐字核对双方完整指纹，签名写入当前工作目录的那把公钥，不会把对方标成可信任，也不会改私钥或上传。
-- 通过 `passphraseRow` 提供的掩码**口令**输入框与独立 `rnpPassEye` 显隐开关（启动默认为空，仅在会话私钥解锁等操作期间以内存形式使用）。
+- 有口令的私钥在复制、导出、签名或解密时，用一次性的掩码窗口再问。这次口令不保存，也不留给下一次。没设口令的私钥不问。
 
 ### 6）分平台菜单栏、退出确认、磨砂浮层与独立 About 子窗口
 

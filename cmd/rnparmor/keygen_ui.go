@@ -208,13 +208,11 @@ func presetIDForLabel(label string, labels, ids []string) string {
 	return ""
 }
 
-// takeNewKeyPassphrase copies a typed passphrase into the session.
-// Both fields empty leaves any passphrase already held for other keys.
+// takeNewKeyPassphrase keeps a typed passphrase for this generate only.
+// It does not become the passphrase for the next operation. Both fields
+// empty still means an unprotected secret.
 func (s *uiState) takeNewKeyPassphrase() {
-	if s.newKeyPass != "" {
-		s.adoptPassphrase(s.newKeyPass)
-		return
-	}
+	s.pendingOpPass = s.newKeyPass
 	s.newKeyPass = ""
 	s.newKeyPass2 = ""
 }

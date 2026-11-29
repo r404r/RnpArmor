@@ -600,9 +600,19 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangJA: "このワークスペースは明示的な鍵リングファイル（pubring.gpg / secring.gpg）のみ保存します。",
 	},
 	"note.portable_pass": {
-		LangEN: "Passphrase is used only in memory for this session.",
-		LangZH: "口令仅在当前会话内存中使用。",
-		LangJA: "パスフレーズはこのセッションのメモリ内でのみ使用されます。",
+		LangEN: "Generating and importing write this folder automatically. A protected secret key is asked again when you copy or export it.",
+		LangZH: "生成和导入会自动写入这个目录。有口令的私钥在复制或导出时再问。",
+		LangJA: "生成とインポートはこのフォルダへ自動で書き込まれます。パスフレーズ付きの秘密鍵は、コピーまたは書き出しのときに改めて尋ねます。",
+	},
+	"title.op_pass": {
+		LangEN: "Passphrase for this secret key",
+		LangZH: "这把私钥的口令",
+		LangJA: "この秘密鍵のパスフレーズ",
+	},
+	"tip.page_help": {
+		LangEN: "Open this page's user guide",
+		LangZH: "打开这一页的使用说明",
+		LangJA: "このページの使い方を開く",
 	},
 	"err.workspace_empty": {
 		LangEN: "workspace is empty",
@@ -1936,9 +1946,9 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangJA: "公開鍵かパスワードのどちらかで復号できます。二重の鍵ではありません。",
 	},
 	"hint.decrypt_pass": {
-		LangEN: "Used first. Leave blank to use the passphrase on ⑤ Portable Keyring, or an unprotected key.",
-		LangZH: "优先用此处口令。留空则沿用 ⑤ 便携钥匙圈口令，或无口令私钥。",
-		LangJA: "ここが優先されます。空なら ⑤ の鍵リングのパスフレーズ、またはパスフレーズなしの鍵を使います。",
+		LangEN: "Used for this operation. Leave blank to be asked when the secret key has a passphrase. An unprotected key is not asked.",
+		LangZH: "只用于这一次。留空时，若私钥有口令会再问一次。没设口令的私钥不问。",
+		LangJA: "この操作だけに使います。空欄で、秘密鍵にパスフレーズがあるときは改めて尋ねます。パスフレーズのない鍵は尋ねません。",
 	},
 	"hint.detached_only": {
 		LangEN: "Fill this only for a detached signature.",

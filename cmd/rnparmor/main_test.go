@@ -512,7 +512,7 @@ func exerciseEmptyPassphraseUI(lib, ws string) error {
 		return fmt.Errorf("secret export: %s", s.keyJSON)
 	}
 
-	subReq, errKey := validateAddSubkey("sign", "EDDSA", "", "SHA256", "AES256", 0, 1, "", s.passphrase, s.primaryProtected())
+	subReq, errKey := validateAddSubkey("sign", "EDDSA", "", "SHA256", "AES256", 0, 1, "", s.primaryProtected())
 	if errKey != "" || !subReq.Unprotected {
 		return fmt.Errorf("validate add subkey: %s %+v protected=%v", errKey, subReq, s.primaryProtected())
 	}
@@ -623,9 +623,13 @@ func exerciseUIActions(lib, ws string) error {
 		return fmt.Errorf("empty save: %w", err)
 	}
 
-	s.passphrase = "test-pass-1"
+	const keyPass = "test-pass-1"
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.generate_key", s.generateKey); err != nil {
 		return err
+	}
+	if s.passphrase != "" || s.pendingOpPass != "" {
+		return fmt.Errorf("generate left a default passphrase %q pending %q", s.passphrase, s.pendingOpPass)
 	}
 	if len(s.keys) == 0 || s.selected == "" {
 		return fmt.Errorf("generate keys=%d selected=%q", len(s.keys), s.selected)
@@ -653,8 +657,8 @@ func exerciseUIActions(lib, ws string) error {
 			break
 		}
 	}
-	if !generated.IsPrimary || len(generated.Subkeys) == 0 {
-		return fmt.Errorf("primary IsPrimary=%v subkeys=%d", generated.IsPrimary, len(generated.Subkeys))
+	if !generated.IsPrimary || len(generated.Subkeys) == 0 || !generated.IsProtected {
+		return fmt.Errorf("primary IsPrimary=%v subkeys=%d protected=%v", generated.IsPrimary, len(generated.Subkeys), generated.IsProtected)
 	}
 	s.selected = certify
 	pub, sec, err := readKeyring(ws)
@@ -678,6 +682,7 @@ func exerciseUIActions(lib, ws string) error {
 		return fmt.Errorf("public export: %s", s.keyJSON)
 	}
 	pubArmor := s.keyJSON
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.export_secret", s.exportSecret); err != nil {
 		return err
 	}
@@ -699,6 +704,7 @@ func exerciseUIActions(lib, ws string) error {
 	if !strings.Contains(cipher, "-----BEGIN PGP MESSAGE-----") {
 		return fmt.Errorf("ciphertext: %q", cipher)
 	}
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.decrypt_text", s.decryptText); err != nil {
 		return err
 	}
@@ -708,6 +714,7 @@ func exerciseUIActions(lib, ws string) error {
 	s.textInput = cipher
 	s.textVerifyInput = ""
 	s.textOutput = ""
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.decrypt_text", s.decryptText); err != nil {
 		return err
 	}
@@ -721,6 +728,7 @@ func exerciseUIActions(lib, ws string) error {
 	s.textVerifyDetached = ""
 	s.textSigner = ""
 	s.textMode = string(rnp.SignModeDetached)
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.sign_text", s.signText); err != nil {
 		return err
 	}
@@ -736,6 +744,7 @@ func exerciseUIActions(lib, ws string) error {
 
 	s.textInput = plain
 	s.textMode = string(rnp.SignModeCleartext)
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.sign_text", s.signText); err != nil {
 		return err
 	}
@@ -770,6 +779,7 @@ func exerciseUIActions(lib, ws string) error {
 	}
 	s.fileSrc = enc
 	s.fileDst = out
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.decrypt_file", s.decryptFile); err != nil {
 		return err
 	}
@@ -784,6 +794,7 @@ func exerciseUIActions(lib, ws string) error {
 	s.fileSig = sig
 	s.textMode = string(rnp.SignModeDetached)
 	s.textSigner = ""
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.sign_file", s.signFile); err != nil {
 		return err
 	}
@@ -809,11 +820,12 @@ func exerciseUIActions(lib, ws string) error {
 	if err := exercisePublicOnly(s, ws, pubArmor); err != nil {
 		return err
 	}
-	if err := exerciseSubkeyLifecycle(s); err != nil {
+	if err := exerciseSubkeyLifecycle(s, keyPass); err != nil {
 		return err
 	}
 	revPath := filepath.Join(ws, "key.rev.asc")
 	s.exportPath = revPath
+	s.pendingOpPass = keyPass
 	if err := runUI(s, "action.export_revocation", s.exportRevocation); err != nil {
 		return err
 	}
@@ -843,6 +855,7 @@ func exerciseUIActions(lib, ws string) error {
 		if len(s.keys) != n {
 			return fmt.Errorf("unconfirmed delete changed %d keys to %d", n, len(s.keys))
 		}
+		s.pendingOpPass = keyPass
 		if err := s.deleteKeyConfirmed(true); err != nil {
 			return err
 		}
@@ -1133,14 +1146,21 @@ func TestKeyManagerFilterSearchSortAndForms(t *testing.T) {
 	}
 	held := &uiState{passphrase: "other-key", newKeyPass: "", newKeyPass2: "ignored"}
 	held.takeNewKeyPassphrase()
-	if held.passphrase != "other-key" || held.newKeyPass != "" || held.newKeyPass2 != "" {
-		t.Fatalf("empty generate clobbered passphrase %q %q %q", held.passphrase, held.newKeyPass, held.newKeyPass2)
+	if held.passphrase != "other-key" || held.pendingOpPass != "" || held.newKeyPass != "" || held.newKeyPass2 != "" {
+		t.Fatalf("empty generate clobbered passphrase %q pending %q %q %q", held.passphrase, held.pendingOpPass, held.newKeyPass, held.newKeyPass2)
 	}
 	held.newKeyPass = "fresh"
 	held.newKeyPass2 = "fresh"
 	held.takeNewKeyPassphrase()
-	if held.passphrase != "fresh" || held.newKeyPass != "" || held.newKeyPass2 != "" {
-		t.Fatalf("typed generate passphrase %q fields %q %q", held.passphrase, held.newKeyPass, held.newKeyPass2)
+	if held.passphrase != "other-key" || held.pendingOpPass != "fresh" || held.newKeyPass != "" || held.newKeyPass2 != "" {
+		t.Fatalf("typed generate kept as default %q pending %q fields %q %q", held.passphrase, held.pendingOpPass, held.newKeyPass, held.newKeyPass2)
+	}
+	once := held.snapshot()
+	if once.opPassphrase != "fresh" || once.passphrase != "" || held.pendingOpPass != "" {
+		t.Fatalf("first snapshot pass=%q op=%q pending %q", once.passphrase, once.opPassphrase, held.pendingOpPass)
+	}
+	if again := held.snapshot(); again.opPassphrase != "" || again.passphrase != "" || held.passphrase != "other-key" {
+		t.Fatalf("passphrase remained the next default op=%q pass=%q stored=%q", again.opPassphrase, again.passphrase, held.passphrase)
 	}
 
 	mismatch := &uiState{
@@ -1797,22 +1817,25 @@ func TestSubkeyTableExpiryUsageAndCatalog(t *testing.T) {
 	if alg != "ECDSA" || curve != "NIST P-256" || bits != 0 {
 		t.Fatalf("sign ecdsa = %s %s %d", alg, curve, bits)
 	}
-	if _, errKey := validateAddSubkey("encrypt", "EDDSA", "", "SHA256", "AES256", 0, 1, "", "", true); errKey != "err.pass_empty" {
+	if _, errKey := validateAddSubkey("encrypt", "EDDSA", "", "SHA256", "AES256", 0, 1, "", true); errKey != "err.pass_empty" {
 		t.Fatalf("empty pass after sync = %s", errKey)
 	}
-	req, errKey := validateAddSubkey("sign", "ECDH", "Curve25519", "SHA256", "AES256", 0, 2, "secret", "", true)
+	req, errKey := validateAddSubkey("sign", "ECDH", "Curve25519", "SHA256", "AES256", 0, 2, "secret", true)
 	if errKey != "" || req.Usage != "sign" || req.Algorithm != "EDDSA" || req.Curve != "Ed25519" || req.ExpirationSec != 2*yearSeconds || req.Unprotected {
 		t.Fatalf("validated = %+v %s", req, errKey)
 	}
-	req, errKey = validateAddSubkey("encrypt", "ELGAMAL", "", "", "", 0, 0, "", "session", true)
+	if _, errKey = validateAddSubkey("encrypt", "ELGAMAL", "", "", "", 0, 0, "", true); errKey != "err.pass_empty" {
+		t.Fatalf("session fallback still accepted: %s", errKey)
+	}
+	req, errKey = validateAddSubkey("encrypt", "ELGAMAL", "", "", "", 0, 0, "session", true)
 	if errKey != "" || req.Algorithm != "ELGAMAL" || req.Bits != 3072 || req.HashAlg != "SHA256" || req.Cipher != "AES256" || req.ExpirationSec != 0 || req.Unprotected {
 		t.Fatalf("elgamal req = %+v %s", req, errKey)
 	}
-	req, errKey = validateAddSubkey("sign", "EDDSA", "", "SHA256", "AES256", 0, 1, "", "", false)
+	req, errKey = validateAddSubkey("sign", "EDDSA", "", "SHA256", "AES256", 0, 1, "", false)
 	if errKey != "" || !req.Unprotected || req.Algorithm != "EDDSA" {
 		t.Fatalf("unprotected empty = %+v %s", req, errKey)
 	}
-	req, errKey = validateAddSubkey("sign", "EDDSA", "", "SHA256", "AES256", 0, 0, "typed-pass", "session", false)
+	req, errKey = validateAddSubkey("sign", "EDDSA", "", "SHA256", "AES256", 0, 0, "typed-pass", false)
 	if errKey != "" || req.Unprotected {
 		t.Fatalf("typed pass on open primary = %+v %s", req, errKey)
 	}
@@ -1846,7 +1869,7 @@ func TestSubkeyTableExpiryUsageAndCatalog(t *testing.T) {
 	}
 }
 
-func exerciseSubkeyLifecycle(s *uiState) error {
+func exerciseSubkeyLifecycle(s *uiState, pass string) error {
 	primary := s.selected
 	parent, ok := primaryByFP(s.keys, primary)
 	if !ok || !parent.HasSecret {
@@ -1860,6 +1883,7 @@ func exerciseSubkeyLifecycle(s *uiState) error {
 		HashAlg:   "SHA256",
 		Cipher:    "AES256",
 	}
+	s.pendingOpPass = pass
 	if err := runUI(s, "action.add_subkey", s.addSubkey); err != nil {
 		return err
 	}
@@ -1896,6 +1920,7 @@ func exerciseSubkeyLifecycle(s *uiState) error {
 	}
 	s.targetFP = added.Fingerprint
 	s.expirySeconds = exp
+	s.pendingOpPass = pass
 	if err := runUI(s, "action.set_key_expiry", s.setKeyExpiry); err != nil {
 		return err
 	}
@@ -1920,6 +1945,7 @@ func exerciseSubkeyLifecycle(s *uiState) error {
 	s.targetFP = added.Fingerprint
 	s.revokeCode = "retired"
 	s.revokeReason = "lifecycle"
+	s.pendingOpPass = pass
 	if err := runUI(s, "action.revoke_key", s.revokeKey); err != nil {
 		return err
 	}
@@ -1932,6 +1958,7 @@ func exerciseSubkeyLifecycle(s *uiState) error {
 		return fmt.Errorf("primary after revoke ok=%v revoked=%v selected=%q", ok, parent.IsRevoked, s.selected)
 	}
 	s.targetFP = primary
+	s.pendingOpPass = pass
 	if err := runUI(s, "action.delete_subkey", s.deleteSubkey); err == nil {
 		return fmt.Errorf("delete primary as subkey succeeded")
 	}
@@ -1941,6 +1968,7 @@ func exerciseSubkeyLifecycle(s *uiState) error {
 		return fmt.Errorf("primary damaged by refused delete")
 	}
 	s.targetFP = added.Fingerprint
+	s.pendingOpPass = pass
 	if err := runUI(s, "action.delete_subkey", s.deleteSubkey); err != nil {
 		return err
 	}

@@ -204,7 +204,7 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 					s.run("action.copy_public", s.copyPublicKey)
 				}
 				if rnpButton(c, s.tr("btn.export_public_asc")).Clicked() {
-					s.exportArmored("public")
+					s.exportArmored("public", "")
 				}
 				if rnpButton(c, s.tr("btn.publish_public")).Clicked() {
 					s.openKeyserverPublish()
@@ -218,13 +218,13 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 			if k.HasSecret {
 				ui.Row(c).Gap(8).Wrap().Children(func() {
 					if rnpButton(c, s.tr("btn.export_secret_asc")).Clicked() {
-						s.exportArmored("secret")
+						s.beginProtectedExport("secret")
 					}
 					if rnpButton(c, s.tr("btn.copy_secret")).Clicked() {
-						s.run("action.copy_secret", s.copySecretKey)
+						s.beginCopySecret()
 					}
 					if rnpButton(c, s.tr("btn.revocation")).Clicked() {
-						s.exportArmored("revocation")
+						s.beginProtectedExport("revocation")
 					}
 				})
 			}
@@ -318,7 +318,7 @@ func (s *uiState) chooseImportFile() {
 	}()
 }
 
-func (s *uiState) exportArmored(kind string) {
+func (s *uiState) exportArmored(kind, pass string) {
 	if strings.TrimSpace(s.selected) == "" {
 		s.lastErr = s.tr("err.no_key_selected")
 		return
@@ -376,6 +376,9 @@ func (s *uiState) exportArmored(kind string) {
 			return
 		}
 		mygo.RunOnMain(func() {
+			if pass != "" {
+				s.pendingOpPass = pass
+			}
 			s.exportPath = path
 			s.exportKind = kind
 			switch kind {
@@ -467,8 +470,8 @@ func (s *uiState) childWindowOptions(title string, width, height int, content fu
 	return s.ownedWindowOptions(title, width, height, false, content)
 }
 
-// ownedWindowOptions builds a child of the main window. modal is true only
-// for the keyserver search window.
+// ownedWindowOptions builds a child of the main window. modal is true for
+// the keyserver search window and the one-shot secret-key passphrase window.
 func (s *uiState) ownedWindowOptions(title string, width, height int, modal bool, content func(*ui.Context)) mygo.WindowOptions {
 	opts := mygo.WindowOptions{
 		Title:   title,
@@ -572,20 +575,6 @@ func (s *uiState) viewImportText(c *ui.Context) {
 	})
 }
 
-func (s *uiState) adoptPassphrase(pass string) {
-	s.passphrase = pass
-	buf := []byte(pass)
-	for i := range buf {
-		buf[i] = 0
-	}
-	s.newKeyPass = ""
-	s.newKeyPass2 = ""
-	s.subPass = ""
-	s.expiryPass = ""
-	s.revokePass = ""
-	s.certPass = ""
-}
-
 func (s *uiState) ensureKeyTable() {
 	if s.keyTable.Selected == nil || s.keyTable.Sort == nil {
 		s.keySel = -1
@@ -678,6 +667,11 @@ func writeKeyExport(sess *rnp.Session, ctx context.Context, in actionInput, secr
 	if strings.TrimSpace(in.selected) == "" {
 		return actionResult{}, fmt.Errorf("%s", in.tr("err.no_key_selected"))
 	}
+	if secret || rev {
+		if err := blockedWithoutPass(in.selectedProtected, in.opPassphrase, in.tr("err.pass_empty")); err != nil {
+			return actionResult{}, err
+		}
+	}
 	var (
 		v   string
 		err error
@@ -715,6 +709,11 @@ func (s *uiState) copySecretKey(sess *rnp.Session, ctx context.Context, in actio
 func copySelectedKey(sess *rnp.Session, ctx context.Context, in actionInput, secret bool) (actionResult, error) {
 	if strings.TrimSpace(in.selected) == "" {
 		return actionResult{}, fmt.Errorf("%s", in.tr("err.no_key_selected"))
+	}
+	if secret {
+		if err := blockedWithoutPass(in.selectedProtected, in.opPassphrase, in.tr("err.pass_empty")); err != nil {
+			return actionResult{}, err
+		}
 	}
 	v, err := sess.ExportKey(ctx, in.selected, secret)
 	if err != nil {
