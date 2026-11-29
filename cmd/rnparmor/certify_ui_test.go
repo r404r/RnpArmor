@@ -96,6 +96,7 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 		"cert.standing.withdrawal_uncertain", "cert.badge.own_active",
 		"label.cert_uid_raw", "cert.effect.none", "cert.effect.expired",
 		"cert.effect.until", "cert.effect.unknown",
+		"cert.effect.future", "cert.effect.time_unknown",
 	} {
 		for _, lang := range []Lang{LangEN, LangZH, LangJA} {
 			if v := strings.TrimSpace(Tr(lang, key)); v == "" || v == key {

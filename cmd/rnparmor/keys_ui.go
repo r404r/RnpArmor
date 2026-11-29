@@ -276,7 +276,9 @@ func (s *uiState) chooseWorkspace() {
 			dir = abs
 		}
 		mygo.RunOnMain(func() {
-			s.workspace = dir
+			if !s.adoptWorkspace(dir) {
+				return
+			}
 			if usableSavedWorkspace(dir) {
 				s.savedWorkspace = strings.TrimSpace(dir)
 				s.keepWorkspace = true

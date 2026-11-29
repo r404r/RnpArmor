@@ -70,29 +70,34 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	if s.ownActiveCertification(target, active, now) {
 		t.Fatal("paused badges stayed green")
 	}
-	s.syncBadgeTimer(now)
-	if s.badgeTimer != nil {
-		t.Fatal("headless state armed a timer")
+	// One drawing clock. A deadline still ahead is both green and scheduled.
+	// The same instant one second later is expired and schedules nothing.
+	// A second clock read must not be what decides the delay.
+	edge := time.Unix(int64(certEnd), 0)
+	drawAt := edge.Add(-time.Second)
+	edgeCert := active
+	edgeCert.CreatedUnix = uint32(now.Unix())
+	edgeCert.ExpireSeconds = uint32(certEnd - uint32(now.Unix()))
+	edgeKeys := []rnp.KeySummary{target, signer}
+	edgeKeys[0].Certifications = []rnp.UserIDCertification{edgeCert}
+	edgeKeys[1].ValidTillUnix = ^uint64(0)
+	gate := uiState{keys: edgeKeys, selected: target.Fingerprint}
+	if !gate.ownActiveCertification(edgeKeys[0], edgeCert, drawAt) {
+		t.Fatal("badge was already off at the drawing clock")
 	}
-
-	when := time.Now().Add(time.Hour)
-	s.armBadgeTimer("ws-a\x00key", when, true, time.Hour)
-	first := s.badgeTimer
-	s.armBadgeTimer("ws-a\x00key", when, true, time.Hour)
-	if s.badgeTimer != first {
-		t.Fatal("unchanged deadline replaced the timer")
+	delay, delayOK := badgeFrameDelay(edgeKeys, target.Fingerprint, drawAt)
+	if !delayOK || delay != time.Second {
+		t.Fatalf("frame delay %v ok %v", delay, delayOK)
 	}
-	s.armBadgeTimer("ws-b\x00key", when, true, time.Hour)
-	if s.badgeTimer == nil || s.badgeTimer == first {
-		t.Fatal("workspace change kept the old timer")
+	if gate.ownActiveCertification(edgeKeys[0], edgeCert, edge) {
+		t.Fatal("badge stayed green at the deadline")
 	}
-	s.armBadgeTimer("ws-b\x00other", when, true, time.Hour)
-	second := s.badgeTimer
-	s.armBadgeTimer("ws-b\x00other", when, false, 0)
-	if s.badgeTimer != nil || second == first {
-		t.Fatal("cancel left a timer")
+	if _, laterOK := badgeFrameDelay(edgeKeys, target.Fingerprint, edge); laterOK {
+		t.Fatal("a later clock scheduled a badge that was already off")
 	}
-	s.onBadgeDeadline()
+	if _, otherOK := badgeFrameDelay(edgeKeys, "missing", drawAt); otherOK {
+		t.Fatal("a key that is not the visible detail scheduled a frame")
+	}
 
 	kept := []rnp.KeySummary{target}
 	s.keys = kept
@@ -101,6 +106,7 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 		res:           actionResult{persist: persistUpdate},
 		err:           errString("refresh failed"),
 		suspendBadges: true,
+		workspace:     s.workspace,
 	})
 	if !s.badgesSuspended || len(s.keys) != 1 || s.keys[0].Fingerprint != target.Fingerprint {
 		t.Fatalf("refresh failure dropped the list or left badges on: suspended %v keys %d", s.badgesSuspended, len(s.keys))
@@ -109,7 +115,9 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	if !s.badgesSuspended || len(s.keys) != 1 {
 		t.Fatal("unrelated failure cleared the pause or the list")
 	}
-	s.applyResult("action.list_keys", actionOutcome{haveKeys: true, keys: kept, selected: target.Fingerprint})
+	s.applyResult("action.list_keys", actionOutcome{
+		haveKeys: true, keys: kept, selected: target.Fingerprint, workspace: s.workspace,
+	})
 	if s.badgesSuspended {
 		t.Fatal("successful refresh left badges paused")
 	}
@@ -162,6 +170,77 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
 	if strings.Contains(texts, label) || strings.Contains(texts, top) || !strings.Contains(texts, "签名未通过校验") {
 		t.Fatalf("unconfirmed fingerprint stayed visible: %s", texts)
+	}
+
+	future := live
+	future.SignatureExpired = false
+	future.SignatureFuture = true
+	future.Valid = true
+	future.VerifiedFingerprint = signer.Fingerprint
+	s.keys[0].Certifications = []rnp.UserIDCertification{future}
+	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	if strings.Contains(texts, label) || !strings.Contains(texts, "签名通过校验") || !strings.Contains(texts, "这条认证尚未到生效时间。") || strings.Contains(texts, "签名未通过校验") || strings.Contains(texts, "这条认证已到期") || !strings.Contains(texts, top) {
+		t.Fatalf("future certification was a failed check or looked expired: %s", texts)
+	}
+	unknown := future
+	unknown.SignatureFuture = false
+	unknown.SignatureTimeUnknown = true
+	s.keys[0].Certifications = []rnp.UserIDCertification{unknown}
+	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	if strings.Contains(texts, label) || !strings.Contains(texts, "签名通过校验") || !strings.Contains(texts, "没能读出签名时间，不能当成当前有效。") || strings.Contains(texts, "签名未通过校验") || strings.Contains(texts, "这条认证已到期") || !strings.Contains(texts, top) {
+		t.Fatalf("unreadable signature time was a failed check or looked expired: %s", texts)
+	}
+}
+
+func TestWorkspaceSwitchIgnoresLateResult(t *testing.T) {
+	keyA := openEndedKey(sampleDetailKey(true))
+	keyA.Fingerprint = strings.Repeat("aa", 20)
+	keyA.Subkeys = nil
+	keyB := openEndedKey(sampleDetailKey(false))
+	keyB.Fingerprint = strings.Repeat("bb", 20)
+	keyB.Subkeys = nil
+	s := &uiState{
+		keys:        []rnp.KeySummary{keyA},
+		selected:    keyA.Fingerprint,
+		workspace:   "/tmp/ws-a",
+		langIdx:     LangIndex(LangZH),
+		keySplitPct: 58,
+	}
+	s.busy = true
+	s.badgesSuspended = true
+	if s.adoptWorkspace("/tmp/ws-b") {
+		t.Fatal("busy switch accepted a new workspace")
+	}
+	s.startRun("action.list_keys", s.reloadKeys, true)
+	if s.workspace != "/tmp/ws-a" || !s.badgesSuspended || len(s.keys) != 1 || s.keys[0].Fingerprint != keyA.Fingerprint {
+		t.Fatal("busy rejection changed the workspace, the pause, or the list")
+	}
+	s.busy = false
+	if !s.adoptWorkspace("/tmp/ws-b") {
+		t.Fatal("idle switch was rejected")
+	}
+	if s.workspace != "/tmp/ws-b" || !s.badgesSuspended || s.keys[0].Fingerprint != keyA.Fingerprint {
+		t.Fatal("switch did not pause the old badges before refresh")
+	}
+	failedB := finishKeyRefresh(actionResult{}, "/tmp/ws-b", nil, "", keyA.Fingerprint, errString("load failed"))
+	s.applyResult("action.list_keys", failedB)
+	if !s.badgesSuspended || s.workspace != "/tmp/ws-b" || s.keys[0].Fingerprint != keyA.Fingerprint {
+		t.Fatal("failed refresh of B restored badges or replaced the list")
+	}
+	s.applyResult("action.list_keys", actionOutcome{
+		workspace: "/tmp/ws-a", haveKeys: true, keys: []rnp.KeySummary{keyA}, selected: keyA.Fingerprint,
+	})
+	if !s.badgesSuspended || s.workspace != "/tmp/ws-b" || s.keys[0].Fingerprint != keyA.Fingerprint {
+		t.Fatal("late success from A restored badges or replaced B")
+	}
+	s.applyResult("action.list_keys", actionOutcome{
+		workspace: "/tmp/ws-b", haveKeys: true, keys: []rnp.KeySummary{keyB}, selected: keyB.Fingerprint,
+	})
+	if s.badgesSuspended || len(s.keys) != 1 || s.keys[0].Fingerprint != keyB.Fingerprint {
+		t.Fatal("success for the current workspace did not restore badges")
+	}
+	if s.adoptWorkspace("/tmp/ws-b") && s.badgesSuspended {
+		t.Fatal("choosing the current workspace paused badges")
 	}
 }
 

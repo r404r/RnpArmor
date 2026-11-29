@@ -37,19 +37,27 @@ const (
 	sigSubSignatureTarget    = 31
 	rnpErrorNotFound         = 0x10000008
 	rnpErrorSignatureExpired = 0x1200000c // rnp_result_to_string: "Expired signature"
+	// Detail codes from the v0.18.1 RNP_ERROR_SIG_* enum. rnp_result_to_string
+	// does not name them. The top-level expired status is also returned when
+	// the only detail is a timestamp that is still in the future.
+	rnpErrorSigFromFuture = 0x14000007
+	rnpErrorSigExpired    = 0x14000008
+	maxSigErrorDetails    = 32
 )
 
 // CertificationBadgeGreen reports whether this row may use the pale badge
 // at now. True only when the signature is a certification, its check
 // succeeded, the signer has a real usable secret, it is not a
 // self-signature, the verified fingerprint is complete, the expiration
-// was read and has not passed, and the certification is definitely not
-// withdrawn. Every other explicit state stays ordinary.
+// was read and has not passed, the signature is not waiting for its
+// start time, the signature time detail could be read, and the
+// certification is definitely not withdrawn. A future timestamp, a true
+// expiry, and an unreadable time list all stay ordinary.
 func (c UserIDCertification) CertificationBadgeGreen(now time.Time) bool {
 	if c.SigKind != CertSigCertification || c.Standing != CertStandingActive {
 		return false
 	}
-	if !c.Valid || c.SignatureExpired || c.SignerMissing || c.SelfSigned || !c.SignerHasSecret {
+	if !c.Valid || c.SignatureExpired || c.SignatureFuture || c.SignatureTimeUnknown || c.SignerMissing || c.SelfSigned || !c.SignerHasSecret {
 		return false
 	}
 	if !c.ExpireKnown || c.CertificationExpired(now) {
@@ -58,11 +66,13 @@ func (c UserIDCertification) CertificationBadgeGreen(now time.Time) bool {
 	return fullFingerprint(c.VerifiedFingerprint)
 }
 
-// signatureChecked separates a succeeded check from RNP_ERROR_SIGNATURE_EXPIRED.
-// That code means the signature checked and then its lifetime ended. Every
-// other non-zero code, including a check that could not be performed, is not
-// a confirmed signature. Callers keep a fingerprint only when valid is true.
-func signatureChecked(code uint32) (valid, expired bool) {
+// signatureChecked separates a completed check from a failed one.
+// RNP_ERROR_SIGNATURE_EXPIRED means the check finished and librnp then
+// reported a time problem. It is not, by itself, proof that the lifetime
+// has ended: the detail list may contain only RNP_ERROR_SIG_FROM_FUTURE.
+// Every other non-zero code is not a confirmed signature. Callers keep a
+// fingerprint only when checked is true.
+func signatureChecked(code uint32) (checked, timeProblem bool) {
 	switch code {
 	case 0:
 		return true, false
@@ -71,6 +81,55 @@ func signatureChecked(code uint32) (valid, expired bool) {
 	default:
 		return false, false
 	}
+}
+
+// classifySigErrorCodes reads the detail list behind a top-level time
+// problem. A list that is missing, unreadable, mixed, or anything other
+// than one time class is unknown. Unknown is not a failed check and not
+// a confirmed expiry.
+func classifySigErrorCodes(codes []uint32, readable bool) (expired, future, unknown bool) {
+	if !readable || len(codes) == 0 || len(codes) > maxSigErrorDetails {
+		return false, false, true
+	}
+	sawFuture := false
+	sawExpired := false
+	for _, code := range codes {
+		switch code {
+		case rnpErrorSigFromFuture:
+			sawFuture = true
+		case rnpErrorSigExpired:
+			sawExpired = true
+		default:
+			return false, false, true
+		}
+	}
+	switch {
+	case sawFuture && !sawExpired:
+		return false, true, false
+	case sawExpired && !sawFuture:
+		return true, false, false
+	default:
+		return false, false, true
+	}
+}
+
+func signatureTimeDetail(sig uintptr) (expired, future, unknown bool) {
+	if sig == 0 || bound.sigErrCount == nil || bound.sigErrAt == nil {
+		return classifySigErrorCodes(nil, false)
+	}
+	var n uintptr
+	if bound.sigErrCount(sig, &n) != 0 || n == 0 || n > maxSigErrorDetails {
+		return classifySigErrorCodes(nil, false)
+	}
+	codes := make([]uint32, 0, n)
+	for i := uintptr(0); i < n; i++ {
+		var code uint32
+		if bound.sigErrAt(sig, i, &code) != 0 {
+			return classifySigErrorCodes(nil, false)
+		}
+		codes = append(codes, code)
+	}
+	return classifySigErrorCodes(codes, true)
 }
 
 // CertificationExpired reports whether a known lifetime has ended.

@@ -361,17 +361,37 @@ func TestCertificationBoundaryFixes(t *testing.T) {
 		t.Fatal("revoked key past its 64-bit end stayed eligible")
 	}
 
-	checked, expired := signatureChecked(0)
-	if !checked || expired {
+	checked, timeProblem := signatureChecked(0)
+	if !checked || timeProblem {
 		t.Fatal("success was not a clean check")
 	}
-	checked, expired = signatureChecked(rnpErrorSignatureExpired)
-	if !checked || !expired {
-		t.Fatal("expired signature was treated as a failed check")
+	checked, timeProblem = signatureChecked(rnpErrorSignatureExpired)
+	if !checked || !timeProblem {
+		t.Fatal("top-level time status was treated as a failed check")
 	}
-	checked, expired = signatureChecked(0x1200000d)
-	if checked || expired {
+	checked, timeProblem = signatureChecked(0x1200000d)
+	if checked || timeProblem {
 		t.Fatal("verification failure was treated as a checked signature")
+	}
+	detailExpired, detailFuture, detailUnknown := classifySigErrorCodes([]uint32{rnpErrorSigExpired}, true)
+	if !detailExpired || detailFuture || detailUnknown {
+		t.Fatal("true expiry detail was not expired")
+	}
+	detailExpired, detailFuture, detailUnknown = classifySigErrorCodes([]uint32{rnpErrorSigFromFuture}, true)
+	if detailExpired || !detailFuture || detailUnknown {
+		t.Fatal("future detail was treated as expiry or a failed check")
+	}
+	detailExpired, detailFuture, detailUnknown = classifySigErrorCodes([]uint32{rnpErrorSigFromFuture, rnpErrorSigExpired}, true)
+	if detailExpired || detailFuture || !detailUnknown {
+		t.Fatal("mixed time details were treated as one class")
+	}
+	detailExpired, detailFuture, detailUnknown = classifySigErrorCodes(nil, false)
+	if detailExpired || detailFuture || !detailUnknown {
+		t.Fatal("unreadable time details were treated as a known class")
+	}
+	detailExpired, detailFuture, detailUnknown = classifySigErrorCodes([]uint32{0x1400000a}, true)
+	if detailExpired || detailFuture || !detailUnknown {
+		t.Fatal("an unrecognized detail was treated as expiry")
 	}
 	expiredRow := cert(uid1, fpA, 10)
 	expiredRow.SignerHasSecret = true
@@ -379,5 +399,17 @@ func TestCertificationBoundaryFixes(t *testing.T) {
 	expiredRow.Standing = CertStandingActive
 	if expiredRow.CertificationBadgeGreen(time.Unix(30, 0)) || !expiredRow.Valid {
 		t.Fatal("expired signature was green or lost its check")
+	}
+	futureRow := expiredRow
+	futureRow.SignatureExpired = false
+	futureRow.SignatureFuture = true
+	if futureRow.CertificationBadgeGreen(time.Unix(30, 0)) || !futureRow.Valid {
+		t.Fatal("future signature was green or lost its check")
+	}
+	unknownTime := futureRow
+	unknownTime.SignatureFuture = false
+	unknownTime.SignatureTimeUnknown = true
+	if unknownTime.CertificationBadgeGreen(time.Unix(30, 0)) || !unknownTime.Valid {
+		t.Fatal("unreadable signature time was green or lost its check")
 	}
 }

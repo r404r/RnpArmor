@@ -227,6 +227,9 @@ func (s *uiState) applyUserConfig(cfg userConfig, langFlagSet bool) {
 	}
 	if usableSavedWorkspace(cfg.Workspace) {
 		ws := strings.TrimSpace(cfg.Workspace)
+		if ws != s.workspace && len(s.keys) > 0 {
+			s.badgesSuspended = true
+		}
 		s.workspace = ws
 		s.savedWorkspace = ws
 		s.keepWorkspace = true

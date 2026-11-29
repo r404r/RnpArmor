@@ -2413,6 +2413,16 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "没能读出认证期限，不能当成当前有效。",
 		LangJA: "有効期限を読めないため、現在有効とは扱いません。",
 	},
+	"cert.effect.future": {
+		LangEN: "This certification is not yet in effect.",
+		LangZH: "这条认证尚未到生效时间。",
+		LangJA: "この認証は、まだ有効になる時刻ではありません。",
+	},
+	"cert.effect.time_unknown": {
+		LangEN: "The signature time could not be read, so this is not treated as currently in effect.",
+		LangZH: "没能读出签名时间，不能当成当前有效。",
+		LangJA: "署名の時刻を読めないため、現在有効とは扱いません。",
+	},
 	"cert.standing.outsider": {
 		LangEN: "This revocation is not from a signer of this user ID, so it is not a confirmed withdrawal.",
 		LangZH: "这条撤回不是这个用户名的签发人发出的，不能当成已确认撤回。",

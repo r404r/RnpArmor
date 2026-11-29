@@ -144,6 +144,8 @@ type api struct {
 	sigExpires     func(sig uintptr, sec *uint32) uint32
 	ffiSetTime     func(ffi uintptr, unix uint64) uint32
 	signExpire     func(op uintptr, expire uint32) uint32
+	sigErrCount    func(sig uintptr, n *uintptr) uint32
+	sigErrAt       func(sig uintptr, idx uintptr, code *uint32) uint32
 }
 
 var (
@@ -286,6 +288,8 @@ func bind(handle uintptr) error {
 		reg(&bound.sigExpires, "rnp_signature_get_expiration")
 		reg(&bound.ffiSetTime, "rnp_set_timestamp")
 		reg(&bound.signExpire, "rnp_op_sign_set_expiration_time")
+		reg(&bound.sigErrCount, "rnp_signature_error_count")
+		reg(&bound.sigErrAt, "rnp_signature_error_at")
 		if passCB == 0 {
 			// One process-lifetime trampoline. purego never releases it.
 			// Sessions release their slot, passphrase, and ffi handle.

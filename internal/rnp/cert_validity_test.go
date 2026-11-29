@@ -126,29 +126,80 @@ func TestPinnedKeyTillAndExpiredSignature(t *testing.T) {
 	if err != nil || fresh.Status != 0 || !fresh.MathValid {
 		t.Fatalf("in-window status %x err %v", fresh.Status, err)
 	}
-	if ok, expired := signatureChecked(fresh.Status); !ok || expired {
+	if ok, timeProblem := signatureChecked(fresh.Status); !ok || timeProblem {
 		t.Fatal("in-window check")
+	}
+	// Keep the armored signature intact. A different plaintext is a real
+	// verification failure, not a broken Armor or CRC.
+	broken, berr := signer.VerifyText(ctx, "badge-expiry-other", string(sig))
+	if berr == nil || broken.MathValid || broken.Status == 0 || broken.Status == rnpErrorSignatureExpired {
+		t.Fatalf("in-window bad plaintext status %x math %v err %v", broken.Status, broken.MathValid, berr)
+	}
+	if ok, timeProblem := signatureChecked(broken.Status); ok || timeProblem {
+		t.Fatal("in-window bad plaintext was treated as a checked time problem")
 	}
 	if err := signer.SetTimestamp(ctx, start+61); err != nil {
 		t.Fatal(err)
 	}
-	late, err := signer.VerifyText(ctx, "badge-expiry", string(sig))
+	late, lerr := signer.VerifyText(ctx, "badge-expiry", string(sig))
 	if late.Status != rnpErrorSignatureExpired || late.StatusText != "Expired signature" {
-		t.Fatalf("reload expiry status %x %q err %v", late.Status, late.StatusText, err)
+		t.Fatalf("reload expiry status %x %q err %v", late.Status, late.StatusText, lerr)
 	}
-	if ok, expired := signatureChecked(late.Status); !ok || !expired {
-		t.Fatal("SIGNATURE_EXPIRED was not a checked signature")
+	if ok, timeProblem := signatureChecked(late.Status); !ok || !timeProblem {
+		t.Fatal("top-level expiry code was not a checked time problem")
 	}
-	bad := append([]byte(nil), sig...)
-	if len(bad) < 8 {
-		t.Fatal("signature too short")
+	badLate, aerr := signer.VerifyText(ctx, "badge-expiry-other", string(sig))
+	if aerr == nil || badLate.MathValid || badLate.Status == 0 {
+		t.Fatalf("bad plaintext after expiry looked verified: status %x math %v err %v", badLate.Status, badLate.MathValid, aerr)
 	}
-	bad[len(bad)/2] ^= 0x01
-	broken, _ := signer.VerifyText(ctx, "badge-expiry", string(bad))
-	if broken.Status == 0 || broken.Status == rnpErrorSignatureExpired {
-		t.Fatalf("tampered signature status %x %q", broken.Status, broken.StatusText)
+	if ok, timeProblem := signatureChecked(badLate.Status); ok && !timeProblem {
+		t.Fatal("bad plaintext after expiry was a clean check")
 	}
-	if ok, expired := signatureChecked(broken.Status); ok || expired {
-		t.Fatal("unverifiable signature was treated as checked")
+
+	early := openSession(t, newPass(t))
+	if err := early.SetTimestamp(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	ahead, err := early.GenerateKeyWithSpec(ctx, KeyGenRequest{
+		UserID: "Ahead <ahead@example.invalid>", Unprotected: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := early.SetTimestamp(ctx, start-20); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = early.ListKeys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var futureKey KeySummary
+	for _, k := range listed {
+		if k.Fingerprint == ahead.Fingerprint {
+			futureKey = k
+			break
+		}
+	}
+	if futureKey.Fingerprint == "" {
+		t.Fatal("key read before its creation was missing")
+	}
+	sawFuture := false
+	for _, cert := range futureKey.Certifications {
+		if cert.SigKind != CertSigCertification {
+			continue
+		}
+		sawFuture = true
+		if !cert.Valid || !cert.SignatureFuture || cert.SignatureExpired || cert.SignatureTimeUnknown {
+			t.Fatalf("future certification was a failed check or a true expiry: %+v", cert)
+		}
+		if !fullFingerprint(cert.VerifiedFingerprint) {
+			t.Fatal("future certification dropped the verified fingerprint")
+		}
+		if cert.CertificationBadgeGreen(time.Unix(int64(start-20), 0)) {
+			t.Fatal("future certification was green")
+		}
+	}
+	if !sawFuture {
+		t.Fatal("future key had no certification")
 	}
 }

@@ -135,7 +135,10 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 	}
 	order := append([]string(nil), k.UserIDs...)
 	seen := map[string]bool{}
-	now := time.Now()
+	now := s.badgeFrame
+	if now.IsZero() {
+		now = time.Now()
+	}
 	for _, uid := range order {
 		seen[uid] = true
 	}
@@ -205,6 +208,12 @@ func (s *uiState) ownActiveCertification(target rnp.KeySummary, cert rnp.UserIDC
 }
 
 func (s *uiState) certEffectLine(cert rnp.UserIDCertification, now time.Time) string {
+	if cert.SignatureFuture {
+		return s.tr("cert.effect.future")
+	}
+	if cert.SignatureTimeUnknown {
+		return s.tr("cert.effect.time_unknown")
+	}
 	if cert.SignatureExpired || cert.CertificationExpired(now) {
 		return s.tr("cert.effect.expired")
 	}
@@ -577,76 +586,32 @@ func nextBadgeDeadline(keys []rnp.KeySummary, selected string, now time.Time) (t
 	return soonest, found
 }
 
-func (s *uiState) stopBadgeTimer() {
-	s.badgeMu.Lock()
-	s.stopBadgeTimerLocked()
-	s.badgeMu.Unlock()
+// badgeFrameDelay is how long the visible key detail waits before the
+// nearest badge end. It uses only the clock that drew the badges, so a
+// deadline between two clock reads cannot stay green without a later frame.
+// Keys that are not the selected detail do not schedule one.
+func badgeFrameDelay(keys []rnp.KeySummary, selected string, now time.Time) (time.Duration, bool) {
+	when, ok := nextBadgeDeadline(keys, selected, now)
+	if !ok {
+		return 0, false
+	}
+	delay := when.Sub(now)
+	if delay <= 0 {
+		return 0, false
+	}
+	return delay, true
 }
 
-func (s *uiState) stopBadgeTimerLocked() {
-	if s.badgeTimer != nil {
-		s.badgeTimer.Stop()
-		s.badgeTimer = nil
-	}
-	s.badgeDeadline = time.Time{}
-}
-
-// syncBadgeTimer keeps one timer for the current workspace and selected key.
-// Headless runs and a paused badge gate do not arm one. The callback does
-// not touch a window while s.mu is held.
-func (s *uiState) syncBadgeTimer(now time.Time) {
-	s.mu.Lock()
-	keys := s.keys
-	selected := s.selected
-	workspace := s.workspace
-	suspended := s.badgesSuspended
-	closed := s.mainClosed
-	win := s.mainWin
-	s.mu.Unlock()
-	live := win != nil && !closed && !win.IsDestroyed()
-	var when time.Time
-	ok := false
-	if live && !suspended {
-		when, ok = nextBadgeDeadline(keys, selected, now)
-	}
-	scope := workspace + "\x00" + selected
-	delay := time.Duration(0)
-	if ok {
-		delay = when.Sub(now)
-		if delay < 0 {
-			delay = 0
-		}
-	}
-	s.armBadgeTimer(scope, when, live && !suspended && ok, delay)
-}
-
-func (s *uiState) armBadgeTimer(scope string, when time.Time, arm bool, delay time.Duration) {
-	s.badgeMu.Lock()
-	defer s.badgeMu.Unlock()
-	if !arm {
-		s.stopBadgeTimerLocked()
-		s.badgeScope = scope
+// scheduleBadgeFrame asks mygo for one later frame at the visible badge
+// deadline. Context.After posts that request on the frame clock. There is
+// no application timer, and this does not touch a window handle.
+func (s *uiState) scheduleBadgeFrame(c *ui.Context, now time.Time) {
+	if c == nil || s.mainClosed || s.badgesSuspended || s.tab != 0 {
 		return
 	}
-	if s.badgeTimer != nil && s.badgeDeadline.Equal(when) && s.badgeScope == scope {
+	delay, ok := badgeFrameDelay(s.keys, s.selected, now)
+	if !ok {
 		return
 	}
-	s.stopBadgeTimerLocked()
-	s.badgeDeadline = when
-	s.badgeScope = scope
-	s.badgeTimer = time.AfterFunc(delay, s.onBadgeDeadline)
-}
-
-func (s *uiState) onBadgeDeadline() {
-	s.mu.Lock()
-	win := s.mainWin
-	closed := s.mainClosed || s.badgesSuspended
-	s.mu.Unlock()
-	s.badgeMu.Lock()
-	s.badgeTimer = nil
-	s.badgeMu.Unlock()
-	if closed || win == nil || win.IsDestroyed() {
-		return
-	}
-	win.Invalidate()
+	c.After(delay)
 }

@@ -120,10 +120,10 @@ const (
 // mark the key trusted. CertificationBadgeGreen is the only gate for the
 // pale badge: the check succeeded, the signer has a real usable secret,
 // the signature is not a self-signature, the verified fingerprint is
-// complete, the expiration was read and has not passed, librnp did not
-// report the signature expired, and the certification is definitely not
-// withdrawn. The signing and target primaries also need KeyValidAt.
-// Every other standing stays ordinary.
+// complete, the expiration was read and has not passed, the signature is
+// already in effect, its time detail was readable, and the certification
+// is definitely not withdrawn. The signing and target primaries also
+// need KeyValidAt. Every other standing stays ordinary.
 //
 // ExpireSeconds is the value from rnp_signature_get_expiration: seconds
 // after CreatedUnix, not an absolute time. Zero means no expiration.
@@ -136,22 +136,28 @@ type UserIDCertification struct {
 	Level             string
 	CreatedUnix       uint32
 	Valid             bool
-	// SignatureExpired is librnp RNP_ERROR_SIGNATURE_EXPIRED: the check
-	// succeeded and the signature lifetime has ended. It is not a failed
-	// check. The verified fingerprint stays only in that case or on success.
-	SignatureExpired    bool
-	SignerMissing       bool
-	SigKind             string
-	VerifiedFingerprint string
-	SignerHasSecret     bool
-	SelfSigned          bool
-	Standing            string
-	NotRevocable        bool
-	RevocableUnknown    bool
-	HasSignatureTarget  bool
-	RevokerFingerprint  string
-	ExpireSeconds       uint32
-	ExpireKnown         bool
+	// SignatureExpired is the true-expiry detail RNP_ERROR_SIG_EXPIRED.
+	// The top-level RNP_ERROR_SIGNATURE_EXPIRED is not enough: that status
+	// is also returned when the only detail is a future timestamp.
+	// SignatureFuture is that not-yet-valid detail. SignatureTimeUnknown
+	// means the detail list could not be read as one of those two.
+	// None of the three is a failed check, and the verified fingerprint
+	// stays for each of them as well as for a clean success.
+	SignatureExpired     bool
+	SignatureFuture      bool
+	SignatureTimeUnknown bool
+	SignerMissing        bool
+	SigKind              string
+	VerifiedFingerprint  string
+	SignerHasSecret      bool
+	SelfSigned           bool
+	Standing             string
+	NotRevocable         bool
+	RevocableUnknown     bool
+	HasSignatureTarget   bool
+	RevokerFingerprint   string
+	ExpireSeconds        uint32
+	ExpireKnown          bool
 }
 
 // CertifyRequest signs each user ID once. Signer and target are primary

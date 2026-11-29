@@ -212,17 +212,29 @@ func readOneCert(sig uintptr, user, primaryFP string) (UserIDCertification, bool
 		}
 		bound.keyDestroy(signer)
 	}
-	valid, signatureExpired := signatureChecked(bound.sigValid(sig, signatureRevalidate))
+	valid, timeProblem := signatureChecked(bound.sigValid(sig, signatureRevalidate))
+	signatureExpired := false
+	signatureFuture := false
+	signatureTimeUnknown := false
+	if timeProblem {
+		signatureExpired, signatureFuture, signatureTimeUnknown = signatureTimeDetail(sig)
+	}
 	if missing {
 		valid = false
 		signatureExpired = false
+		signatureFuture = false
+		signatureTimeUnknown = false
 	}
 	if !valid || !fullFingerprint(verified) {
 		// A key ID, or a fingerprint from a signature that did not check,
-		// is not a usable verified fingerprint. Expired-but-checked keeps both.
+		// is not a usable verified fingerprint. A completed check keeps both,
+		// including a future timestamp, a true expiry, and an unreadable
+		// time list. Those are not failed checks.
 		verified = ""
 		usableSecret = false
 		signatureExpired = false
+		signatureFuture = false
+		signatureTimeUnknown = false
 		if !missing {
 			valid = false
 		}
@@ -235,24 +247,26 @@ func readOneCert(sig uintptr, user, primaryFP string) (UserIDCertification, bool
 	expireKnown := bound.sigExpires(sig, &expires) == 0
 	self := valid && fpEqual(verified, primaryFP)
 	return UserIDCertification{
-		UserID:              strings.TrimRight(user, "\x00"),
-		userIDRaw:           user,
-		SignerFingerprint:   fp,
-		Level:               level,
-		CreatedUnix:         created,
-		Valid:               valid,
-		SignatureExpired:    signatureExpired,
-		SignerMissing:       missing,
-		SigKind:             kind,
-		VerifiedFingerprint: verified,
-		SignerHasSecret:     usableSecret && valid,
-		SelfSigned:          self,
-		NotRevocable:        notRevocable,
-		RevocableUnknown:    revocableUnknown,
-		HasSignatureTarget:  hasTarget,
-		RevokerFingerprint:  revoker,
-		ExpireSeconds:       expires,
-		ExpireKnown:         expireKnown,
+		UserID:               strings.TrimRight(user, "\x00"),
+		userIDRaw:            user,
+		SignerFingerprint:    fp,
+		Level:                level,
+		CreatedUnix:          created,
+		Valid:                valid,
+		SignatureExpired:     signatureExpired,
+		SignatureFuture:      signatureFuture,
+		SignatureTimeUnknown: signatureTimeUnknown,
+		SignerMissing:        missing,
+		SigKind:              kind,
+		VerifiedFingerprint:  verified,
+		SignerHasSecret:      usableSecret && valid,
+		SelfSigned:           self,
+		NotRevocable:         notRevocable,
+		RevocableUnknown:     revocableUnknown,
+		HasSignatureTarget:   hasTarget,
+		RevokerFingerprint:   revoker,
+		ExpireSeconds:        expires,
+		ExpireKnown:          expireKnown,
 	}, true, nil
 }
 
