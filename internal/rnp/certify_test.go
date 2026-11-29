@@ -110,6 +110,12 @@ func TestCertifyUserIDRoundTrip(t *testing.T) {
 	if n := countCert(signed, signer.Fingerprint, uid, CertGeneric); n != 1 {
 		t.Fatalf("in-session generic certs=%d %+v", n, signed.Certifications)
 	}
+	live := findCert(signed, signer.Fingerprint, uid, CertGeneric)
+	if live == nil || !live.CertificationBadgeGreen() || live.SelfSigned || !live.SignerHasSecret ||
+		live.Standing != CertStandingActive || !fpEqual(live.VerifiedFingerprint, signer.Fingerprint) ||
+		len(stripFP(live.VerifiedFingerprint)) != 40 {
+		t.Fatalf("in-workspace certification was not green %+v", live)
+	}
 
 	certified, err := work.ExportKey(ctx, target.Fingerprint, false)
 	if err != nil {
@@ -143,6 +149,10 @@ func TestCertifyUserIDRoundTrip(t *testing.T) {
 	if !fpEqual(got.SignerFingerprint, signer.Fingerprint) {
 		t.Fatalf("signer fingerprint %q", got.SignerFingerprint)
 	}
+	if got.SignerHasSecret || got.SelfSigned || got.CertificationBadgeGreen() || got.Standing != CertStandingActive ||
+		!fpEqual(got.VerifiedFingerprint, signer.Fingerprint) {
+		t.Fatalf("public-only signer must stay ordinary %+v", got)
+	}
 
 	only := openSession(t, pass)
 	if _, err := only.ImportKeys(ctx, []byte(certified)); err != nil {
@@ -158,6 +168,10 @@ func TestCertifyUserIDRoundTrip(t *testing.T) {
 	}
 	if missing.Valid || !missing.SignerMissing {
 		t.Fatalf("absent signer should not verify: %+v", missing)
+	}
+	if missing.CertificationBadgeGreen() || missing.VerifiedFingerprint != "" || missing.SignerHasSecret ||
+		missing.Standing != CertStandingSignerMissing {
+		t.Fatalf("absent signer looked confirmed %+v", missing)
 	}
 }
 

@@ -2333,6 +2333,76 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "签名人公钥不在本地",
 		LangJA: "署名者の公開鍵がローカルにありません",
 	},
+	"cert.kind.revocation": {
+		LangEN: "Certification revocation",
+		LangZH: "认证撤回",
+		LangJA: "認証の撤回",
+	},
+	"label.cert_verified_fp": {
+		LangEN: "Verified fingerprint",
+		LangZH: "验签得到的完整指纹",
+		LangJA: "検証できた完全な指紋",
+	},
+	"cert.standing.active": {
+		LangEN: "Not withdrawn",
+		LangZH: "未撤回",
+		LangJA: "撤回されていません",
+	},
+	"cert.standing.revoked": {
+		LangEN: "Withdrawn by a later revocation",
+		LangZH: "已被较晚的撤回覆盖",
+		LangJA: "後の撤回で取り消されています",
+	},
+	"cert.standing.order_unknown": {
+		LangEN: "A revocation has the same time. The order is not known.",
+		LangZH: "有一条撤回和它同一秒，先后不能确定。",
+		LangJA: "同じ時刻の撤回があり、順序は決まっていません。",
+	},
+	"cert.standing.not_revocable": {
+		LangEN: "This certification cannot be withdrawn. A later revocation was not applied.",
+		LangZH: "这条认证不允许撤回，较晚的撤回没有套用。",
+		LangJA: "この認証は撤回できません。後の撤回は適用していません。",
+	},
+	"cert.standing.signer_missing": {
+		LangEN: "The signer's public key is missing, so this is not a confirmed withdrawal.",
+		LangZH: "没有签发人公钥，不能确认撤回。",
+		LangJA: "署名者の公開鍵がないため、確認済みの撤回にはしません。",
+	},
+	"cert.standing.invalid": {
+		LangEN: "The signature did not check, so this is not a confirmed withdrawal.",
+		LangZH: "签名未通过校验，不能确认撤回。",
+		LangJA: "署名を検証できないため、確認済みの撤回にはしません。",
+	},
+	"cert.standing.target_unverified": {
+		LangEN: "This revocation names a signature target that was not checked, so it is not a confirmed withdrawal.",
+		LangZH: "这条撤回指定了签名目标，但目标没有核验，不能当成已确认撤回。",
+		LangJA: "この撤回は署名対象を指定していますが、対象は未検証です。確認済みの撤回にはしません。",
+	},
+	"cert.standing.outsider": {
+		LangEN: "This revocation is not from a signer of this user ID, so it is not a confirmed withdrawal.",
+		LangZH: "这条撤回不是这个用户名的签发人发出的，不能当成已确认撤回。",
+		LangJA: "この撤回は、このユーザー ID の署名者のものではないため、確認済みの撤回にはしません。",
+	},
+	"cert.standing.other_uid": {
+		LangEN: "This revocation belongs to another user ID, so it does not withdraw this one.",
+		LangZH: "这条撤回属于另一个用户名，不会撤回当前这个。",
+		LangJA: "この撤回は別のユーザー ID のものです。このユーザー ID は撤回しません。",
+	},
+	"cert.standing.no_match": {
+		LangEN: "No matching certification was found, so this is not a confirmed withdrawal.",
+		LangZH: "没有找到对应的认证，不能当成已确认撤回。",
+		LangJA: "対応する認証がないため、確認済みの撤回にはしません。",
+	},
+	"cert.standing.delegated": {
+		LangEN: "A delegated revocation was not checked, so it is not a confirmed withdrawal.",
+		LangZH: "委托撤回还没有核验，不能当成已确认撤回。",
+		LangJA: "委任された撤回は未検証です。確認済みの撤回にはしません。",
+	},
+	"cert.standing.applies": {
+		LangEN: "This revocation withdraws an earlier certification of this user ID.",
+		LangZH: "这条撤回覆盖了这个用户名上较早的认证。",
+		LangJA: "この撤回は、このユーザー ID の早い認証を取り消します。",
+	},
 	"empty.certifications": {
 		LangEN: "No certifications on this key",
 		LangZH: "这把钥匙上还没有认证",

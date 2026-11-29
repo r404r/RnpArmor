@@ -161,9 +161,9 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 
 func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification) {
 	t := c.Theme()
-	fp := groupFingerprint(cert.SignerFingerprint)
-	if fp == "" {
-		fp = "—"
+	kind := s.tr(certLevelLabelKey(cert.Level))
+	if cert.SigKind == rnp.CertSigRevocation {
+		kind = s.tr("cert.kind.revocation")
 	}
 	when := "—"
 	if cert.CreatedUnix != 0 {
@@ -178,8 +178,52 @@ func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification) {
 	default:
 		state = s.tr("cert.invalid")
 	}
-	ui.Text(c, fp).FontSize(12)
-	ui.Textf(c, "%s · %s · %s", s.tr(certLevelLabelKey(cert.Level)), when, state).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(c, displayCertFingerprint(cert.VerifiedFingerprint)).FontSize(12).TextColor(t.TextMuted)
+	if !fpEqualText(cert.VerifiedFingerprint, cert.SignerFingerprint) {
+		ui.Text(c, displayCertFingerprint(cert.SignerFingerprint)).FontSize(12).TextColor(t.TextMuted)
+	}
+	ui.Textf(c, "%s · %s · %s", kind, when, state).FontSize(12).TextColor(t.TextMuted)
+	if cert.Standing != "" {
+		ui.Text(c, s.tr(certStandingKey(cert.Standing))).FontSize(12).TextColor(t.TextMuted)
+	}
+}
+
+func displayCertFingerprint(fp string) string {
+	grouped := groupFingerprint(fp)
+	if grouped == "" {
+		return "—"
+	}
+	return grouped
+}
+
+func certStandingKey(standing string) string {
+	switch standing {
+	case rnp.CertStandingActive:
+		return "cert.standing.active"
+	case rnp.CertStandingRevoked:
+		return "cert.standing.revoked"
+	case rnp.CertStandingOrderUnknown:
+		return "cert.standing.order_unknown"
+	case rnp.CertStandingNotRevocable:
+		return "cert.standing.not_revocable"
+	case rnp.CertStandingSignerMissing:
+		return "cert.standing.signer_missing"
+	case rnp.CertStandingTargetUnverified:
+		return "cert.standing.target_unverified"
+	case rnp.CertStandingOutsider:
+		return "cert.standing.outsider"
+	case rnp.CertStandingOtherUID:
+		return "cert.standing.other_uid"
+	case rnp.CertStandingNoMatch:
+		return "cert.standing.no_match"
+	case rnp.CertStandingDelegated:
+		return "cert.standing.delegated"
+	case rnp.CertStandingApplies:
+		return "cert.standing.applies"
+	default:
+		return "cert.standing.invalid"
+	}
 }
 
 func (s *uiState) viewCertify(c *ui.Context) {

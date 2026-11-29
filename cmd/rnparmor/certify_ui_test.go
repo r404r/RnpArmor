@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -85,6 +86,34 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 	if certLevelIDs()[0] != rnp.CertGeneric {
 		t.Fatal("default level is not generic")
 	}
+	for _, key := range []string{
+		"cert.kind.revocation", "label.cert_verified_fp",
+		"cert.standing.active", "cert.standing.revoked", "cert.standing.order_unknown",
+		"cert.standing.not_revocable", "cert.standing.signer_missing", "cert.standing.invalid",
+		"cert.standing.target_unverified", "cert.standing.outsider", "cert.standing.other_uid",
+		"cert.standing.no_match", "cert.standing.delegated", "cert.standing.applies",
+	} {
+		for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+			if v := strings.TrimSpace(Tr(lang, key)); v == "" || v == key {
+				t.Fatalf("missing %s/%s", key, lang)
+			}
+		}
+		if strings.Contains(Tr(LangZH, key), "主键") || strings.Contains(Tr(LangZH, key), "副键") {
+			t.Fatalf("term %s", key)
+		}
+	}
+	if Tr(LangZH, "cert.standing.active") != "未撤回" || Tr(LangEN, "cert.standing.revoked") != "Withdrawn by a later revocation" || Tr(LangJA, "cert.kind.revocation") != "認証の撤回" {
+		t.Fatal("revocation recognition copy")
+	}
+	uiRaw, err := os.ReadFile("certify_ui.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"Badge(", "Success", "Green", "certification_badge_ui"} {
+		if strings.Contains(string(uiRaw), bad) {
+			t.Fatalf("certify ui contains %s", bad)
+		}
+	}
 
 	uids := []string{"Alice <a@ex>", "Bob <b@ex>"}
 	picks := []bool{true, false}
@@ -156,5 +185,68 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 		if ok != tc.want {
 			t.Fatalf("%s present=%v texts=%v", tc.name, ok, tt.Texts())
 		}
+	}
+}
+
+func TestCertificationRevocationDetail(t *testing.T) {
+	fp := strings.Repeat("ab", 20)
+	short := strings.Repeat("cd", 8)
+	uid := "Alice Chen <alice@example.com>"
+	key := sampleDetailKey(false)
+	key.UserIDs = []string{uid}
+	key.Certifications = []rnp.UserIDCertification{
+		{
+			UserID:              uid,
+			SigKind:             rnp.CertSigCertification,
+			Level:               rnp.CertGeneric,
+			VerifiedFingerprint: fp,
+			SignerFingerprint:   fp,
+			CreatedUnix:         1700000000,
+			Valid:               true,
+			SignerHasSecret:     true,
+			Standing:            rnp.CertStandingActive,
+		},
+		{
+			UserID:            uid,
+			SigKind:           rnp.CertSigRevocation,
+			SignerFingerprint: short,
+			CreatedUnix:       1700000100,
+			SignerMissing:     true,
+			Standing:          rnp.CertStandingApplies,
+		},
+		{
+			UserID:              uid,
+			SigKind:             rnp.CertSigCertification,
+			Level:               rnp.CertGeneric,
+			VerifiedFingerprint: fp,
+			SignerFingerprint:   fp,
+			CreatedUnix:         1700000200,
+			Valid:               true,
+			Standing:            rnp.CertStandingOrderUnknown,
+		},
+	}
+	if !key.Certifications[0].CertificationBadgeGreen() || key.Certifications[1].CertificationBadgeGreen() || key.Certifications[2].CertificationBadgeGreen() {
+		t.Fatal("green gate")
+	}
+	st := &uiState{
+		langIdx:     LangIndex(LangZH),
+		keys:        []rnp.KeySummary{key},
+		selected:    key.Fingerprint,
+		keySplitPct: 58,
+		workspace:   t.TempDir(),
+	}
+	tt := ui.NewTester(func(c *ui.Context) { st.view(c) }, 1120, 769)
+	texts := strings.Join(tt.Texts(), "\n")
+	top, _ := fingerprintLines(fp)
+	for _, want := range []string{top, "验签得到的完整指纹", "未撤回", "认证撤回", "这条撤回覆盖了这个用户名上较早的认证。", "先后不能确定", "签名通过校验", "签名人公钥不在本地"} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("missing %q in %s", want, texts)
+		}
+	}
+	if strings.Contains(texts, short) && !strings.Contains(texts, groupFingerprint(short)) {
+		t.Fatal("short issuer was not shown as packet text")
+	}
+	if !strings.Contains(texts, groupFingerprint(short)) {
+		t.Fatalf("packet issuer missing %s", texts)
 	}
 }

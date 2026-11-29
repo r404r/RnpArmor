@@ -20,120 +20,124 @@ func (e *CodeError) Error() string {
 }
 
 type api struct {
-	version      func() string
-	versionFull  func() string
-	resultString func(code uint32) string
-	ffiCreate    func(out *uintptr, pub, sec string) uint32
-	ffiDestroy   func(ffi uintptr) uint32
-	setPass      func(ffi, cb, ctx uintptr) uint32
-	requestPass  func(ffi, key uintptr, context string, out *uintptr) uint32
-	bufDestroy   func(p uintptr)
-	bufClear     func(p, n uintptr)
-	calcIter     func(hash string, msec uintptr, out *uintptr) uint32
-	genCreate    func(op *uintptr, ffi uintptr, alg string) uint32
-	subCreate    func(op *uintptr, ffi, primary uintptr, alg string) uint32
-	genUser      func(op uintptr, userid string) uint32
-	genUsage     func(op uintptr, usage string) uint32
-	genClearUse  func(op uintptr) uint32
-	genHash      func(op uintptr, hash string) uint32
-	genCurve     func(op uintptr, curve string) uint32
-	genBits      func(op uintptr, bits uint32) uint32
-	genExpire    func(op uintptr, expiration uint32) uint32
-	genReqPass   func(op uintptr, request bool) uint32
-	genCipher    func(op uintptr, cipher string) uint32
-	genProtHash  func(op uintptr, hash string) uint32
-	genMode      func(op uintptr, mode string) uint32
-	genIter      func(op uintptr, iterations uint32) uint32
-	genExec      func(op uintptr) uint32
-	genKey       func(op uintptr, key *uintptr) uint32
-	genDestroy   func(op uintptr) uint32
-	keyDestroy   func(key uintptr) uint32
-	pubCount     func(ffi uintptr, n *uintptr) uint32
-	secCount     func(ffi uintptr, n *uintptr) uint32
-	inMem        func(out *uintptr, buf *byte, n uintptr, copy bool) uint32
-	inDestroy    func(in uintptr) uint32
-	outMem       func(out *uintptr, max uintptr) uint32
-	outGet       func(out uintptr, buf *uintptr, n *uintptr, copy bool) uint32
-	outDestroy   func(out uintptr) uint32
-	encCreate    func(op *uintptr, ffi, in, out uintptr) uint32
-	encRecipient func(op, key uintptr) uint32
-	encCipher    func(op uintptr, cipher string) uint32
-	encArmor     func(op uintptr, armored bool) uint32
-	encFileName  func(op uintptr, name string) uint32
-	encExec      func(op uintptr) uint32
-	encDestroy   func(op uintptr) uint32
-	decrypt      func(ffi, in, out uintptr) uint32
-	signDetached func(op *uintptr, ffi, in, sig uintptr) uint32
-	signAdd      func(op, key uintptr, sig *uintptr) uint32
-	signHash     func(op uintptr, hash string) uint32
-	signArmor    func(op uintptr, armored bool) uint32
-	signExec     func(op uintptr) uint32
-	signDestroy  func(op uintptr) uint32
-	verDetached  func(op *uintptr, ffi, in, sig uintptr) uint32
-	verExec      func(op uintptr) uint32
-	verCount     func(op uintptr, n *uintptr) uint32
-	verAt        func(op uintptr, idx uintptr, sig *uintptr) uint32
-	verStatus    func(sig uintptr) uint32
-	verCreate    func(op *uintptr, ffi, in, out uintptr) uint32
-	verSigHash   func(sig uintptr, hash *uintptr) uint32
-	verSigKey    func(sig uintptr, key *uintptr) uint32
-	verSigTimes  func(sig uintptr, created, expires *uint32) uint32
-	verDestroy   func(op uintptr) uint32
-	iterCreate   func(ffi uintptr, it *uintptr, typ string) uint32
-	iterNext     func(it uintptr, id *uintptr) uint32
-	iterDestroy  func(it uintptr) uint32
-	locateKey    func(ffi uintptr, typ, id string, key *uintptr) uint32
-	genJSON      func(ffi uintptr, json string, results *uintptr) uint32
-	importKeys   func(ffi, in uintptr, flags uint32, results *uintptr) uint32
-	keyExport    func(key, out uintptr, flags uint32) uint32
-	keyExportRev func(key, out uintptr, flags uint32, hash, code, reason string) uint32
-	keyRevoke    func(key uintptr, flags uint32, hash, code, reason string) uint32
-	keyRemove    func(key uintptr, flags uint32) uint32
-	keyToJSON    func(key uintptr, flags uint32, result *uintptr) uint32
-	keyFprint    func(key uintptr, fprint *uintptr) uint32
-	keyKeyID     func(key uintptr, keyid *uintptr) uint32
-	keyAlg       func(key uintptr, alg *uintptr) uint32
-	keyPrimaryID func(key uintptr, uid *uintptr) uint32
-	keyCreation  func(key uintptr, ts *uint32) uint32
-	keyExpiry    func(key uintptr, sec *uint32) uint32
-	keySetExpiry func(key uintptr, sec uint32) uint32
-	keySecret    func(key uintptr, have *bool) uint32
-	keyLocked    func(key uintptr, locked *bool) uint32
-	keyProtected func(key uintptr, protected *bool) uint32
-	keyRevoked   func(key uintptr, revoked *bool) uint32
-	keyUsage     func(key uintptr, usage string, allowed *bool) uint32
-	keyIsPrimary func(key uintptr, primary *bool) uint32
-	keyIsSub     func(key uintptr, sub *bool) uint32
-	keySubCount  func(key uintptr, n *uintptr) uint32
-	keySubAt     func(key, idx uintptr, sub *uintptr) uint32
-	encPassword  func(op uintptr, pass, s2kHash string, iterations uintptr, s2kCipher string) uint32
-	encSign      func(op, key uintptr, sig *uintptr) uint32
-	encCompress  func(op uintptr, alg string, level int32) uint32
-	signCreate   func(op *uintptr, ffi, in, out uintptr) uint32
-	signClear    func(op *uintptr, ffi, in, out uintptr) uint32
-	signCompress func(op uintptr, alg string, level int32) uint32
-	dumpToOutput func(in, out uintptr, flags uint32) uint32
-	dumpToJSON   func(in uintptr, flags uint32, result *uintptr) uint32
-	features     func(typ string, result *uintptr) uint32
-	supports     func(typ, name string, supported *bool) uint32
-	saveKeys     func(ffi uintptr, format string, out uintptr, flags uint32) uint32
-	loadKeys     func(ffi uintptr, format string, in uintptr, flags uint32) uint32
-	uidCount     func(key uintptr, n *uintptr) uint32
-	uidAt        func(key, idx uintptr, uid *uintptr) uint32
-	uidType      func(uid uintptr, typ *uint32) uint32
-	uidData      func(uid uintptr, data *uintptr, n *uintptr) uint32
-	uidSigCount  func(uid uintptr, n *uintptr) uint32
-	uidSigAt     func(uid, idx uintptr, sig *uintptr) uint32
-	uidDestroy   func(uid uintptr) uint32
-	certCreate   func(signer, uid uintptr, typ string, sig *uintptr) uint32
-	sigSign      func(sig uintptr) uint32
-	sigDestroy   func(sig uintptr) uint32
-	sigType      func(sig uintptr, typ *uintptr) uint32
-	sigCreated   func(sig uintptr, ts *uint32) uint32
-	sigFprint    func(sig uintptr, fp *uintptr) uint32
-	sigKeyID     func(sig uintptr, id *uintptr) uint32
-	sigSigner    func(sig uintptr, key *uintptr) uint32
-	sigValid     func(sig uintptr, flags uint32) uint32
+	version       func() string
+	versionFull   func() string
+	resultString  func(code uint32) string
+	ffiCreate     func(out *uintptr, pub, sec string) uint32
+	ffiDestroy    func(ffi uintptr) uint32
+	setPass       func(ffi, cb, ctx uintptr) uint32
+	requestPass   func(ffi, key uintptr, context string, out *uintptr) uint32
+	bufDestroy    func(p uintptr)
+	bufClear      func(p, n uintptr)
+	calcIter      func(hash string, msec uintptr, out *uintptr) uint32
+	genCreate     func(op *uintptr, ffi uintptr, alg string) uint32
+	subCreate     func(op *uintptr, ffi, primary uintptr, alg string) uint32
+	genUser       func(op uintptr, userid string) uint32
+	genUsage      func(op uintptr, usage string) uint32
+	genClearUse   func(op uintptr) uint32
+	genHash       func(op uintptr, hash string) uint32
+	genCurve      func(op uintptr, curve string) uint32
+	genBits       func(op uintptr, bits uint32) uint32
+	genExpire     func(op uintptr, expiration uint32) uint32
+	genReqPass    func(op uintptr, request bool) uint32
+	genCipher     func(op uintptr, cipher string) uint32
+	genProtHash   func(op uintptr, hash string) uint32
+	genMode       func(op uintptr, mode string) uint32
+	genIter       func(op uintptr, iterations uint32) uint32
+	genExec       func(op uintptr) uint32
+	genKey        func(op uintptr, key *uintptr) uint32
+	genDestroy    func(op uintptr) uint32
+	keyDestroy    func(key uintptr) uint32
+	pubCount      func(ffi uintptr, n *uintptr) uint32
+	secCount      func(ffi uintptr, n *uintptr) uint32
+	inMem         func(out *uintptr, buf *byte, n uintptr, copy bool) uint32
+	inDestroy     func(in uintptr) uint32
+	outMem        func(out *uintptr, max uintptr) uint32
+	outGet        func(out uintptr, buf *uintptr, n *uintptr, copy bool) uint32
+	outDestroy    func(out uintptr) uint32
+	encCreate     func(op *uintptr, ffi, in, out uintptr) uint32
+	encRecipient  func(op, key uintptr) uint32
+	encCipher     func(op uintptr, cipher string) uint32
+	encArmor      func(op uintptr, armored bool) uint32
+	encFileName   func(op uintptr, name string) uint32
+	encExec       func(op uintptr) uint32
+	encDestroy    func(op uintptr) uint32
+	decrypt       func(ffi, in, out uintptr) uint32
+	signDetached  func(op *uintptr, ffi, in, sig uintptr) uint32
+	signAdd       func(op, key uintptr, sig *uintptr) uint32
+	signHash      func(op uintptr, hash string) uint32
+	signArmor     func(op uintptr, armored bool) uint32
+	signExec      func(op uintptr) uint32
+	signDestroy   func(op uintptr) uint32
+	verDetached   func(op *uintptr, ffi, in, sig uintptr) uint32
+	verExec       func(op uintptr) uint32
+	verCount      func(op uintptr, n *uintptr) uint32
+	verAt         func(op uintptr, idx uintptr, sig *uintptr) uint32
+	verStatus     func(sig uintptr) uint32
+	verCreate     func(op *uintptr, ffi, in, out uintptr) uint32
+	verSigHash    func(sig uintptr, hash *uintptr) uint32
+	verSigKey     func(sig uintptr, key *uintptr) uint32
+	verSigTimes   func(sig uintptr, created, expires *uint32) uint32
+	verDestroy    func(op uintptr) uint32
+	iterCreate    func(ffi uintptr, it *uintptr, typ string) uint32
+	iterNext      func(it uintptr, id *uintptr) uint32
+	iterDestroy   func(it uintptr) uint32
+	locateKey     func(ffi uintptr, typ, id string, key *uintptr) uint32
+	genJSON       func(ffi uintptr, json string, results *uintptr) uint32
+	importKeys    func(ffi, in uintptr, flags uint32, results *uintptr) uint32
+	keyExport     func(key, out uintptr, flags uint32) uint32
+	keyExportRev  func(key, out uintptr, flags uint32, hash, code, reason string) uint32
+	keyRevoke     func(key uintptr, flags uint32, hash, code, reason string) uint32
+	keyRemove     func(key uintptr, flags uint32) uint32
+	keyToJSON     func(key uintptr, flags uint32, result *uintptr) uint32
+	keyFprint     func(key uintptr, fprint *uintptr) uint32
+	keyKeyID      func(key uintptr, keyid *uintptr) uint32
+	keyAlg        func(key uintptr, alg *uintptr) uint32
+	keyPrimaryID  func(key uintptr, uid *uintptr) uint32
+	keyCreation   func(key uintptr, ts *uint32) uint32
+	keyExpiry     func(key uintptr, sec *uint32) uint32
+	keySetExpiry  func(key uintptr, sec uint32) uint32
+	keySecret     func(key uintptr, have *bool) uint32
+	keyLocked     func(key uintptr, locked *bool) uint32
+	keyProtected  func(key uintptr, protected *bool) uint32
+	keyRevoked    func(key uintptr, revoked *bool) uint32
+	keyUsage      func(key uintptr, usage string, allowed *bool) uint32
+	keyIsPrimary  func(key uintptr, primary *bool) uint32
+	keyIsSub      func(key uintptr, sub *bool) uint32
+	keySubCount   func(key uintptr, n *uintptr) uint32
+	keySubAt      func(key, idx uintptr, sub *uintptr) uint32
+	encPassword   func(op uintptr, pass, s2kHash string, iterations uintptr, s2kCipher string) uint32
+	encSign       func(op, key uintptr, sig *uintptr) uint32
+	encCompress   func(op uintptr, alg string, level int32) uint32
+	signCreate    func(op *uintptr, ffi, in, out uintptr) uint32
+	signClear     func(op *uintptr, ffi, in, out uintptr) uint32
+	signCompress  func(op uintptr, alg string, level int32) uint32
+	dumpToOutput  func(in, out uintptr, flags uint32) uint32
+	dumpToJSON    func(in uintptr, flags uint32, result *uintptr) uint32
+	features      func(typ string, result *uintptr) uint32
+	supports      func(typ, name string, supported *bool) uint32
+	saveKeys      func(ffi uintptr, format string, out uintptr, flags uint32) uint32
+	loadKeys      func(ffi uintptr, format string, in uintptr, flags uint32) uint32
+	uidCount      func(key uintptr, n *uintptr) uint32
+	uidAt         func(key, idx uintptr, uid *uintptr) uint32
+	uidType       func(uid uintptr, typ *uint32) uint32
+	uidData       func(uid uintptr, data *uintptr, n *uintptr) uint32
+	uidSigCount   func(uid uintptr, n *uintptr) uint32
+	uidSigAt      func(uid, idx uintptr, sig *uintptr) uint32
+	uidDestroy    func(uid uintptr) uint32
+	certCreate    func(signer, uid uintptr, typ string, sig *uintptr) uint32
+	sigSign       func(sig uintptr) uint32
+	sigDestroy    func(sig uintptr) uint32
+	sigType       func(sig uintptr, typ *uintptr) uint32
+	sigCreated    func(sig uintptr, ts *uint32) uint32
+	sigFprint     func(sig uintptr, fp *uintptr) uint32
+	sigKeyID      func(sig uintptr, id *uintptr) uint32
+	sigSigner     func(sig uintptr, key *uintptr) uint32
+	sigValid      func(sig uintptr, flags uint32) uint32
+	sigSubFind    func(sig uintptr, typ uint8, hashed bool, skip uintptr, sub *uintptr) uint32
+	sigSubData    func(sub uintptr, data *uintptr, n *uintptr) uint32
+	sigSubDestroy func(sub uintptr) uint32
+	sigRevoker    func(sig uintptr, revoker *uintptr) uint32
 }
 
 var (
@@ -266,6 +270,10 @@ func bind(handle uintptr) error {
 		reg(&bound.sigKeyID, "rnp_signature_get_keyid")
 		reg(&bound.sigSigner, "rnp_signature_get_signer")
 		reg(&bound.sigValid, "rnp_signature_is_valid")
+		reg(&bound.sigSubFind, "rnp_signature_subpacket_find")
+		reg(&bound.sigSubData, "rnp_signature_subpacket_data")
+		reg(&bound.sigSubDestroy, "rnp_signature_subpacket_destroy")
+		reg(&bound.sigRevoker, "rnp_signature_get_revoker")
 		if passCB == 0 {
 			// One process-lifetime trampoline. purego never releases it.
 			// Sessions release their slot, passphrase, and ffi handle.

@@ -67,16 +67,34 @@ const (
 	CertPositive = "positive"
 )
 
-// UserIDCertification is one certification signature on a user ID.
+// UserIDCertification is one certification or certification-revocation
+// signature on a user ID. SignerFingerprint is the issuer stored in the
+// packet and may be only a key ID. VerifiedFingerprint is the signer's
+// full fingerprint, and only after the signature check succeeds.
 // SignerMissing is true when that signer's public key is not in this
 // session. Valid is only the signature check.
+//
+// Standing is the read-only recognition for this signature. It does not
+// mark the key trusted. CertificationBadgeGreen is the only gate for a
+// green badge: the workspace holds that signer's secret key, the
+// signature is not a self-signature, the check succeeded, the verified
+// fingerprint is complete, and the certification is definitely not
+// withdrawn. Every other standing stays ordinary.
 type UserIDCertification struct {
-	UserID            string
-	SignerFingerprint string
-	Level             string
-	CreatedUnix       uint32
-	Valid             bool
-	SignerMissing     bool
+	UserID              string
+	SignerFingerprint   string
+	Level               string
+	CreatedUnix         uint32
+	Valid               bool
+	SignerMissing       bool
+	SigKind             string
+	VerifiedFingerprint string
+	SignerHasSecret     bool
+	SelfSigned          bool
+	Standing            string
+	NotRevocable        bool
+	HasSignatureTarget  bool
+	RevokerFingerprint  string
 }
 
 // CertifyRequest signs each user ID once. Signer and target are primary
