@@ -2068,6 +2068,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "从公钥服务器搜索",
 		LangJA: "鍵サーバを検索",
 	},
+	"title.ks_results": {
+		LangEN: "Search results",
+		LangZH: "搜索结果",
+		LangJA: "検索結果",
+	},
 	"label.ks_server": {
 		LangEN: "Keyserver",
 		LangZH: "公钥服务器",

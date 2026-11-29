@@ -25,7 +25,18 @@ func (s *uiState) openKeyserverPublish() {
 
 func (s *uiState) openKeyserverSearch() {
 	s.ksErr = ""
-	s.openChild(s.tr("title.search_keyserver"), 640, 520, s.viewKeyserverSearch, &s.ksSearchWin)
+	if s.ksSearchWin != nil && !s.ksSearchWin.IsDestroyed() {
+		s.ksSearchWin.Show()
+		s.ksSearchWin.Focus()
+		return
+	}
+	s.presentChild(s.searchWindowOptions(), &s.ksSearchWin)
+}
+
+// searchWindowOptions is the keyserver search window. It is modal to the
+// main window (a sheet on macOS). Other child windows stay non-modal.
+func (s *uiState) searchWindowOptions() mygo.WindowOptions {
+	return s.ownedWindowOptions(s.tr("title.search_keyserver"), 640, 520, true, s.viewKeyserverSearch)
 }
 
 func (s *uiState) closeKeyserverWindows() {
@@ -79,53 +90,67 @@ func (s *uiState) viewKeyserverSearch(c *ui.Context) {
 		rnpCard(c).Fill().Padding(16).Gap(8).Children(func() {
 			ui.Text(c, s.tr("title.search_keyserver")).FontSize(18).Bold()
 			s.keyserverPicker(c)
-			ui.TextInput(c, &s.ksQuery).Placeholder(s.tr("placeholder.ks_query")).Grow(1)
+			ui.TextInput(c, &s.ksQuery).Placeholder(s.tr("placeholder.ks_query")).MinHeight(72).MaxHeight(72)
+			if rnpPrimaryButton(c, s.tr("btn.ks_search")).AlignSelf(ui.Start).Clicked() {
+				s.searchSelectedServer()
+			}
 			if s.ksErr != "" {
 				ui.Text(c, s.ksErr).TextColor(t.Danger)
 			}
-			if s.ksSearched && len(s.ksHits) == 0 && s.ksErr == "" && !s.ksBusy {
-				ui.Text(c, s.tr("empty.ks_hits")).TextColor(t.TextMuted)
-			}
-			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-				for i := range s.ksHits {
-					hit := s.ksHits[i]
-					idx := i
-					ui.Column(c).Gap(2).Padding(4, 0, 4, 0).Children(func() {
-						fp := hit.Fingerprint
-						if fp == "" {
-							fp = "—"
-						}
-						ui.Textf(c, "%s: %s", s.tr("label.fingerprint"), fp)
-						uid := strings.Join(hit.UIDs, "; ")
-						if uid == "" {
-							uid = "—"
-						}
-						ui.Textf(c, "%s: %s", s.tr("label.ks_uid"), uid)
-						algo := hit.Algorithm
-						if algo == "" {
-							algo = s.tr("label.ks_algo_unknown")
-						}
-						ui.Textf(c, "%s: %s", s.tr("col.algorithm"), algo)
-						label := s.tr("btn.ks_import")
-						if hit.KeyText == "" {
-							label = s.tr("btn.ks_download")
-						}
-						if rnpButton(c, label).Clicked() {
-							s.chooseKeyserverHit(idx)
-						}
-					})
-				}
-			})
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpPrimaryButton(c, s.tr("btn.ks_search")).Clicked() {
-					s.searchSelectedServer()
-				}
+			s.keyserverResults(c, t)
+			ui.Row(c).Justify(ui.End).Children(func() {
 				if rnpButton(c, s.tr("btn.close")).Clicked() {
 					if s.ksSearchWin != nil && !s.ksSearchWin.IsDestroyed() {
 						s.ksSearchWin.Close()
 					}
 				}
 			})
+		})
+	})
+}
+
+// keyserverResults is the framed, always-visible result area. Before a
+// search the frame is empty under its title. A finished search with no
+// hits, no error, and no busy flag shows the empty line inside the frame.
+func (s *uiState) keyserverResults(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).Grow(1).MinHeight(120).Radius(8).Border(1, ui.Hex("#d8dfe9")).Padding(8).Gap(6).Children(func() {
+		ui.Text(c, s.tr("title.ks_results")).FontSize(13).Bold()
+		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+			if !s.ksSearched {
+				return
+			}
+			if len(s.ksHits) == 0 && s.ksErr == "" && !s.ksBusy {
+				ui.Text(c, s.tr("empty.ks_hits")).TextColor(t.TextMuted)
+				return
+			}
+			for i := range s.ksHits {
+				hit := s.ksHits[i]
+				idx := i
+				ui.Column(c).Gap(2).Padding(4, 0, 4, 0).Children(func() {
+					fp := hit.Fingerprint
+					if fp == "" {
+						fp = "—"
+					}
+					ui.Textf(c, "%s: %s", s.tr("label.fingerprint"), fp)
+					uid := strings.Join(hit.UIDs, "; ")
+					if uid == "" {
+						uid = "—"
+					}
+					ui.Textf(c, "%s: %s", s.tr("label.ks_uid"), uid)
+					algo := hit.Algorithm
+					if algo == "" {
+						algo = s.tr("label.ks_algo_unknown")
+					}
+					ui.Textf(c, "%s: %s", s.tr("col.algorithm"), algo)
+					label := s.tr("btn.ks_import")
+					if hit.KeyText == "" {
+						label = s.tr("btn.ks_download")
+					}
+					if rnpButton(c, label).Clicked() {
+						s.chooseKeyserverHit(idx)
+					}
+				})
+			}
 		})
 	})
 }
