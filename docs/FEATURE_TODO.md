@@ -62,3 +62,11 @@
 - **已核实**：`keys.openpgp.org` 默认不分发第三方认证，持有人明确认可的认证存在例外。RnpArmor 现有发布流程将所选公钥导出后上传，沿用两台服务器。
 - **方案和验收**：互签和撤回默认导出更新后的公钥，由用户交给持有人。保留现有发布流程和协议。将来若做专项分发，分别验证服务器接收、下载保留认证或撤回信息、对方客户端导入三个环节。真服务器分发尚未实测。
 - **来源**：[keys.openpgp.org 官方 FAQ](https://keys.openpgp.org/about/faq/)、[Ubuntu 公钥服务器](https://keyserver.ubuntu.com/)、[RnpArmor 发布路径](https://github.com/r404r/RnpArmor/blob/v0.0.15/cmd/rnparmor/keyserver_ui.go#L263-L302)。
+
+### 钥匙详情的认证状态样式
+
+- **状态**：设计待确认。**实现版本**：待定。
+- **已核实**：认证按 UID 分组。现有画面把普通认证和自签的状态放在等级及日期之后，两者都可能显示「签名校验通过」。整张卡片着色会让单条签名状态看起来像钥匙整体状态。
+- **方案**：在签名行放置带文字和勾号的浅绿色「签名校验通过」徽章，只用于有效且未撤回的第三方认证。自签、签名人公钥缺失、已撤回或失效都保留各自文字。「本工作区已核对」放在 UID 上，使用独立的中性色标签。长文本可换行，指纹保持可读。
+- **待验证**：浅色主题下可先试深绿 `#166534` 配浅绿 `#EAF5EE`，文字对比度约 6.38:1。验收三语窄窗、多条认证、混合状态和系统高对比度模式，确保单看文字与符号也能辨认。
+- **来源**：[现有认证状态实现](https://github.com/r404r/RnpArmor/blob/v0.0.15/cmd/rnparmor/certify_ui.go#L160-L183)、[W3C 色彩使用](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)、[W3C 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)。
