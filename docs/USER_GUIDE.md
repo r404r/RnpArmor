@@ -221,6 +221,15 @@ Use this workspace as a master-detail key manager to browse your keyring folder,
 - Each selected user ID is signed once. The signature is written onto that public key in the current workspace. The secret key is not changed, and the other key is not marked trusted. Use the existing **Export Public (.asc)...** action afterward. This version does not upload the certification.
 - The key detail lists certifications under each user ID: the signer's fingerprint, the level, the time, and whether the signature checked. If the signer's public key is not on this keyring, the fingerprint is still shown and the status reads **Signer's public key is not on this keyring**.
 
+**Workspace-only checked record**
+
+- **Record as checked** and **Clear checked record** appear on someone else's primary key, next to **Certify User IDs**. They stay hidden on your own key. This note is not a certification signature and it does not mark the key trusted.
+- User IDs start unselected. **Review fingerprint** shows this primary key's full fingerprint in groups of four hexadecimal characters, together with the user IDs you selected. **Save checked record** stays off until you check **I compared this primary key's full fingerprint character by character**.
+- The note is `rnparmor-identity-checks.json` in the workspace folder, mode `0600`. It is not written into `pubring.gpg`, `secring.gpg`, or the config file. Copy the whole folder when the note should move with the keys. Switching **Workspace**, or opening another folder, loads that folder's file only. Restarting the app does the same.
+- The same user ID text on a different fingerprint is a separate note. After a user ID leaves the key, the old note remains in the file and is listed as an old note, not as a current check. **Clear checked record** can remove it. A damaged file is not treated as checked, and neither saving nor clearing overwrites that file or the keyring files. If the folder cannot be written, the app says the note could not be used and does not show the user ID as checked.
+- **Copy Public Key**, **Export Public (.asc)...**, **Publish Public Key**, saving the keyring, and signature verification do not read or attach this note. Verification still does not call the key trusted.
+- A current note is shown with **Checked in this folder** in the existing muted detail text. Certification colors stay as they are.
+
 **Non-clobbering Keyring Persistence:**
 
 - Read-only actions (**Open session**, **Refresh**, **Load keyring**, **Open+Load**, **Query features**, **Load JSON**, **Copy Public Key** / **Export Public (.asc)...**, **Copy Secret** / **Export Secret (.asc)...**, **Revocation Cert...**, text/file crypto & signing/verification, and **Dump packets**) never rewrite or overwrite `pubring.gpg` / `secring.gpg` on disk.
@@ -277,6 +286,7 @@ This page manages the folder you chose. That folder holds `pubring.gpg` and `sec
 - **Open+Load** only reads the files in. It does not unlock every secret key. **Reload keys** only re-reads the list that is already loaded.
 - This page has no passphrase field. Each secret key's passphrase is asked once, when you use that key: copy the secret key, export the secret key, export a revocation certificate, and sign or decrypt on the Text and File pages. A secret key with no passphrase is not asked. The passphrase is not written to the config.
 - To move to another computer, copy those two files, choose the same folder on the new machine, and click **Open+Load**. Do not type a passphrase on this page.
+- A checked-identity note, when you have saved one, is the separate file `rnparmor-identity-checks.json` in the same folder. Copy that file with the folder when the note should move. The two keyring files do not contain it.
 - The **?** at the top-right of this card opens this section.
 
 **Workspace** is a read-only path with **Choose Folder...**. **Open+Load**, **Save**, and **Reload keys** do only what the list above says. Public-only sessions write `pubring.gpg`; sessions with secret keys also write `secring.gpg` with mode `0600`.

@@ -198,6 +198,7 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 			}
 
 			s.viewCertifications(c, k)
+			s.viewIdentityNotes(c, k)
 
 			ui.Row(c).Gap(8).Wrap().Padding(8, 0, 0, 0).Children(func() {
 				if rnpButton(c, s.tr("btn.copy_public")).Clicked() {
@@ -212,6 +213,12 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 				if isPrimaryRow(k) && !k.HasSecret {
 					if rnpButton(c, s.tr("btn.certify_uids")).Clicked() {
 						s.openCertifyWindow(k)
+					}
+					if rnpButton(c, s.tr("btn.id_check")).Clicked() {
+						s.openIdentityWindow(k, idModeCheck)
+					}
+					if rnpButton(c, s.tr("btn.id_clear")).Clicked() {
+						s.openIdentityWindow(k, idModeClear)
 					}
 				}
 			})
