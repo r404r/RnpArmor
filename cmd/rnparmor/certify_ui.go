@@ -13,9 +13,6 @@ func certPassPlaceholder(s *uiState, signerProtected bool) string {
 	if !signerProtected {
 		return s.tr("placeholder.pass_optional_unprotected")
 	}
-	if s.passphrase != "" {
-		return s.tr("placeholder.pass_reuse")
-	}
 	return s.tr("placeholder.cert_pass_required")
 }
 
@@ -279,7 +276,7 @@ func (s *uiState) viewCertifyPick(c *ui.Context, levelIDs []string) {
 }
 
 func (s *uiState) viewCertifyConfirm(c *ui.Context, levelIDs []string) {
-	selected, _ := validateCertifyDraft(s.certUIDs, s.certPick, s.certSigner, false, "x", "x", false, false)
+	selected, _ := validateCertifyDraft(s.certUIDs, s.certPick, s.certSigner, false, "x", false, false)
 	level := s.tr(certLevelLabelKey(levelIDs[s.certLevel]))
 	ui.Row(c).Gap(16).Children(func() {
 		ui.Column(c).Grow(1).Gap(4).Children(func() {
@@ -327,7 +324,7 @@ func (s *uiState) viewFingerprintBlock(c *ui.Context, fp string) {
 
 func (s *uiState) reviewCertify() {
 	protected := s.signerProtected(s.certSigner)
-	_, errKey := validateCertifyDraft(s.certUIDs, s.certPick, s.certSigner, protected, s.certPass, s.passphrase, false, false)
+	_, errKey := validateCertifyDraft(s.certUIDs, s.certPick, s.certSigner, protected, s.certPass, false, false)
 	if errKey != "" {
 		s.certErr = s.tr(errKey)
 		return
@@ -339,7 +336,7 @@ func (s *uiState) reviewCertify() {
 
 func (s *uiState) submitCertify() {
 	protected := s.signerProtected(s.certSigner)
-	selected, errKey := validateCertifyDraft(s.certUIDs, s.certPick, s.certSigner, protected, s.certPass, s.passphrase, true, s.certChecked)
+	selected, errKey := validateCertifyDraft(s.certUIDs, s.certPick, s.certSigner, protected, s.certPass, true, s.certChecked)
 	if errKey != "" {
 		s.certErr = s.tr(errKey)
 		if errKey != "err.cert_need_check" {
@@ -354,10 +351,7 @@ func (s *uiState) submitCertify() {
 		level = ids[s.certLevel]
 	}
 	typed := s.certPass
-	if typed != "" {
-		s.pendingOpPass = typed
-		s.adoptPassphrase(typed)
-	}
+	s.pendingOpPass = typed
 	s.certPass = ""
 	s.certShowPass = false
 	s.certErr = ""
@@ -377,7 +371,7 @@ func (s *uiState) certifyUserIDs(sess *rnp.Session, ctx context.Context, in acti
 	return actionResult{persist: persistUpdate}, nil
 }
 
-func validateCertifyDraft(uids []string, picks []bool, signer string, protected bool, typed, session string, confirm, checked bool) ([]string, string) {
+func validateCertifyDraft(uids []string, picks []bool, signer string, protected bool, typed string, confirm, checked bool) ([]string, string) {
 	selected := make([]string, 0, len(uids))
 	seen := map[string]bool{}
 	for i, uid := range uids {
@@ -395,7 +389,7 @@ func validateCertifyDraft(uids []string, picks []bool, signer string, protected 
 	if strings.TrimSpace(signer) == "" {
 		return nil, "err.cert_no_signer"
 	}
-	if protected && typed == "" && session == "" {
+	if protected && typed == "" {
 		return nil, "err.cert_pass"
 	}
 	if confirm && !checked {

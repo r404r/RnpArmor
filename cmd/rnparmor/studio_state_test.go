@@ -152,8 +152,8 @@ func TestSessionPassphrasePreference(t *testing.T) {
 	if got := effectiveSessionPassphrase(actionInput{passphrase: "ring", opPassphrase: "local"}); got != "local" {
 		t.Fatalf("local %q", got)
 	}
-	if got := effectiveSessionPassphrase(actionInput{passphrase: "ring"}); got != "ring" {
-		t.Fatalf("fallback %q", got)
+	if got := effectiveSessionPassphrase(actionInput{passphrase: "ring"}); got != "" {
+		t.Fatalf("shared passphrase still used %q", got)
 	}
 	if got := effectiveSessionPassphrase(actionInput{}); got != "" {
 		t.Fatalf("empty %q", got)

@@ -67,7 +67,7 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 			wantKey   string
 		}{
 			{"", true, "placeholder.cert_pass_required"},
-			{"session", true, "placeholder.pass_reuse"},
+			{"session", true, "placeholder.cert_pass_required"},
 			{"", false, "placeholder.pass_optional_unprotected"},
 		}
 		for _, tc := range cases {
@@ -88,23 +88,26 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 
 	uids := []string{"Alice <a@ex>", "Bob <b@ex>"}
 	picks := []bool{true, false}
-	got, errKey := validateCertifyDraft(uids, picks, "ABC", true, "", "session", false, false)
+	got, errKey := validateCertifyDraft(uids, picks, "ABC", true, "typed", false, false)
 	if errKey != "" || len(got) != 1 || got[0] != uids[0] {
 		t.Fatalf("pick: %v %s", got, errKey)
 	}
-	if _, errKey = validateCertifyDraft(uids, []bool{false, false}, "ABC", false, "", "", false, false); errKey != "err.cert_no_uid" {
+	if _, errKey = validateCertifyDraft(uids, []bool{false, false}, "ABC", false, "", false, false); errKey != "err.cert_no_uid" {
 		t.Fatalf("uid error %s", errKey)
 	}
-	if _, errKey = validateCertifyDraft(uids, picks, "", false, "", "", false, false); errKey != "err.cert_no_signer" {
+	if _, errKey = validateCertifyDraft(uids, picks, "", false, "", false, false); errKey != "err.cert_no_signer" {
 		t.Fatalf("signer error %s", errKey)
 	}
-	if _, errKey = validateCertifyDraft(uids, picks, "ABC", true, "", "", false, false); errKey != "err.cert_pass" {
+	if _, errKey = validateCertifyDraft(uids, picks, "ABC", true, "", false, false); errKey != "err.cert_pass" {
 		t.Fatalf("pass error %s", errKey)
 	}
-	if _, errKey = validateCertifyDraft(uids, picks, "ABC", true, "", "session", true, false); errKey != "err.cert_need_check" {
+	if _, errKey = validateCertifyDraft(uids, picks, "ABC", true, "", true, true); errKey != "err.cert_pass" {
+		t.Fatalf("session fallback still accepted: %s", errKey)
+	}
+	if _, errKey = validateCertifyDraft(uids, picks, "ABC", true, "typed", true, false); errKey != "err.cert_need_check" {
 		t.Fatalf("check error %s", errKey)
 	}
-	if _, errKey = validateCertifyDraft(uids, picks, "ABC", true, "", "session", true, true); errKey != "" {
+	if _, errKey = validateCertifyDraft(uids, picks, "ABC", true, "typed", true, true); errKey != "" {
 		t.Fatalf("confirm %s", errKey)
 	}
 

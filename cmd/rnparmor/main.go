@@ -103,6 +103,11 @@ type uiState struct {
 	pendingEncRecipients string
 	pendingEncPassword   string
 	pendingOpPass        string
+	opPassWin            *mygo.Window
+	opPass               string
+	opPassShow           bool
+	opPassErr            string
+	opPassFn             func(string)
 
 	packetInput   string
 	packetAsJSON  bool
@@ -844,11 +849,11 @@ func (s *uiState) viewPackets(c *ui.Context) {
 func (s *uiState) viewPortable(c *ui.Context) {
 	t := c.Theme()
 	rnpCard(c).Padding(14).Gap(8).Children(func() {
+		ui.Row(c).Justify(ui.End).Children(func() {
+			s.pageHelpButton(c, "portable-keyring")
+		})
 		ui.Form(c, func() {
 			ui.Field(c, s.tr("label.workspace"), func() { s.workspaceChooser(c) })
-			ui.Field(c, s.tr("label.passphrase"), func() {
-				s.passphraseRow(c, &s.passphrase, &s.showUnlockPass, s.tr("placeholder.unlock_pass"))
-			})
 		})
 		ui.Row(c).Gap(8).Padding(8, 0, 8, 0).Children(func() {
 			if rnpPrimaryButton(c, s.tr("btn.open_load")).Clicked() {
@@ -954,6 +959,7 @@ type actionInput struct {
 	encCompress        string
 	encSign            bool
 	opPassphrase       string
+	selectedProtected  bool
 	textDecryptInput   string
 	fileSrc            string
 	fileDst            string
@@ -1024,7 +1030,6 @@ type actionOutcome struct {
 func (s *uiState) snapshot() actionInput {
 	in := actionInput{
 		libPath:            s.libPath,
-		passphrase:         s.passphrase,
 		workspace:          s.workspace,
 		selected:           s.selected,
 		keyReq:             s.keyReq,
@@ -1065,6 +1070,7 @@ func (s *uiState) snapshot() actionInput {
 		s.pendingEncRecipients = ""
 		s.pendingEncPassword = ""
 	}
+	in.selectedProtected = s.selectedSecretProtected()
 	in.opPassphrase = s.pendingOpPass
 	s.pendingOpPass = ""
 	in.certReq = s.certReq
@@ -1528,6 +1534,11 @@ func (s *uiState) exportSecret(sess *rnp.Session, ctx context.Context, in action
 func exportSelected(sess *rnp.Session, ctx context.Context, in actionInput, secret bool) (actionResult, error) {
 	if strings.TrimSpace(in.selected) == "" {
 		return actionResult{}, fmt.Errorf("%s", in.tr("err.no_key_selected"))
+	}
+	if secret {
+		if err := blockedWithoutPass(in.selectedProtected, in.opPassphrase, in.tr("err.pass_empty")); err != nil {
+			return actionResult{}, err
+		}
 	}
 	v, err := sess.ExportKey(ctx, in.selected, secret)
 	if err != nil {

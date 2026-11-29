@@ -69,14 +69,10 @@ func resolveEncryptCredentials(mode int, hybrid bool, recipientsCSV, pass, pass2
 	return nil, pass, ""
 }
 
-// effectiveSessionPassphrase prefers a passphrase typed on the current
-// task. An empty one falls back to the portable keyring unlock secret,
-// which may itself be empty for an unprotected key.
+// effectiveSessionPassphrase is only the passphrase typed for this
+// operation. There is no shared portable-keyring default.
 func effectiveSessionPassphrase(in actionInput) string {
-	if in.opPassphrase != "" {
-		return in.opPassphrase
-	}
-	return in.passphrase
+	return in.opPassphrase
 }
 
 func passConfirmMismatch(pass, pass2 string) bool {
@@ -165,7 +161,7 @@ func (s *uiState) stageEncrypt(file bool) bool {
 		if file {
 			local = s.fileSignPass
 		}
-		if local != "" {
+		if passFilled(local) {
 			s.pendingOpPass = local
 		}
 	}
@@ -176,38 +172,34 @@ func (s *uiState) submitTextEncrypt() {
 	if !s.stageEncrypt(false) {
 		return
 	}
-	s.run("action.encrypt_text", s.encryptText)
+	s.finishEncrypt(false, "action.encrypt_text", s.encryptText)
 }
 
 func (s *uiState) submitFileEncrypt() {
 	if !s.stageEncrypt(true) {
 		return
 	}
-	s.run("action.encrypt_file", s.encryptFile)
+	s.finishEncrypt(true, "action.encrypt_file", s.encryptFile)
 }
 
 func (s *uiState) submitTextDecrypt() {
 	s.textFormErr = ""
-	s.pendingOpPass = s.textDecryptPass
-	s.run("action.decrypt_text", s.decryptText)
+	s.runWithSecretPass(s.textDecryptPass, s.anyLoadedSecretProtected(), "action.decrypt_text", s.decryptText)
 }
 
 func (s *uiState) submitFileDecrypt() {
 	s.fileFormErr = ""
-	s.pendingOpPass = s.fileDecryptPass
-	s.run("action.decrypt_file", s.decryptFile)
+	s.runWithSecretPass(s.fileDecryptPass, s.anyLoadedSecretProtected(), "action.decrypt_file", s.decryptFile)
 }
 
 func (s *uiState) submitTextSign() {
 	s.textFormErr = ""
-	s.pendingOpPass = s.textSignPass
-	s.run("action.sign_text", s.signText)
+	s.runWithSecretPass(s.textSignPass, s.signSecretProtected(), "action.sign_text", s.signText)
 }
 
 func (s *uiState) submitFileSign() {
 	s.fileFormErr = ""
-	s.pendingOpPass = s.fileSignPass
-	s.run("action.sign_file", s.signFile)
+	s.runWithSecretPass(s.fileSignPass, s.signSecretProtected(), "action.sign_file", s.signFile)
 }
 
 func (s *uiState) sendTextToDecrypt() {
