@@ -2488,4 +2488,114 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "为用户名签名",
 		LangJA: "ユーザー ID に署名",
 	},
+	"btn.id_check": {
+		LangEN: "Record as checked",
+		LangZH: "记录已核对",
+		LangJA: "確認済みとして記録",
+	},
+	"btn.id_clear": {
+		LangEN: "Clear checked record",
+		LangZH: "清除已核对",
+		LangJA: "確認記録を消す",
+	},
+	"title.id_check": {
+		LangEN: "Record as checked",
+		LangZH: "记录已核对",
+		LangJA: "確認済みとして記録",
+	},
+	"title.id_clear": {
+		LangEN: "Clear checked record",
+		LangZH: "清除已核对",
+		LangJA: "確認記録を消す",
+	},
+	"hint.id_local_only": {
+		LangEN: "This note stays in this workspace folder. It is not a signature, not trust, and it is not exported or published.",
+		LangZH: "这条记录只留在当前工作目录。它不是签名，不是信任，也不会被导出或发布。",
+		LangJA: "この記録はこの作業フォルダにだけ残ります。署名でも信頼でもなく、書き出しや公開もしません。",
+	},
+	"check.id_compared": {
+		LangEN: "I compared this primary key's full fingerprint character by character",
+		LangZH: "我已逐字核对这把主钥的完整指纹",
+		LangJA: "この主鍵の完全な指紋を一文字ずつ照合しました",
+	},
+	"btn.id_review": {
+		LangEN: "Review fingerprint",
+		LangZH: "查看完整指纹",
+		LangJA: "完全な指紋を見る",
+	},
+	"btn.id_save": {
+		LangEN: "Save checked record",
+		LangZH: "保存已核对",
+		LangJA: "確認記録を保存",
+	},
+	"btn.id_clear_do": {
+		LangEN: "Clear selected",
+		LangZH: "清除所选",
+		LangJA: "選択を消す",
+	},
+	"label.id_heading": {
+		LangEN: "Local check notes",
+		LangZH: "本目录核对",
+		LangJA: "このフォルダの確認記録",
+	},
+	"label.id_status": {
+		LangEN: "Checked in this folder",
+		LangZH: "本目录已核对",
+		LangJA: "このフォルダで確認済み",
+	},
+	"label.id_stale_heading": {
+		LangEN: "Old notes for removed user IDs",
+		LangZH: "已失效的用户名记录",
+		LangJA: "なくなったユーザー ID の古い記録",
+	},
+	"label.id_stale": {
+		LangEN: "This user ID is no longer on the key. The old note is not a current check.",
+		LangZH: "这个用户名已不在这把钥匙上，旧记录不算当前已核对。",
+		LangJA: "このユーザー ID はもうこの鍵にありません。古い記録は現在の確認ではありません。",
+	},
+	"label.id_fp": {
+		LangEN: "This key's full fingerprint",
+		LangZH: "这把主钥的完整指纹",
+		LangJA: "この主鍵の完全な指紋",
+	},
+	"err.id_no_uid": {
+		LangEN: "Select at least one user ID.",
+		LangZH: "请至少选择一个用户名。",
+		LangJA: "ユーザー ID を1つ以上選んでください。",
+	},
+	"err.id_need_check": {
+		LangEN: "Check that you compared the full fingerprint character by character.",
+		LangZH: "请勾选已逐字核对完整指纹。",
+		LangJA: "完全な指紋を一文字ずつ照合したことを確認してください。",
+	},
+	"err.id_save": {
+		LangEN: "The check record could not be used. The keyring files were not changed.",
+		LangZH: "没能使用核对记录，钥匙圈文件没有改动。",
+		LangJA: "確認記録を使えませんでした。鍵リングのファイルは変更していません。",
+	},
+	"err.id_corrupt": {
+		LangEN: "The check-record file is damaged. No user ID is treated as checked, and the file was not changed.",
+		LangZH: "核对记录文件已损坏。没有任何用户名被当成已核对，文件也没有改动。",
+		LangJA: "確認記録ファイルが壊れています。どのユーザー ID も確認済みにはせず、ファイルも変更していません。",
+	},
+	"err.id_workspace_changed": {
+		LangEN: "The workspace folder changed. Nothing was written.",
+		LangZH: "工作目录已切换，没有向任何目录写入。",
+		LangJA: "作業フォルダが変わったため、どのフォルダにも書き込んでいません。",
+	},
+	"err.id_target_gone": {
+		LangEN: "This primary key is no longer the key being checked. Nothing was written.",
+		LangZH: "这把主钥已不是正在核对的钥匙，没有写入。",
+		LangJA: "この主鍵は、確認していた鍵ではなくなりました。書き込んでいません。",
+	},
+	"err.id_uid_gone": {
+		LangEN: "A selected user ID is no longer on this primary key. Nothing was written.",
+		LangZH: "所选的用户名已不在这把主钥上，没有写入。",
+		LangJA: "選択したユーザー ID は、この主鍵にもうありません。書き込んでいません。",
+	},
+	"empty.id_uids": {
+		LangEN: "This key has no user ID to check.",
+		LangZH: "这把钥匙没有可核对的用户名。",
+		LangJA: "確認できるユーザー ID がありません。",
+	},
 }

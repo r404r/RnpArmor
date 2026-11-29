@@ -217,6 +217,22 @@ type uiState struct {
 	certReq          rnp.CertifyRequest
 	pendingCloseCert bool
 
+	idWin     *mygo.Window
+	idTarget  string
+	idChoices []idChoice
+	idPick    []bool
+	idMode    int
+	idStep    int
+	idChecked bool
+	idErr     string
+	idBook    identityBook
+	idDir     string
+	idLoaded  bool
+	idLoadErr error
+	// idWorkspace is the folder bound when the check window opened.
+	// Submit writes only there, and only while the live workspace still matches.
+	idWorkspace string
+
 	pendingToasts []ui.Toast
 	toastSeq      uint64
 	alertOpen     bool
@@ -363,6 +379,7 @@ func main() {
 			st.closeExpiryWindow()
 			st.closeRevokeWindow()
 			st.closeKeyserverWindows()
+			st.closeIdentityWindow()
 		})
 		st.mainWin = w
 		st.applyMainMenu()
@@ -490,6 +507,13 @@ func (s *uiState) setLang(l Lang) {
 	if s.ksSearchWin != nil && !s.ksSearchWin.IsDestroyed() {
 		s.ksSearchWin.SetTitle(s.tr("title.search_keyserver"))
 	}
+	if s.idWin != nil && !s.idWin.IsDestroyed() {
+		titleKey := "title.id_check"
+		if s.idMode == idModeClear {
+			titleKey = "title.id_clear"
+		}
+		s.idWin.SetTitle(s.tr(titleKey))
+	}
 	s.invalidateAll()
 }
 
@@ -578,6 +602,9 @@ func (s *uiState) invalidateAll() {
 	}
 	if s.ksSearchWin != nil && !s.ksSearchWin.IsDestroyed() {
 		s.ksSearchWin.Invalidate()
+	}
+	if s.idWin != nil && !s.idWin.IsDestroyed() {
+		s.idWin.Invalidate()
 	}
 }
 
