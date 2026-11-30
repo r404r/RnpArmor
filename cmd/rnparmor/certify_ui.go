@@ -244,7 +244,7 @@ func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification, ownAc
 	}
 	when := "—"
 	if cert.CreatedUnix != 0 {
-		when = formatKeyDate(cert.CreatedUnix, "—")
+		when = formatKeyDate(uint64(cert.CreatedUnix), "—")
 	}
 	var state string
 	switch {

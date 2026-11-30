@@ -360,8 +360,8 @@ func TestMergeConfirmFollowsTheCurrentPreview(t *testing.T) {
 	if !strings.Contains(line, fp) {
 		t.Fatalf("revocation line %q", line)
 	}
-	exp := s.certChangeLine(rnp.CertChange{Kind: rnp.CertChangeExpiry, Fingerprint: fp, BeforeUnix: 0, AfterUnix: 50})
-	if !strings.Contains(exp, fp) {
+	exp := s.certChangeLine(rnp.CertChange{Kind: rnp.CertChangeExpiry, Fingerprint: fp, BeforeUnix: 0, AfterUnix: 1 << 32})
+	if !strings.Contains(exp, fp) || !strings.Contains(exp, "2106-02-07") || !strings.Contains(exp, s.tr("label.never")) {
 		t.Fatalf("expiry line %q", exp)
 	}
 }

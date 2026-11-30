@@ -690,9 +690,10 @@ func TestRevokedSubkeyCertDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid := imported.UserIDs[0]
+	const subkeyLifetime = 3_000_000_000
 	enc, err := origin.AddSubkey(ctx, target.Fingerprint, SubkeyGenRequest{
 		Usage: "encrypt", Algorithm: "ECDH", Curve: "Curve25519",
-		HashAlg: "SHA256", Cipher: "AES256", ExpirationSec: 24 * 3600,
+		HashAlg: "SHA256", Cipher: "AES256", ExpirationSec: subkeyLifetime,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -752,7 +753,7 @@ func TestRevokedSubkeyCertDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var subFP, revFP, expFP string
-	var expAfter uint32
+	var expAfter uint64
 	for _, ch := range preview.Changes {
 		switch ch.Kind {
 		case CertChangeSubkey:
@@ -766,7 +767,8 @@ func TestRevokedSubkeyCertDelivery(t *testing.T) {
 			}
 		}
 	}
-	if !fpEqual(subFP, enc.Fingerprint) || len(stripFP(subFP)) != 40 || !fpEqual(revFP, subFP) || !fpEqual(expFP, subFP) || expAfter == 0 {
+	wantExpiry := uint64(enc.CreatedUnix) + subkeyLifetime
+	if !fpEqual(subFP, enc.Fingerprint) || len(stripFP(subFP)) != 40 || !fpEqual(revFP, subFP) || !fpEqual(expFP, subFP) || expAfter != wantExpiry {
 		t.Fatalf("preview sub=%s rev=%s exp=%s after=%d changes=%+v", subFP, revFP, expFP, expAfter, preview.Changes)
 	}
 
@@ -833,8 +835,8 @@ func TestRevokedSubkeyCertDelivery(t *testing.T) {
 			continue
 		}
 		found = true
-		if !sub.IsRevoked {
-			t.Fatalf("merged subkey is not revoked %+v", sub)
+		if !sub.IsRevoked || sub.ExpiresUnix != expAfter {
+			t.Fatalf("merged subkey does not match preview expiry %d: %+v", expAfter, sub)
 		}
 	}
 	if !found {

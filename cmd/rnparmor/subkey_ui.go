@@ -738,7 +738,7 @@ func (s *uiState) viewSubkeyCard(c *ui.Context, parentHasSecret bool, sub rnp.Ke
 		})
 		ui.Textf(c, "%s   %s", sub.Algorithm, keyIDText(sub.Fingerprint, sub.KeyID, keyIDModeShort)).FontSize(12)
 		ui.Textf(c, "%s: %s    %s: %s",
-			s.tr("label.created"), formatKeyDate(sub.CreatedUnix, s.tr("label.never")),
+			s.tr("label.created"), formatKeyDate(uint64(sub.CreatedUnix), s.tr("label.never")),
 			s.tr("label.expires"), formatKeyDate(sub.ExpiresUnix, s.tr("label.never")),
 		).FontSize(12).TextColor(t.TextMuted)
 		if selected {

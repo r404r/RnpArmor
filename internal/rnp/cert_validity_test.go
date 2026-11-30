@@ -26,6 +26,15 @@ func TestPinnedKeyTillAndExpiredSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	boundary, err := s.GenerateKeyWithSpec(ctx, KeyGenRequest{
+		UserID: "Boundary <boundary@example.invalid>", ExpirationSec: uint32(1<<32 - start), Unprotected: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if boundary.ExpiresUnix != 1<<32 || unlimited.ExpiresUnix != 0 {
+		t.Fatalf("boundary expiry %d; unlimited expiry %d", boundary.ExpiresUnix, unlimited.ExpiresUnix)
+	}
 	if expiring.CreatedUnix != uint32(start) {
 		t.Fatalf("creation %d, want %d", expiring.CreatedUnix, start)
 	}

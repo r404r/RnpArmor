@@ -541,10 +541,7 @@ func exerciseEmptyPassphraseUI(lib, ws string) error {
 		return err
 	}
 	updated, ok := subByFP(s.keys, s.selected, added.Fingerprint)
-	wantExp := added.CreatedUnix + s.expirySeconds
-	if added.CreatedUnix == 0 {
-		wantExp = s.expirySeconds
-	}
+	wantExp := uint64(added.CreatedUnix) + uint64(s.expirySeconds)
 	if !ok || updated.ExpiresUnix != wantExp || updated.IsProtected {
 		return fmt.Errorf("expiry %+v want %d", updated, wantExp)
 	}
@@ -1254,14 +1251,14 @@ func TestKeyManagerFilterSearchSortAndForms(t *testing.T) {
 	if formatKeyDate(0, "Never") != "Never" {
 		t.Fatal("never date")
 	}
-	if got := formatKeyDate(uint32(now.Unix()), "Never"); got != "2026-03-04" {
+	if got := formatKeyDate(uint64(now.Unix()), "Never"); got != "2026-03-04" {
 		t.Fatalf("date = %s", got)
 	}
 	revoked := rnp.KeySummary{IsRevoked: true, ExpiresUnix: 1}
 	if keyStatusCode(revoked, now) != "revoked" {
 		t.Fatal("revoked")
 	}
-	expired := rnp.KeySummary{ExpiresUnix: uint32(now.Unix())}
+	expired := rnp.KeySummary{ExpiresUnix: uint64(now.Unix())}
 	if keyStatusCode(expired, now) != "expired" {
 		t.Fatal("expired")
 	}
@@ -1931,10 +1928,7 @@ func exerciseSubkeyLifecycle(s *uiState, pass string) error {
 	if !ok {
 		return fmt.Errorf("subkey missing after expiry")
 	}
-	wantExp := added.CreatedUnix + exp
-	if added.CreatedUnix == 0 {
-		wantExp = exp
-	}
+	wantExp := uint64(added.CreatedUnix) + uint64(exp)
 	if updated.ExpiresUnix != wantExp {
 		return fmt.Errorf("expiry unix %d want %d", updated.ExpiresUnix, wantExp)
 	}

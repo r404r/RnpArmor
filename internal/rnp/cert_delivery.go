@@ -87,8 +87,8 @@ type CertChange struct {
 	Kind        string
 	UserID      string
 	Fingerprint string
-	BeforeUnix  uint32
-	AfterUnix   uint32
+	BeforeUnix  uint64
+	AfterUnix   uint64
 }
 
 // CertPreview is the no-write description of one external public key.

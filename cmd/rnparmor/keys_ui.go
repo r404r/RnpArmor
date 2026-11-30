@@ -184,7 +184,7 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 			}
 			ui.Textf(c, "%s: %s", s.tr("label.key_id"), keyIDText(k.Fingerprint, k.KeyID, keyIDModeShort))
 			ui.Textf(c, "%s: %s", s.tr("col.algorithm"), k.Algorithm)
-			ui.Textf(c, "%s: %s", s.tr("label.created"), formatKeyDate(k.CreatedUnix, s.tr("label.never")))
+			ui.Textf(c, "%s: %s", s.tr("label.created"), formatKeyDate(uint64(k.CreatedUnix), s.tr("label.never")))
 			ui.Textf(c, "%s: %s", s.tr("label.expires"), formatKeyDate(k.ExpiresUnix, s.tr("label.never")))
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 0, 0, 0).Children(func() {
@@ -977,7 +977,7 @@ func keyStatusCode(k rnp.KeySummary, now time.Time) string {
 	return "valid"
 }
 
-func formatKeyDate(sec uint32, never string) string {
+func formatKeyDate(sec uint64, never string) string {
 	if sec == 0 {
 		return never
 	}

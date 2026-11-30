@@ -466,7 +466,7 @@ func (s *uiState) viewIncomingCerts(c *ui.Context, certs []rnp.IncomingCert) {
 			if cert.Kind == rnp.CertSigRevocation {
 				kind = s.tr("cert.kind.revocation")
 			}
-			ui.Textf(c, "%s · %s", kind, formatKeyDate(cert.CreatedUnix, s.tr("label.never")))
+			ui.Textf(c, "%s · %s", kind, formatKeyDate(uint64(cert.CreatedUnix), s.tr("label.never")))
 			switch {
 			case cert.Check == rnp.CertCheckVerified && !cert.SignerMissing && cert.VerifiedFingerprint != "":
 				ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(c.Theme().TextMuted)

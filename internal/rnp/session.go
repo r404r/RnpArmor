@@ -41,7 +41,7 @@ type KeySummary struct {
 	PrimaryUID  string
 	Algorithm   string
 	CreatedUnix uint32
-	ExpiresUnix uint32
+	ExpiresUnix uint64 // declared absolute expiry; zero means no expiry
 	HasSecret   bool
 	IsLocked    bool
 	IsProtected bool // secret only; public keys stay false
