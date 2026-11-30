@@ -1288,10 +1288,8 @@ func (s *Session) keySummaryFromHandle(key uintptr, includeSubkeys bool) (KeySum
 	if err := bound.check("key_get_expiration", bound.keyExpiry(key, &exp)); err != nil {
 		return out, err
 	}
-	if exp == 0 {
-		out.ExpiresUnix = 0
-	} else {
-		out.ExpiresUnix = out.CreatedUnix + exp
+	if exp != 0 {
+		out.ExpiresUnix = uint64(out.CreatedUnix) + uint64(exp)
 	}
 
 	if err := bound.check("key_have_secret", bound.keySecret(key, &out.HasSecret)); err != nil {

@@ -41,6 +41,8 @@ func (s *uiState) openCertifyWindow(k rnp.KeySummary) {
 	}
 	already := s.certWin != nil && !s.certWin.IsDestroyed()
 	if !already {
+		s.certWinEpoch++
+		s.clearCertDelivery()
 		s.certTarget = k.Fingerprint
 		s.certUIDs = append([]string(nil), k.UserIDs...)
 		s.certPick = make([]bool, len(s.certUIDs))
@@ -57,10 +59,12 @@ func (s *uiState) openCertifyWindow(k rnp.KeySummary) {
 	s.openChild(s.tr("title.certify_uids"), 640, 720, s.viewCertify, &s.certWin)
 	if !already && s.certWin != nil && !s.certWin.IsDestroyed() {
 		s.certWin.OnClosed(func() {
+			s.certWinEpoch++
 			s.resetCertPassUI()
 			s.certPass = ""
 			s.certChecked = false
 			s.certStep = 0
+			s.clearCertDelivery()
 		})
 	}
 }
@@ -70,6 +74,7 @@ func (s *uiState) closeCertifyWindow() {
 	s.certPass = ""
 	s.certChecked = false
 	s.certStep = 0
+	s.clearCertDelivery()
 	if s.certWin != nil && !s.certWin.IsDestroyed() {
 		s.certWin.Close()
 	}
@@ -239,7 +244,7 @@ func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification, ownAc
 	}
 	when := "—"
 	if cert.CreatedUnix != 0 {
-		when = formatKeyDate(cert.CreatedUnix, "—")
+		when = formatKeyDate(uint64(cert.CreatedUnix), "—")
 	}
 	var state string
 	switch {
@@ -314,7 +319,10 @@ func (s *uiState) viewCertify(c *ui.Context) {
 		}
 		s.certPick = next
 	}
-	if s.certStep != 1 {
+	if s.certStep != 1 && s.certStep != 2 {
+		s.certStep = 0
+	}
+	if s.certStep == 2 && !s.certDelivery.ready {
 		s.certStep = 0
 	}
 	ids := certLevelIDs()
@@ -326,7 +334,9 @@ func (s *uiState) viewCertify(c *ui.Context) {
 			ui.Scroll(c).Fill().Children(func() {
 				ui.Column(c).Padding(16).Gap(8).Children(func() {
 					ui.Text(c, s.tr("title.certify_uids")).FontSize(18).Bold()
-					if s.certStep == 0 {
+					if s.certStep == 2 {
+						s.viewCertifyDone(c)
+					} else if s.certStep == 0 {
 						s.viewCertifyPick(c, ids)
 					} else {
 						s.viewCertifyConfirm(c, ids)
@@ -486,11 +496,39 @@ func (s *uiState) submitCertify() {
 	s.run("action.certify_uids", s.certifyUserIDs)
 }
 
+// loadCertIDs names the signatures a successful certification added.
+// Tests may replace it. A failure does not undo the certification.
+var loadCertIDs = func(sess *rnp.Session, ctx context.Context, before []byte, signer, target string, uids []string) ([]string, error) {
+	return sess.CertificationIDs(ctx, before, signer, target, uids)
+}
+
 func (s *uiState) certifyUserIDs(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {
+	before, beforeErr := sess.ExportKeyBinary(ctx, in.certReq.TargetFingerprint)
+	defer func() {
+		for i := range before {
+			before[i] = 0
+		}
+	}()
 	if err := sess.CertifyUserIDs(ctx, in.certReq); err != nil {
 		return actionResult{}, err
 	}
-	return actionResult{persist: persistUpdate}, nil
+	var ids []string
+	noExport := true
+	if beforeErr == nil {
+		got, err := loadCertIDs(sess, ctx, before, in.certReq.SignerFingerprint, in.certReq.TargetFingerprint, in.certReq.UserIDs)
+		if err == nil && len(got) > 0 {
+			ids = got
+			noExport = false
+		}
+	}
+	return actionResult{
+		persist:      persistUpdate,
+		certSigner:   in.certReq.SignerFingerprint,
+		certTarget:   in.certReq.TargetFingerprint,
+		certUIDs:     append([]string(nil), in.certReq.UserIDs...),
+		certSigIDs:   ids,
+		certNoExport: noExport,
+	}, nil
 }
 
 func validateCertifyDraft(uids []string, picks []bool, signer string, protected bool, typed string, confirm, checked bool) ([]string, string) {

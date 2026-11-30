@@ -32,22 +32,27 @@ func (s *uiState) viewKeys(c *ui.Context) {
 	t := c.Theme()
 	s.ensureKeyTable()
 	ui.Column(c).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() {
-				s.openNewKeyWindow()
-			}
-			if rnpButton(c, s.tr("btn.import_file")).Clicked() {
-				s.chooseImportFile()
-			}
-			if rnpButton(c, s.tr("btn.import_text")).Clicked() {
-				s.openImportTextWindow()
-			}
-			if rnpButton(c, s.tr("btn.refresh")).Clicked() {
-				s.run("action.list_keys", s.reloadKeys)
-			}
-			if rnpButton(c, s.tr("btn.search_keyserver")).Clicked() {
-				s.openKeyserverSearch()
-			}
+		ui.Column(c).Gap(8).Children(func() {
+			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+				if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() {
+					s.openNewKeyWindow()
+				}
+				if rnpButton(c, s.tr("btn.import_file")).Clicked() {
+					s.chooseImportFile()
+				}
+				if rnpButton(c, s.tr("btn.import_text")).Clicked() {
+					s.openImportTextWindow()
+				}
+				if rnpButton(c, s.tr("btn.merge_certs")).Clicked() {
+					s.chooseCertFile()
+				}
+				if rnpButton(c, s.tr("btn.refresh")).Clicked() {
+					s.run("action.list_keys", s.reloadKeys)
+				}
+				if rnpButton(c, s.tr("btn.search_keyserver")).Clicked() {
+					s.openKeyserverSearch()
+				}
+			})
 			s.workspaceChooser(c)
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -179,7 +184,7 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 			}
 			ui.Textf(c, "%s: %s", s.tr("label.key_id"), keyIDText(k.Fingerprint, k.KeyID, keyIDModeShort))
 			ui.Textf(c, "%s: %s", s.tr("col.algorithm"), k.Algorithm)
-			ui.Textf(c, "%s: %s", s.tr("label.created"), formatKeyDate(k.CreatedUnix, s.tr("label.never")))
+			ui.Textf(c, "%s: %s", s.tr("label.created"), formatKeyDate(uint64(k.CreatedUnix), s.tr("label.never")))
 			ui.Textf(c, "%s: %s", s.tr("label.expires"), formatKeyDate(k.ExpiresUnix, s.tr("label.never")))
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 0, 0, 0).Children(func() {
@@ -972,7 +977,7 @@ func keyStatusCode(k rnp.KeySummary, now time.Time) string {
 	return "valid"
 }
 
-func formatKeyDate(sec uint32, never string) string {
+func formatKeyDate(sec uint64, never string) string {
 	if sec == 0 {
 		return never
 	}

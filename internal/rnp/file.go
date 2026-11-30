@@ -41,6 +41,17 @@ func readLimited(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+// ReadRegularLimited opens path without following a symlink, checks that the
+// handle is a regular file, and stops at MaxInput+1 bytes.
+func ReadRegularLimited(path string) ([]byte, error) {
+	f, err := openRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readCap(f)
+}
+
 // commitNew writes data to a temporary file in the destination directory
 // and publishes it only if dst does not exist. On Linux the publish is
 // renameat2(RENAME_NOREPLACE), so a crash leaves the temp name, not a
@@ -89,4 +100,75 @@ func commitNew(dst string, data []byte, mode os.FileMode) error {
 		d.Close()
 	}
 	return nil
+}
+
+// PublishExclusive creates dst only when that name is absent. A symlink,
+// hard link, or any other existing directory entry is left unchanged.
+func PublishExclusive(dst string, data []byte, mode os.FileMode) error {
+	return commitNew(dst, data, mode)
+}
+
+// replaceRegularFile publishes data onto an existing regular file.
+// The temporary file is in the same directory, and one rename takes the
+// destination name. The existing permission is kept. The mode argument is
+// ignored so a caller cannot force 0644 after the bytes are in place.
+// On failure the temporary file is removed and dst stays where it was.
+func replaceRegularFile(dst string, data []byte, _ os.FileMode) error {
+	info, err := os.Lstat(dst)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return ErrCertRing
+	}
+	dir := filepath.Dir(dst)
+	f, err := os.CreateTemp(dir, ".rnparmor-cert-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(info.Mode().Perm()); err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	ok = true
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+func openDirInfo(path string) (os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, ErrRelative
+	}
+	return info, nil
 }

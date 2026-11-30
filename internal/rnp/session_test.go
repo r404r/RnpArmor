@@ -948,7 +948,7 @@ func TestSubkeyLifecycle(t *testing.T) {
 		t.Fatal("deleted encrypt subkey still present")
 	}
 	sigNow, ok := subOf(got, sig.Fingerprint)
-	if !ok || sigNow.IsRevoked || sigNow.ExpiresUnix != sigNow.CreatedUnix+year {
+	if !ok || sigNow.IsRevoked || sigNow.ExpiresUnix != uint64(sigNow.CreatedUnix)+uint64(year) {
 		t.Fatalf("sign subkey %+v", sigNow)
 	}
 	authNow, ok := subOf(got, auth.Fingerprint)
@@ -1149,7 +1149,7 @@ func TestEmptyPassphraseKeyLifecycle(t *testing.T) {
 		t.Fatal("primary missing after expiry")
 	}
 	expired, ok := subOf(parent, added.Fingerprint)
-	if !ok || expired.IsRevoked || expired.ExpiresUnix != expired.CreatedUnix+year {
+	if !ok || expired.IsRevoked || expired.ExpiresUnix != uint64(expired.CreatedUnix)+uint64(year) {
 		t.Fatalf("expiry subkey %+v", expired)
 	}
 	assertUnprotectedSecret(t, expired)
@@ -1292,11 +1292,11 @@ func TestGenerateKeyExpiration(t *testing.T) {
 
 // keyExpirationSeconds is the librnp expiration duration. KeySummary stores
 // the absolute expiry; zero means the key does not expire.
-func keyExpirationSeconds(k KeySummary) uint32 {
+func keyExpirationSeconds(k KeySummary) uint64 {
 	if k.ExpiresUnix == 0 {
 		return 0
 	}
-	return k.ExpiresUnix - k.CreatedUnix
+	return k.ExpiresUnix - uint64(k.CreatedUnix)
 }
 
 func assertKeyExpiration(t *testing.T, k KeySummary, want uint32) {
@@ -1304,11 +1304,11 @@ func assertKeyExpiration(t *testing.T, k KeySummary, want uint32) {
 	if len(k.Subkeys) == 0 {
 		t.Fatalf("no subkey %+v", k)
 	}
-	if got := keyExpirationSeconds(k); got != want {
+	if got := keyExpirationSeconds(k); got != uint64(want) {
 		t.Fatalf("primary expiration %d want %d expires %d created %d", got, want, k.ExpiresUnix, k.CreatedUnix)
 	}
 	for _, sk := range k.Subkeys {
-		if got := keyExpirationSeconds(sk); got != want {
+		if got := keyExpirationSeconds(sk); got != uint64(want) {
 			t.Fatalf("subkey expiration %d want %d %+v", got, want, sk)
 		}
 	}

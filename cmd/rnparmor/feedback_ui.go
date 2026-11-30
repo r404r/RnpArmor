@@ -160,6 +160,9 @@ func (s *uiState) showAlert(title, msg string) {
 // the user is correcting. Once that child is closed, the alert is the
 // only place the error can be seen. Startup keyring load is silent.
 func (s *uiState) noteActionFeedback(title string, out actionOutcome, silent bool) {
+	if out.err != nil && !s.actionErrorVisible(title, out) {
+		return
+	}
 	switch feedbackRoute(title, out.err != nil, silent, s.childOwnsError(title)) {
 	case "none", "inline":
 		return
@@ -196,9 +199,25 @@ func feedbackRoute(title string, failed, silent, childOpen bool) string {
 	}
 }
 
+// actionErrorVisible reports whether this call's error still belongs to
+// the window that started it. A newer workspace or certify window does
+// not show the older error.
+func (s *uiState) actionErrorVisible(title string, out actionOutcome) bool {
+	switch title {
+	case "action.certify_uids", "action.export_certified_public":
+		return s.certActionCurrent(out)
+	case "action.preview_certs":
+		return s.previewActionCurrent(out)
+	case "action.merge_certs":
+		return s.mergeActionCurrent(out)
+	default:
+		return true
+	}
+}
+
 func childActionTitle(title string) bool {
 	switch title {
-	case "action.generate_key", "action.import_keys", "action.add_subkey", "action.set_key_expiry", "action.revoke_key", "action.certify_uids":
+	case "action.generate_key", "action.import_keys", "action.add_subkey", "action.set_key_expiry", "action.revoke_key", "action.certify_uids", "action.export_certified_public", "action.merge_certs":
 		return true
 	default:
 		return false
@@ -221,8 +240,10 @@ func (s *uiState) childOwnsError(title string) bool {
 		w = s.expiryWin
 	case "action.revoke_key":
 		w = s.revokeWin
-	case "action.certify_uids":
+	case "action.certify_uids", "action.export_certified_public":
 		w = s.certWin
+	case "action.merge_certs":
+		w = s.mergeWin
 	}
 	return w != nil && !w.IsDestroyed()
 }

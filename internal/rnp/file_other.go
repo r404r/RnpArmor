@@ -2,7 +2,9 @@
 
 package rnp
 
-import "os"
+import (
+	"os"
+)
 
 // publish copies tmp onto a new dst created with O_EXCL. This is not
 // atomic. The Linux path uses renameat2 and is the one exercised by tests.
