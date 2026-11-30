@@ -39,6 +39,23 @@ const (
 // it to simulate a failed publish, and must restore it.
 var publishExisting = replaceRegularFile
 
+// exportMergedPackets is the public keyring written by a merge. Tests may
+// swap it to simulate an export that exceeds the read limit.
+var exportMergedPackets = func(s *Session, ctx context.Context) ([]byte, error) {
+	return s.exportPublicPackets(ctx)
+}
+
+// CertificationIDs returns the third-party signature bodies added to target
+// for signer between before and the key now in the session.
+func (s *Session) CertificationIDs(ctx context.Context, before []byte, signer, target string, uids []string) ([]string, error) {
+	after, err := s.exportKeyBinary(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	defer wipe(after)
+	return addedCertificationIDs(before, after, signer, uids)
+}
+
 // IncomingCert is one certification from the file that is not already on
 // the workspace key. UserID is the raw user ID packet. VerifiedFingerprint
 // is set only when the signature check completed.
@@ -52,6 +69,10 @@ type IncomingCert struct {
 	SignerMissing       bool
 	ExpireKnown         bool
 	ExpireSeconds       uint32
+	// PacketID is the signature packet body. It is not a timestamp or issuer.
+	PacketID string
+	// Check is CertCheckVerified, CertCheckMissing, or CertCheckInvalid.
+	Check string
 }
 
 // IncomingCertGroup keeps certifications for one exact user ID together.
@@ -72,8 +93,8 @@ type CertChange struct {
 
 // CertPreview is the no-write description of one external public key.
 // Baseline is the sha256 of the workspace pubring bytes. Source is the
-// sha256 of the external file. Dir, DirDev, and DirIno are filled by
-// BindCertPreview and checked again before a write.
+// sha256 of the external file. Dir and DirInfo are filled by BindCertPreview.
+// DirInfo comes from the directory handle opened at bind time.
 type CertPreview struct {
 	TargetFingerprint string
 	NewCerts          []IncomingCert
@@ -81,8 +102,7 @@ type CertPreview struct {
 	Baseline          string
 	Source            string
 	Dir               string
-	DirDev            uint64
-	DirIno            uint64
+	DirInfo           os.FileInfo
 }
 
 // GroupIncomingCerts groups certifications by exact user ID, in order.
@@ -110,8 +130,9 @@ func PreviewIncomingCerts(ctx context.Context, libPath string, pubRing, file []b
 	if len(pubRing) > MaxInput || len(file) > MaxInput {
 		return CertPreview{}, ErrTooLarge
 	}
-	if secretKeyMaterial(file) {
-		return CertPreview{}, ErrCertSecret
+	fileXfer, err := parsePublicTransfer(file)
+	if err != nil {
+		return CertPreview{}, fmt.Errorf("parse file: %w", err)
 	}
 	fileSess, err := OpenOptionalPass(libPath, nil)
 	if err != nil {
@@ -133,6 +154,14 @@ func PreviewIncomingCerts(ctx context.Context, libPath string, pubRing, file []b
 	if err := fileSess.noteOpaquePrimary(ctx, target.Fingerprint); err != nil {
 		return CertPreview{}, err
 	}
+	exported, err := fileSess.exportKeyBinary(ctx, target.Fingerprint)
+	if err != nil {
+		return CertPreview{}, err
+	}
+	defer wipe(exported)
+	if err := sameSignatureBodies(fileXfer, exported); err != nil {
+		return CertPreview{}, fmt.Errorf("roundtrip: %w", err)
+	}
 
 	localSess, err := OpenOptionalPass(libPath, nil)
 	if err != nil {
@@ -149,6 +178,15 @@ func PreviewIncomingCerts(ctx context.Context, libPath string, pubRing, file []b
 	local, ok := findPrimary(localKeys, target.Fingerprint)
 	if !ok {
 		return CertPreview{}, ErrCertAbsent
+	}
+	localBin, err := localSess.exportKeyBinary(ctx, target.Fingerprint)
+	if err != nil {
+		return CertPreview{}, err
+	}
+	defer wipe(localBin)
+	localXfer, err := parsePublicTransfer(localBin)
+	if err != nil {
+		return CertPreview{}, fmt.Errorf("parse local: %w", err)
 	}
 
 	merged, err := OpenOptionalPass(libPath, nil)
@@ -171,8 +209,20 @@ func PreviewIncomingCerts(ctx context.Context, libPath string, pubRing, file []b
 		return CertPreview{}, ErrCertPrimary
 	}
 	certs, changes, err := diffCertifiedKey(local, mergedKey)
+	if err != nil && !errors.Is(err, ErrCertNone) {
+		return CertPreview{}, err
+	}
+	if errors.Is(err, ErrCertNone) {
+		certs = nil
+		changes = nil
+	}
+	changes, err = diffKeyShape(local, mergedKey)
 	if err != nil {
 		return CertPreview{}, err
+	}
+	certs, err = accountPackets(localXfer, fileXfer, certs, changes)
+	if err != nil {
+		return CertPreview{}, fmt.Errorf("account: %w", err)
 	}
 	sortIncoming(certs)
 	sortChanges(changes)
@@ -198,48 +248,66 @@ func BindCertPreview(dir string, p CertPreview) (CertPreview, error) {
 	if !info.IsDir() {
 		return CertPreview{}, ErrRelative
 	}
-	dev, ino, err := dirIdentity(abs)
+	dirInfo, err := openDirInfo(abs)
 	if err != nil {
 		return CertPreview{}, err
 	}
 	p.Dir = abs
-	p.DirDev = dev
-	p.DirIno = ino
+	p.DirInfo = dirInfo
 	return p, nil
 }
 
 // ApplyIncomingCerts merges file into dir's pubring.gpg when the preview
 // still matches. A stale preview, a failed publish, or a non-regular ring
-// leaves the existing files in place. secring.gpg is only read.
+// leaves the existing files in place. This path does not open secring.gpg.
+// The lock only overlaps another caller of this function; it does not stop
+// a writer that ignores it. A successful rename is success, with no later
+// read that could turn a finished publish into a failure.
 func ApplyIncomingCerts(ctx context.Context, libPath, dir string, file []byte, want CertPreview) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil || !filepath.IsAbs(abs) {
 		return ErrRelative
 	}
-	if filepath.Clean(want.Dir) != filepath.Clean(abs) || want.Baseline == "" || want.Source == "" || want.TargetFingerprint == "" {
+	if filepath.Clean(want.Dir) != filepath.Clean(abs) || want.Baseline == "" || want.Source == "" || want.TargetFingerprint == "" || want.DirInfo == nil {
 		return ErrCertStale
 	}
-	dev, ino, err := dirIdentity(abs)
+	nowDir, err := openDirInfo(abs)
 	if err != nil {
 		return err
 	}
-	if dev != want.DirDev || ino != want.DirIno {
+	if !os.SameFile(want.DirInfo, nowDir) {
 		return ErrCertStale
 	}
 	pubPath := filepath.Join(abs, "pubring.gpg")
-	secPath := filepath.Join(abs, "secring.gpg")
 	pub, err := ReadRegularFile(pubPath)
 	if err != nil {
 		return err
 	}
-	secBefore, secExists, err := readOptionalRegular(secPath)
-	if err != nil {
-		return err
-	}
+	defer wipe(pub)
 	if sumHex(pub) != want.Baseline || sumHex(file) != want.Source {
 		return ErrCertStale
 	}
-	again, err := PreviewIncomingCerts(ctx, libPath, pub, file)
+	unlock, err := holdMergeLock(abs)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	pubNow, err := ReadRegularFile(pubPath)
+	if err != nil {
+		return err
+	}
+	defer wipe(pubNow)
+	if !bytes.Equal(pub, pubNow) || sumHex(pubNow) != want.Baseline {
+		return ErrCertStale
+	}
+	lockedDir, err := openDirInfo(abs)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(want.DirInfo, lockedDir) {
+		return ErrCertStale
+	}
+	again, err := PreviewIncomingCerts(ctx, libPath, pubNow, file)
 	if err != nil {
 		return err
 	}
@@ -251,44 +319,36 @@ func ApplyIncomingCerts(ctx context.Context, libPath, dir string, file []byte, w
 		return err
 	}
 	defer sess.Close()
-	if err := sess.importPublicOnly(ctx, pub, file); err != nil {
+	if err := sess.importPublicOnly(ctx, pubNow, file); err != nil {
 		return err
 	}
-	out, err := sess.exportPublicPackets(ctx)
+	out, err := exportMergedPackets(sess, ctx)
 	if err != nil {
 		return err
 	}
 	defer wipe(out)
-	if err := sessionSeesPrimary(ctx, libPath, out, want.TargetFingerprint); err != nil {
+	if len(out) == 0 || len(out) > MaxInput {
+		return ErrTooLarge
+	}
+	if err := confirmPublished(ctx, libPath, pubNow, out, want); err != nil {
 		return err
 	}
-	pubNow, err := ReadRegularFile(pubPath)
+	pubLast, err := ReadRegularFile(pubPath)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(pub, pubNow) {
+	defer wipe(pubLast)
+	if !bytes.Equal(pubNow, pubLast) {
 		return ErrCertStale
 	}
-	dev2, ino2, err := dirIdentity(abs)
+	lastDir, err := openDirInfo(abs)
 	if err != nil {
 		return err
 	}
-	if dev2 != want.DirDev || ino2 != want.DirIno {
+	if !os.SameFile(lockedDir, lastDir) {
 		return ErrCertStale
 	}
-	if err := publishExisting(pubPath, out, 0o644); err != nil {
-		return err
-	}
-	if secExists {
-		secAfter, err := ReadRegularFile(secPath)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(secBefore, secAfter) {
-			return errors.New("secring bytes changed")
-		}
-	}
-	return nil
+	return publishExisting(pubPath, out, 0)
 }
 
 func (s *Session) importPublicOnly(ctx context.Context, ring, file []byte) error {
@@ -432,6 +492,121 @@ func sessionSeesPrimary(ctx context.Context, libPath string, pub []byte, fp stri
 	return nil
 }
 
+// ExportKeyBinary writes one public key, including subkeys, without armor.
+func (s *Session) ExportKeyBinary(ctx context.Context, fp string) ([]byte, error) {
+	return s.exportKeyBinary(ctx, fp)
+}
+
+func (s *Session) exportKeyBinary(ctx context.Context, fp string) ([]byte, error) {
+	var out []byte
+	err := s.Do(ctx, func(context.Context) error {
+		key, err := s.locateKeyHandle("fingerprint", strings.TrimSpace(fp))
+		if err != nil {
+			return err
+		}
+		defer bound.keyDestroy(key)
+		var output uintptr
+		if err := bound.check("output", bound.outMem(&output, MaxOutput)); err != nil {
+			return err
+		}
+		defer bound.outDestroy(output)
+		flags := keyExportSubkeys | keyExportPublic
+		if err := bound.check("key_export", bound.keyExport(key, output, flags)); err != nil {
+			return err
+		}
+		b, err := takeOutput(output)
+		if err != nil {
+			return err
+		}
+		out = b
+		return nil
+	})
+	return out, err
+}
+
+func sameSignatureBodies(file publicTransfer, exported []byte) error {
+	got, err := parsePublicTransfer(exported)
+	if err != nil {
+		return err
+	}
+	if !fpEqual(file.fingerprint, got.fingerprint) {
+		return ErrCertPrimary
+	}
+	have := map[string]int{}
+	for _, sig := range got.sigs {
+		have[sig.id]++
+	}
+	for _, sig := range file.sigs {
+		if have[sig.id] == 0 {
+			return fmt.Errorf("%w: export dropped a signature", ErrCertOpaque)
+		}
+		have[sig.id]--
+	}
+	for _, n := range have {
+		if n != 0 {
+			return fmt.Errorf("%w: export added a signature", ErrCertOpaque)
+		}
+	}
+	return nil
+}
+
+func primaryTransfers(ctx context.Context, libPath string, ring []byte) (map[string]publicTransfer, error) {
+	sess, err := OpenOptionalPass(libPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer sess.Close()
+	if err := sess.importPublicOnly(ctx, ring, nil); err != nil {
+		return nil, err
+	}
+	keys, err := sess.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]publicTransfer{}
+	for _, key := range primaryKeys(keys) {
+		bin, err := sess.exportKeyBinary(ctx, key.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+		xfer, perr := parsePublicTransfer(bin)
+		wipe(bin)
+		if perr != nil {
+			return nil, perr
+		}
+		out[normFP(key.Fingerprint)] = xfer
+	}
+	return out, nil
+}
+
+func confirmPublished(ctx context.Context, libPath string, before, after []byte, want CertPreview) error {
+	local, err := primaryTransfers(ctx, libPath, before)
+	if err != nil {
+		return err
+	}
+	merged, err := primaryTransfers(ctx, libPath, after)
+	if err != nil {
+		return err
+	}
+	if err := otherKeysUnchanged(local, merged, want.TargetFingerprint); err != nil {
+		return err
+	}
+	got, ok := merged[normFP(want.TargetFingerprint)]
+	if !ok {
+		return ErrCertPrimary
+	}
+	have := map[string]bool{}
+	for _, sig := range got.sigs {
+		have[sig.id] = true
+	}
+	for _, cert := range want.NewCerts {
+		if cert.PacketID == "" || !have[cert.PacketID] {
+			return ErrCertOpaque
+		}
+	}
+	return nil
+}
+
 func diffCertifiedKey(local, merged KeySummary) ([]IncomingCert, []CertChange, error) {
 	for _, cert := range local.Certifications {
 		if !certMatchesAny(merged.Certifications, cert) {
@@ -538,6 +713,16 @@ func incomingFrom(c UserIDCertification) IncomingCert {
 	if !c.SignerMissing {
 		verified = normFP(c.VerifiedFingerprint)
 	}
+	check := CertCheckVerified
+	if c.SignerMissing || verified == "" {
+		if c.SignerMissing {
+			check = CertCheckMissing
+		} else {
+			check = CertCheckInvalid
+		}
+	} else if !c.Valid {
+		check = CertCheckInvalid
+	}
 	return IncomingCert{
 		UserID:              c.RawUserID(),
 		Level:               c.Level,
@@ -548,6 +733,7 @@ func incomingFrom(c UserIDCertification) IncomingCert {
 		SignerMissing:       c.SignerMissing || verified == "",
 		ExpireKnown:         c.ExpireKnown,
 		ExpireSeconds:       c.ExpireSeconds,
+		Check:               check,
 	}
 }
 
@@ -660,6 +846,9 @@ func sortIncoming(certs []IncomingCert) {
 		if a.SignerPacket != b.SignerPacket {
 			return a.SignerPacket < b.SignerPacket
 		}
+		if a.PacketID != b.PacketID {
+			return a.PacketID < b.PacketID
+		}
 		return a.VerifiedFingerprint < b.VerifiedFingerprint
 	})
 }
@@ -731,67 +920,7 @@ func ReadRegularFile(path string) ([]byte, error) {
 	if info.Size() > MaxInput {
 		return nil, ErrTooLarge
 	}
-	return os.ReadFile(path)
-}
-
-func readOptionalRegular(path string) ([]byte, bool, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, false, ErrCertRing
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false, err
-	}
-	return b, true, nil
-}
-
-func secretKeyMaterial(b []byte) bool {
-	if bytes.Contains(b, []byte("BEGIN PGP PRIVATE KEY BLOCK")) || bytes.Contains(b, []byte("BEGIN PGP SECRET KEY BLOCK")) {
-		return true
-	}
-	if bytes.Contains(b, []byte("-----BEGIN PGP")) {
-		return false
-	}
-	return binaryHasSecretPacket(b)
-}
-
-func binaryHasSecretPacket(b []byte) bool {
-	i := 0
-	for i < len(b) {
-		if b[i]&0x80 == 0 {
-			return false
-		}
-		var tag, body int
-		var ok bool
-		if b[i]&0x40 != 0 {
-			tag = int(b[i] & 0x3f)
-			i++
-			body, i, ok = packetNewLength(b, i)
-		} else {
-			tag = int((b[i] >> 2) & 0x0f)
-			lt := b[i] & 0x03
-			i++
-			body, i, ok = packetOldLength(b, i, lt)
-		}
-		if !ok {
-			return false
-		}
-		if tag == 5 || tag == 7 {
-			return true
-		}
-		if body < 0 || i > len(b) || body > len(b)-i {
-			return false
-		}
-		i += body
-	}
-	return false
+	return ReadRegularLimited(path)
 }
 
 func packetNewLength(b []byte, i int) (int, int, bool) {

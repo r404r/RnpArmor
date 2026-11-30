@@ -3,25 +3,76 @@ package rnp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCertDeliveryDiffAndPackets(t *testing.T) {
-	if secretKeyMaterial([]byte("-----BEGIN PGP PRIVATE KEY BLOCK-----\n")) != true {
-		t.Fatal("armored secret key was accepted")
+	if _, err := parsePublicTransfer([]byte("-----BEGIN PGP PRIVATE KEY BLOCK-----\n")); !errors.Is(err, ErrCertSecret) {
+		t.Fatalf("armored secret key err=%v", err)
 	}
-	if secretKeyMaterial([]byte("-----BEGIN PGP PUBLIC KEY BLOCK-----\n")) {
-		t.Fatal("armored public key looked like a secret key")
+	if _, err := parsePublicTransfer([]byte("-----BEGIN PGP PUBLIC KEY BLOCK-----\nnot-a-key\n-----END PGP PUBLIC KEY BLOCK-----\n")); err == nil {
+		t.Fatal("broken public armor was accepted")
 	}
-	if !secretKeyMaterial([]byte{0xC5, 1, 0}) {
-		t.Fatal("binary secret-key packet was accepted")
+	if _, err := parsePublicTransfer([]byte{0xC5, 1, 0}); !errors.Is(err, ErrCertSecret) {
+		t.Fatalf("binary secret-key packet err=%v", err)
 	}
-	if secretKeyMaterial([]byte{0xC6, 1, 0}) {
-		t.Fatal("binary public-key packet was rejected")
+	if _, err := parsePublicTransfer([]byte{0xC6, 1, 0}); err == nil {
+		t.Fatal("truncated public-key packet was accepted")
+	}
+	sampleSig := func(tail byte) []byte {
+		return []byte{
+			4, 0x13, 1, 8, 0, 10,
+			9, 16, 1, 2, 3, 4, 5, 6, 7, 8,
+			0, 0, 0xab, 0xcd, tail,
+		}
+	}
+	left, err := signatureIdentity(sampleSig(1), "0102030405060708", "uid", "uid", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := signatureIdentity(sampleSig(2), "0102030405060708", "uid", "uid", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left.id == "" || left.id == right.id || left.issuer != right.issuer {
+		t.Fatalf("same-second signatures left=%+v right=%+v", left, right)
+	}
+	if crc24([]byte("123456789")) != 0x21CF02 {
+		t.Fatalf("crc24 %06x", crc24([]byte("123456789")))
+	}
+	secretArmor := "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + base64.StdEncoding.EncodeToString([]byte{0xC5, 1, 0}) + "\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	if _, err := parsePublicTransfer([]byte(secretArmor)); !errors.Is(err, ErrCertSecret) {
+		t.Fatalf("public armor hid a secret packet: %v", err)
+	}
+	plain := []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nYQ==\n-----END PGP PUBLIC KEY BLOCK-----\n")
+	if _, err := parsePublicTransfer(append(append([]byte(nil), plain...), 'x')); !errors.Is(err, ErrCertOpaque) {
+		t.Fatalf("trailing armor err=%v", err)
+	}
+	if _, err := parsePublicTransfer(append(append([]byte(nil), plain...), plain...)); !errors.Is(err, ErrCertPrimary) {
+		t.Fatalf("second armor block err=%v", err)
+	}
+	localXfer := publicTransfer{sigs: []transferSig{{id: "aaa", parent: "uid", uid: "u", issuer: "BBBB"}}}
+	fileXfer := publicTransfer{sigs: []transferSig{
+		{id: "aaa", parent: "uid", uid: "u", issuer: "BBBB"},
+		{id: "bbb", parent: "uid", uid: "u", issuer: "BBBB"},
+	}}
+	third, _, _, _, err := novelSigs(localXfer, fileXfer)
+	if err != nil || len(third) != 1 || third[0].id != "bbb" {
+		t.Fatalf("same-second packet identity third=%+v err=%v", third, err)
+	}
+	fileXfer.sigs = append(fileXfer.sigs, transferSig{id: "dir", parent: "direct"})
+	if _, err := accountPackets(localXfer, fileXfer, []IncomingCert{{UserID: "u"}}, nil); !errors.Is(err, ErrCertOpaque) {
+		t.Fatalf("unexplained direct signature err=%v", err)
+	}
+	selfOnly := publicTransfer{sigs: []transferSig{{id: "self", parent: "uid", self: true, uid: "u"}}}
+	if _, err := accountPackets(publicTransfer{}, selfOnly, nil, nil); !errors.Is(err, ErrCertNone) {
+		t.Fatalf("self-signature-only err=%v", err)
 	}
 	groups := GroupIncomingCerts([]IncomingCert{
 		{UserID: "one <a@ex>", Level: CertGeneric},
@@ -132,6 +183,15 @@ func TestIncomingCertDelivery(t *testing.T) {
 		t.Fatal("target has no user id")
 	}
 	uid := imported.UserIDs[0]
+	beforeBin, err := work.ExportKeyBinary(ctx, target.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := range beforeBin {
+			beforeBin[i] = 0
+		}
+	})
 	if err := work.CertifyUserIDs(ctx, CertifyRequest{
 		SignerFingerprint: signer.Fingerprint,
 		TargetFingerprint: target.Fingerprint,
@@ -146,6 +206,25 @@ func TestIncomingCertDelivery(t *testing.T) {
 	}
 	if strings.Contains(certified, "PRIVATE KEY") || strings.Contains(certified, "SECRET KEY") {
 		t.Fatal("certified export contained a secret key")
+	}
+	ids, err := work.CertificationIDs(ctx, beforeBin, signer.Fingerprint, target.Fingerprint, []string{uid})
+	if err != nil || len(ids) != 1 || ids[0] == "" {
+		t.Fatalf("certification identity ids=%v err=%v", ids, err)
+	}
+	if err := TransferHasSigIDs([]byte(certified), ids); err != nil {
+		t.Fatal(err)
+	}
+	if err := TransferHasSigIDs([]byte(pubTarget), ids); err == nil {
+		t.Fatal("the key from before this signing still matched the certification")
+	}
+	afterBin, err := work.ExportKeyBinary(ctx, target.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutated := append([]byte(nil), afterBin...)
+	mutated[len(mutated)-1] ^= 0xff
+	for i := range afterBin {
+		afterBin[i] = 0
 	}
 	dirA := t.TempDir()
 	if err := work.SaveTo(ctx, dirA); err != nil {
@@ -212,6 +291,12 @@ func TestIncomingCertDelivery(t *testing.T) {
 	}
 	if _, err := PreviewIncomingCerts(ctx, libPath(t), pubB, []byte(certified+"\n"+pubSigner)); !errors.Is(err, ErrCertPrimary) {
 		t.Fatalf("two primaries err=%v", err)
+	}
+	if _, err := PreviewIncomingCerts(ctx, libPath(t), pubB, append([]byte(certified), 'x')); !errors.Is(err, ErrCertOpaque) {
+		t.Fatalf("trailing certified armor err=%v", err)
+	}
+	if _, err := PreviewIncomingCerts(ctx, libPath(t), pubB, mutated); err == nil {
+		t.Fatal("a transfer with an unpreviewed signature change was accepted")
 	}
 	if _, err := PreviewIncomingCerts(ctx, libPath(t), pubB, []byte("not a key")); err == nil {
 		t.Fatal("bad file was accepted")
@@ -318,8 +403,19 @@ func TestIncomingCertDelivery(t *testing.T) {
 		t.Fatal("symlink target changed")
 	}
 
+	pubPath := filepath.Join(dirB, "pubring.gpg")
+	if err := os.Chmod(pubPath, 0o640); err != nil {
+		t.Fatal(err)
+	}
 	if err := ApplyIncomingCerts(ctx, libPath(t), dirB, []byte(certified), bound); err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("pubring mode %o", info.Mode().Perm())
 	}
 	if sec := mustRead(t, filepath.Join(dirB, "secring.gpg")); !bytes.Equal(sec, secB) {
 		t.Fatal("secring changed")
@@ -369,7 +465,133 @@ func TestIncomingCertDelivery(t *testing.T) {
 	if len(leftover) != 0 {
 		t.Fatalf("temp files left behind %v", leftover)
 	}
+
+	dirHuge := t.TempDir()
+	writeRing(t, dirHuge, pubB, secB)
+	hugeBound, err := BindCertPreview(dirHuge, preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevExport := exportMergedPackets
+	exportMergedPackets = func(*Session, context.Context) ([]byte, error) {
+		return bytes.Repeat([]byte{1}, MaxInput+1), nil
+	}
+	t.Cleanup(func() { exportMergedPackets = prevExport })
+	if err := ApplyIncomingCerts(ctx, libPath(t), dirHuge, []byte(certified), hugeBound); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over-limit publish err=%v", err)
+	}
+	exportMergedPackets = prevExport
+	if pub, sec := readRing(t, dirHuge); !bytes.Equal(pub, pubB) || !bytes.Equal(sec, secB) {
+		t.Fatal("over-limit publish changed a keyring")
+	}
 }
+
+func TestCertDeliveryFileEdges(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.bin")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(MaxInput, ioSeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegularLimited(big); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over-limit read err=%v", err)
+	}
+	link := filepath.Join(dir, "big.link")
+	if err := os.Symlink(big, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegularLimited(link); !errors.Is(err, ErrCertRing) {
+		t.Fatalf("symlink read err=%v", err)
+	}
+
+	dst := filepath.Join(dir, "out.asc")
+	if err := os.WriteFile(dst, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishExclusive(dst, []byte("new"), 0o644); !errors.Is(err, ErrExists) {
+		t.Fatalf("existing file err=%v", err)
+	}
+	if got := mustRead(t, dst); string(got) != "keep" {
+		t.Fatalf("existing file became %q", got)
+	}
+	alias := filepath.Join(dir, "out.link")
+	if err := os.Symlink(dst, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishExclusive(alias, []byte("new"), 0o644); !errors.Is(err, ErrExists) {
+		t.Fatalf("symlink publish err=%v", err)
+	}
+	if got := mustRead(t, dst); string(got) != "keep" {
+		t.Fatalf("symlink target became %q", got)
+	}
+	hard := filepath.Join(dir, "out.hard")
+	if err := os.Link(dst, hard); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishExclusive(hard, []byte("new"), 0o644); !errors.Is(err, ErrExists) {
+		t.Fatalf("hard link publish err=%v", err)
+	}
+	if got := mustRead(t, dst); string(got) != "keep" {
+		t.Fatalf("hard link target became %q", got)
+	}
+	fresh := filepath.Join(dir, "fresh.asc")
+	if err := PublishExclusive(fresh, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, fresh); string(got) != "ok" {
+		t.Fatalf("new file %q", got)
+	}
+
+	asDir := filepath.Join(dir, "pubring.gpg")
+	if err := os.Mkdir(asDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceRegularFile(asDir, []byte("nope"), 0); !errors.Is(err, ErrCertRing) {
+		t.Fatalf("directory replace err=%v", err)
+	}
+	if info, err := os.Lstat(asDir); err != nil || !info.IsDir() {
+		t.Fatalf("directory replacement info=%v err=%v", info, err)
+	}
+
+	lockDir := t.TempDir()
+	unlock, err := holdMergeLock(lockDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan struct{})
+	go func() {
+		second, err := holdMergeLock(lockDir)
+		if err != nil {
+			t.Errorf("second lock %v", err)
+			close(held)
+			return
+		}
+		close(held)
+		second()
+	}()
+	select {
+	case <-held:
+		t.Fatal("second merge lock was not blocked")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-held:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second merge lock stayed blocked")
+	}
+}
+
+const ioSeekStart = 0
 
 func publicRingWith(t *testing.T, ctx context.Context, pubRing, extra []byte) []byte {
 	t.Helper()

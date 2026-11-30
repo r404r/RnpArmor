@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -24,18 +23,29 @@ type certDelivery struct {
 	signerFP     string
 	targetFP     string
 	uids         []string
+	sigIDs       []string
+	wsGen        uint64
+	winEpoch     uint64
 }
 
-func (s *uiState) noteCertWritten(ws string, listed bool) {
+func (s *uiState) noteCertWritten(ws string, listed bool, signer, target string, uids, sigs []string) {
 	ws = strings.TrimSpace(ws)
+	signer = strings.TrimSpace(signer)
+	target = strings.TrimSpace(target)
+	if signer == "" || target == "" {
+		return
+	}
 	s.certDelivery = certDelivery{
 		ready:        true,
-		canExport:    listed && ws != "",
+		canExport:    listed && ws != "" && len(sigs) > 0,
 		rereadFailed: !listed,
 		workspace:    ws,
-		signerFP:     s.certReq.SignerFingerprint,
-		targetFP:     s.certReq.TargetFingerprint,
-		uids:         append([]string(nil), s.certReq.UserIDs...),
+		signerFP:     signer,
+		targetFP:     target,
+		uids:         append([]string(nil), uids...),
+		sigIDs:       append([]string(nil), sigs...),
+		wsGen:        s.wsGen,
+		winEpoch:     s.certWinEpoch,
 	}
 	s.certStep = 2
 	s.certExportNote = ""
@@ -112,6 +122,8 @@ func (s *uiState) exportCertifiedPublic() {
 	}
 	boundWS := d.workspace
 	boundFP := d.targetFP
+	boundGen := d.wsGen
+	boundEpoch := d.winEpoch
 	title := s.tr("dlg.export_certified")
 	base := stripID(boundFP)
 	if len(base) > 16 {
@@ -134,7 +146,8 @@ func (s *uiState) exportCertifiedPublic() {
 		}
 		mygo.RunOnMain(func() {
 			if !boundCertExportOK(s.workspace, boundWS, boundFP, s.certDelivery.ready, s.certDelivery.canExport) ||
-				!fpEqualText(s.certDelivery.targetFP, boundFP) {
+				!fpEqualText(s.certDelivery.targetFP, boundFP) ||
+				s.wsGen != boundGen || s.certDelivery.winEpoch != boundEpoch || s.certWinEpoch != boundEpoch {
 				s.certErr = s.tr("err.cert_export_workspace")
 				s.invalidateCert()
 				return
@@ -176,20 +189,33 @@ func (s *uiState) exportCertifiedPublicFile(sess *rnp.Session, ctx context.Conte
 	if strings.Contains(v, "PRIVATE KEY") || strings.Contains(v, "SECRET KEY") {
 		return actionResult{}, fmt.Errorf("%s", in.tr("err.cert_export_secret"))
 	}
-	path := strings.TrimSpace(in.exportPath)
-	if path == "" {
-		return actionResult{}, fmt.Errorf("%s", in.tr("err.cert_export_workspace"))
+	if err := rnp.TransferHasSigIDs([]byte(v), in.certSigIDs); err != nil {
+		return actionResult{}, fmt.Errorf("%s", in.tr("err.cert_export_mismatch"))
 	}
-	if err := writeExportFile(path, []byte(v), 0o644); err != nil {
+	path := strings.TrimSpace(in.exportPath)
+	base := strings.ToLower(filepath.Base(path))
+	if path == "" || base == "pubring.gpg" || base == "secring.gpg" {
+		return actionResult{}, fmt.Errorf("%s", in.tr("err.cert_export_exists"))
+	}
+	if err := rnp.PublishExclusive(path, []byte(v), 0o644); err != nil {
+		if errors.Is(err, rnp.ErrExists) {
+			return actionResult{}, fmt.Errorf("%s", in.tr("err.cert_export_exists"))
+		}
 		return actionResult{}, err
 	}
 	return actionResult{}, nil
 }
 
 func (s *uiState) chooseCertFile() {
+	if s.busy || s.certMerging {
+		return
+	}
+	s.pickEpoch++
+	epoch := s.pickEpoch
+	gen := s.wsGen
+	ws := s.workspace
 	parent := s.mainWin
 	title := s.tr("dlg.merge_certs")
-	ringErr := s.tr("err.cert_file_ring")
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: parent,
@@ -206,36 +232,55 @@ func (s *uiState) chooseCertFile() {
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
 			return
 		}
-		info, err := os.Lstat(paths[0])
+		b, err := rnp.ReadRegularLimited(paths[0])
 		if err != nil {
-			s.reportAsyncErr(err)
-			return
-		}
-		if !info.Mode().IsRegular() {
-			s.reportAsyncErr(fmt.Errorf("%s", ringErr))
-			return
-		}
-		b, err := os.ReadFile(paths[0])
-		if err != nil {
-			s.reportAsyncErr(err)
+			s.reportCertFileErr(err)
 			return
 		}
 		mygo.RunOnMain(func() {
+			if s.mainClosed || s.wsGen != gen || s.pickEpoch != epoch || !sameWorkspace(s.workspace, ws) {
+				wipeBytes(b)
+				return
+			}
 			s.wipeCertFile()
 			s.certFile = b
 			s.certMergeErr = ""
+			s.certMergeBlocked = false
 			s.run("action.preview_certs", s.previewIncomingCerts)
 		})
 	}()
 }
 
-func (s *uiState) wipeCertFile() {
-	for i := range s.certFile {
-		s.certFile[i] = 0
+func (s *uiState) reportCertFileErr(err error) {
+	if err == nil {
+		return
 	}
+	msg := err.Error()
+	if errors.Is(err, rnp.ErrCertRing) {
+		msg = s.tr("err.cert_file_ring")
+	} else if errors.Is(err, rnp.ErrTooLarge) {
+		msg = s.tr("err.cert_file_limit")
+	}
+	s.reportAsyncErr(fmt.Errorf("%s", msg))
+}
+
+func wipeBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+func (s *uiState) wipeCertBytes() {
+	wipeBytes(s.certFile)
 	s.certFile = nil
+}
+
+func (s *uiState) wipeCertFile() {
+	s.wipeCertBytes()
 	s.certPreview = rnp.CertPreview{}
 	s.certMergeErr = ""
+	s.certMerging = false
+	s.certMergeBlocked = false
 }
 
 func (s *uiState) previewIncomingCerts(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {
@@ -298,6 +343,8 @@ func incomingCertError(tr func(string) string, err error) error {
 		key = "err.cert_preview_stale"
 	case errors.Is(err, rnp.ErrCertRing):
 		key = "err.cert_file_ring"
+	case errors.Is(err, rnp.ErrTooLarge):
+		key = "err.cert_file_limit"
 	}
 	if key == "" {
 		return err
@@ -332,14 +379,20 @@ func (s *uiState) closeMergeWindow() {
 }
 
 func (s *uiState) submitMergeCerts() {
+	if s.certMerging || s.certMergeBlocked || s.busy {
+		return
+	}
 	if strings.TrimSpace(s.certPreview.TargetFingerprint) == "" {
 		return
 	}
-	if !sameWorkspace(s.workspace, s.certPreview.Dir) {
+	if !sameWorkspace(s.workspace, s.certPreview.Dir) || s.wsGen != s.certBoundGen {
 		s.certMergeErr = s.tr("err.cert_preview_stale")
+		s.certMergeBlocked = true
+		s.wipeCertBytes()
 		return
 	}
 	s.certMergeErr = ""
+	s.certMerging = true
 	s.run("action.merge_certs", s.mergeIncomingCerts)
 }
 
@@ -363,15 +416,22 @@ func (s *uiState) viewMergeCerts(c *ui.Context) {
 					for _, ch := range p.Changes {
 						ui.Text(c, s.certChangeLine(ch))
 					}
+					if s.certMerging {
+						ui.Text(c, s.tr("hint.cert_merging")).FontSize(12)
+					}
 					if s.certMergeErr != "" {
 						ui.Text(c, s.certMergeErr).TextColor(c.Theme().Danger)
 					}
 					ui.Row(c).Gap(8).Wrap().Children(func() {
-						if rnpPrimaryButton(c, s.tr("btn.merge_certs_confirm")).Clicked() {
-							s.submitMergeCerts()
+						if !s.certMerging && !s.certMergeBlocked {
+							if rnpPrimaryButton(c, s.tr("btn.merge_certs_confirm")).Clicked() {
+								s.submitMergeCerts()
+							}
 						}
-						if rnpButton(c, s.tr("btn.cancel")).Clicked() {
-							s.closeMergeWindow()
+						if !s.certMerging {
+							if rnpButton(c, s.tr("btn.cancel")).Clicked() {
+								s.closeMergeWindow()
+							}
 						}
 					})
 				})
@@ -389,12 +449,21 @@ func (s *uiState) viewIncomingCerts(c *ui.Context, certs []rnp.IncomingCert) {
 				kind = s.tr("cert.kind.revocation")
 			}
 			ui.Textf(c, "%s · %s", kind, formatKeyDate(cert.CreatedUnix, s.tr("label.never")))
-			if cert.SignerMissing || cert.VerifiedFingerprint == "" {
-				ui.Text(c, s.tr("cert.check.unchecked")).FontSize(12).TextColor(c.Theme().TextMuted)
+			switch cert.Check {
+			case rnp.CertCheckInvalid:
+				ui.Text(c, s.tr("cert.check.invalid")).FontSize(12).TextColor(c.Theme().TextMuted)
 				if cert.SignerPacket != "" {
 					s.viewFingerprintBlock(c, cert.SignerPacket)
 				}
 				continue
+			case rnp.CertCheckMissing, "":
+				if cert.SignerMissing || cert.VerifiedFingerprint == "" || cert.Check == rnp.CertCheckMissing {
+					ui.Text(c, s.tr("cert.check.unchecked")).FontSize(12).TextColor(c.Theme().TextMuted)
+					if cert.SignerPacket != "" {
+						s.viewFingerprintBlock(c, cert.SignerPacket)
+					}
+					continue
+				}
 			}
 			ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
 			s.viewFingerprintBlock(c, cert.VerifiedFingerprint)

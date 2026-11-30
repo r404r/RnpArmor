@@ -2553,6 +2553,16 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "下面列出的是这个文件会带来的更新。钥匙上已有的认证不会当成新增。",
 		LangJA: "下の一覧は、このファイルが加える更新です。鍵にすでにある認証は新規として表示しません。",
 	},
+	"hint.cert_merging": {
+		LangEN: "Merging into this workspace. This page cannot be canceled now.",
+		LangZH: "正在合并到这个工作区。现在不能取消。",
+		LangJA: "このワークスペースへ結合しています。今はキャンセルできません。",
+	},
+	"hint.cert_merged_list": {
+		LangEN: "The certifications were merged, but the key list could not be reread. Do not merge this file again.",
+		LangZH: "认证已经合并，但钥匙列表没能重新读出。不要再次合并这个文件。",
+		LangJA: "認証は結合しましたが、鍵一覧を読み直せませんでした。このファイルを再度結合しないでください。",
+	},
 	"label.cert_new": {
 		LangEN: "New certifications",
 		LangZH: "新增认证",
@@ -2598,6 +2608,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "这里没有签发人的公钥，所以无法校验这条签名。",
 		LangJA: "署名者の公開鍵が無いため、この署名は検証できません。",
 	},
+	"cert.check.invalid": {
+		LangEN: "The signer's public key is here, but this signature did not check.",
+		LangZH: "签发人的公钥在这里，但这条签名没有通过校验。",
+		LangJA: "署名者の公開鍵はありますが、この署名は検証できませんでした。",
+	},
 	"err.cert_export_workspace": {
 		LangEN: "The workspace changed, so this export was not written.",
 		LangZH: "工作区已经换过，所以没有写出这次导出。",
@@ -2607,6 +2622,21 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangEN: "The export contained a secret key and was not written.",
 		LangZH: "导出内容含有私钥，没有写出。",
 		LangJA: "書き出しに秘密鍵が含まれていたため、保存しませんでした。",
+	},
+	"err.cert_export_exists": {
+		LangEN: "That path already exists, so nothing was written. Choose another file name.",
+		LangZH: "这个路径已经存在，没有写出。请另选一个文件名。",
+		LangJA: "そのパスは既にあるため、書き出しませんでした。別のファイル名を選んでください。",
+	},
+	"err.cert_export_mismatch": {
+		LangEN: "This key no longer contains the certification from this signing, so nothing was written.",
+		LangZH: "这把钥匙上已经没有这次写入的认证，没有写出。",
+		LangJA: "この鍵には今回の認証がもう無いため、書き出しませんでした。",
+	},
+	"err.cert_file_limit": {
+		LangEN: "The file is larger than this review can read. Nothing was written.",
+		LangZH: "文件超过这次查看能读取的大小，没有写入。",
+		LangJA: "ファイルがこの確認で読める大きさを超えています。何も書き込んでいません。",
 	},
 	"err.cert_file_secret": {
 		LangEN: "This file contains a secret key. It was not merged.",
@@ -2624,9 +2654,9 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangJA: "このワークスペースには、その主鍵がまだありません。",
 	},
 	"err.cert_file_none": {
-		LangEN: "The file has no new certification to merge.",
-		LangZH: "文件里没有可以合并的新认证。",
-		LangJA: "結合できる新しい認証がファイルにありません。",
+		LangEN: "The file has no new third-party certification. A self-signature or a certification already on the key is not merged.",
+		LangZH: "文件里没有新的第三方认证。自签名或钥匙上已有的认证不会合并。",
+		LangJA: "新しい第三者の認証がありません。自己署名や、鍵にすでにある認証は結合しません。",
 	},
 	"err.cert_file_opaque": {
 		LangEN: "The file has a change this preview cannot describe, so it was not merged.",

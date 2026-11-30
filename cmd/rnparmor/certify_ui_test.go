@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -146,12 +148,26 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 	s.certPass = "secret-pass"
 	s.pendingCloseCert = false
 	s.workspace = "/tmp/ws-a"
+	signer := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	target := "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	savedUIDs := []string{"One <one@ex>", "Two <two@ex>"}
+	sigs := []string{"sig-one", "sig-two"}
 	s.certReq = rnp.CertifyRequest{
-		SignerFingerprint: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-		TargetFingerprint: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-		UserIDs:           []string{"One <one@ex>", "Two <two@ex>"},
+		SignerFingerprint: signer,
+		TargetFingerprint: target,
+		UserIDs:           append([]string(nil), savedUIDs...),
 	}
-	s.applyResult("action.certify_uids", actionOutcome{workspace: s.workspace, haveKeys: true})
+	saved := actionOutcome{
+		workspace: s.workspace,
+		haveKeys:  true,
+		res: actionResult{
+			certSigner: signer,
+			certTarget: target,
+			certUIDs:   append([]string(nil), savedUIDs...),
+			certSigIDs: append([]string(nil), sigs...),
+		},
+	}
+	s.applyResult("action.certify_uids", saved)
 	if s.pendingCloseCert || s.certShowPass || s.certErr != "" || s.certStep != 2 || !s.certDelivery.canExport {
 		t.Fatalf("saved page close=%v show=%v err=%q step=%d export=%v", s.pendingCloseCert, s.certShowPass, s.certErr, s.certStep, s.certDelivery.canExport)
 	}
@@ -161,22 +177,39 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 	if boundCertExportOK("/tmp/ws-b", s.certDelivery.workspace, s.certDelivery.targetFP, true, true) {
 		t.Fatal("a different workspace was allowed to export")
 	}
-	if s.certDelivery.signerFP != s.certReq.SignerFingerprint || len(s.certDelivery.uids) != 2 {
-		t.Fatalf("delivery %+v", s.certDelivery)
+	s.certReq.SignerFingerprint = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+	s.certReq.UserIDs = []string{"Changed <changed@ex>"}
+	if s.certDelivery.signerFP != signer || s.certDelivery.targetFP != target || len(s.certDelivery.uids) != 2 || s.certDelivery.uids[0] != savedUIDs[0] || len(s.certDelivery.sigIDs) != 2 || s.certDelivery.sigIDs[0] != sigs[0] {
+		t.Fatalf("delivery followed a later request %+v", s.certDelivery)
+	}
+	stale := saved
+	stale.wsGen = 9
+	stale.res.certSigner = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+	stale.res.certUIDs = []string{"Other <other@ex>"}
+	stale.res.certSigIDs = []string{"other-sig"}
+	s.applyResult("action.certify_uids", stale)
+	if s.certDelivery.signerFP != signer || s.certStep != 2 || s.certDelivery.sigIDs[0] != sigs[0] {
+		t.Fatalf("stale result changed the page %+v", s.certDelivery)
 	}
 	s.pendingCloseCert = false
-	s.applyResult("action.certify_uids", actionOutcome{err: fmt.Errorf("bad pass")})
+	s.applyResult("action.certify_uids", actionOutcome{err: fmt.Errorf("bad pass"), workspace: s.workspace})
 	if s.pendingCloseCert || s.certErr == "" || s.certDelivery.ready {
 		t.Fatalf("failure close=%v err=%q ready=%v", s.pendingCloseCert, s.certErr, s.certDelivery.ready)
 	}
 	s.certReq.UserIDs = []string{"One <one@ex>"}
 	s.applyResult("action.certify_uids", actionOutcome{
-		res:           actionResult{persist: persistUpdate},
+		res: actionResult{
+			persist:    persistUpdate,
+			certSigner: signer,
+			certTarget: target,
+			certUIDs:   []string{"One <one@ex>"},
+			certSigIDs: []string{"sig-one"},
+		},
 		err:           fmt.Errorf("refresh failed"),
 		suspendBadges: true,
 		workspace:     s.workspace,
 	})
-	if !s.certDelivery.ready || s.certDelivery.canExport || !s.certDelivery.rereadFailed || s.certStep != 2 {
+	if !s.certDelivery.ready || s.certDelivery.canExport || !s.certDelivery.rereadFailed || s.certStep != 2 || s.certDelivery.signerFP != signer {
 		t.Fatalf("reread delivery %+v step=%d", s.certDelivery, s.certStep)
 	}
 
@@ -205,6 +238,113 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 		if ok != tc.want {
 			t.Fatalf("%s present=%v texts=%v", tc.name, ok, tt.Texts())
 		}
+	}
+}
+
+func TestCertDeliveryGenerationAndMergeBlock(t *testing.T) {
+	s := &uiState{workspace: "/tmp/ws-a"}
+	if !s.adoptWorkspace("/tmp/ws-b") || s.wsGen != 1 || s.pickEpoch != 1 {
+		t.Fatalf("first switch gen=%d pick=%d", s.wsGen, s.pickEpoch)
+	}
+	if !s.adoptWorkspace("/tmp/ws-a") || s.wsGen != 2 || s.pickEpoch != 2 || s.workspace != "/tmp/ws-a" {
+		t.Fatalf("return switch gen=%d pick=%d ws=%s", s.wsGen, s.pickEpoch, s.workspace)
+	}
+	if !s.adoptWorkspace("/tmp/ws-a") || s.wsGen != 2 {
+		t.Fatal("the same path changed the generation")
+	}
+
+	s.certFile = []byte("secret-bytes")
+	s.certPreview = rnp.CertPreview{Dir: "/tmp/ws-a", TargetFingerprint: "AABB"}
+	s.certMerging = true
+	s.certBoundGen = s.wsGen
+	s.applyResult("action.merge_certs", actionOutcome{
+		res:           actionResult{saved: true},
+		err:           fmt.Errorf("list failed"),
+		suspendBadges: true,
+		workspace:     s.workspace,
+		wsGen:         s.wsGen,
+	})
+	if !s.certMergeBlocked || s.certMerging || s.certFile != nil || s.certMergeErr != s.tr("hint.cert_merged_list") || s.lastErr != "" || !s.statusDone {
+		t.Fatalf("merged list failure blocked=%v merging=%v file=%d err=%q last=%q done=%v", s.certMergeBlocked, s.certMerging, len(s.certFile), s.certMergeErr, s.lastErr, s.statusDone)
+	}
+	if s.certPreview.TargetFingerprint == "" {
+		t.Fatal("list failure closed the preview")
+	}
+
+	s.certMerging = false
+	s.certMergeBlocked = false
+	s.certMergeErr = ""
+	s.certFile = []byte("keep")
+	s.applyResult("action.merge_certs", actionOutcome{
+		err:       fmt.Errorf("disk full"),
+		workspace: s.workspace,
+		wsGen:     s.wsGen,
+	})
+	if s.certMergeBlocked || s.certMerging || string(s.certFile) != "keep" || s.certMergeErr == "" {
+		t.Fatalf("retry path blocked=%v merging=%v file=%q err=%q", s.certMergeBlocked, s.certMerging, s.certFile, s.certMergeErr)
+	}
+}
+
+func TestCertificationDeliveryDocs(t *testing.T) {
+	root := filepath.Join("..", "..")
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	en := read("docs/USER_GUIDE.md")
+	zh := read("docs/USER_GUIDE.zh-CN.md")
+	for _, phrase := range []string{
+		"does not replace an existing file",
+		"will not write a file named pubring.gpg or secring.gpg",
+		"no longer on the key",
+		"one complete public key",
+		"shown separately from a missing signer",
+		"does not read secring.gpg",
+		"Cancel is unavailable",
+		"does not ask to merge that file again",
+		"ordinary import does not use it",
+		"These rules apply only to this review",
+	} {
+		if !strings.Contains(en, phrase) {
+			t.Fatalf("english guide missing %q", phrase)
+		}
+	}
+	for _, phrase := range []string{
+		"不会覆盖已有文件",
+		"一份完整的公钥",
+		"分开显示",
+		"用同一目录里的临时文件替换 `pubring.gpg`",
+		"不读取 `secring.gpg`",
+		"不能取消",
+		"不再要求合并这个文件",
+		"普通导入也不使用它",
+		"这些规则只适用于这次查看",
+	} {
+		if !strings.Contains(zh, phrase) {
+			t.Fatalf("chinese guide missing %q", phrase)
+		}
+	}
+	if strings.Contains(zh, "把 pubring.gpg 替换成临时文件") || strings.Contains(zh, "主键") || strings.Contains(zh, "副键") {
+		t.Fatal("chinese guide uses a reversed replace phrase or the wrong key term")
+	}
+	readmeEN := read("README.md")
+	readmeZH := read("README.zh-CN.md")
+	if !strings.Contains(readmeEN, "without replacing an existing file") || !strings.Contains(readmeEN, "only place these preview rules apply") {
+		t.Fatal("english readme")
+	}
+	if !strings.Contains(readmeZH, "不会覆盖已有文件") || !strings.Contains(readmeZH, "这些预览规则只用于这一次查看") {
+		t.Fatal("chinese readme")
+	}
+	todo := read("docs/FEATURE_TODO.md")
+	if !strings.Contains(todo, "这些保证只适用于这次查看") || !strings.Contains(todo, "不读取私钥环") {
+		t.Fatal("feature todo")
+	}
+	if strings.Contains(todo, "专项实现版本**：v") {
+		t.Fatal("feature todo assigned a version")
 	}
 }
 

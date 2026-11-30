@@ -227,6 +227,15 @@ type uiState struct {
 	certFile          []byte
 	certPreview       rnp.CertPreview
 	certMergeErr      string
+	certBoundGen      uint64
+	certMerging       bool
+	certMergeBlocked  bool
+	// wsGen changes on every workspace path change, including a return to a
+	// path that was current earlier. pickEpoch changes with it and with each
+	// file choice. certWinEpoch changes when the certify window opens or closes.
+	wsGen        uint64
+	pickEpoch    uint64
+	certWinEpoch uint64
 
 	idWin     *mygo.Window
 	idTarget  string
@@ -391,6 +400,8 @@ func main() {
 			st.closeRevokeWindow()
 			st.closeKeyserverWindows()
 			st.closeIdentityWindow()
+			st.closeCertifyWindow()
+			st.closeMergeWindow()
 		})
 		st.mainWin = w
 		st.applyMainMenu()
@@ -1031,8 +1042,12 @@ type actionInput struct {
 	certReq            rnp.CertifyRequest
 	certExportFP       string
 	certExportWS       string
+	certSigIDs         []string
 	certFile           []byte
 	certPreview        rnp.CertPreview
+	wsGen              uint64
+	pickEpoch          uint64
+	certWinEpoch       uint64
 }
 
 func (in actionInput) tr(key string) string {
@@ -1074,6 +1089,10 @@ type actionResult struct {
 	hasCertPreview        bool
 	certPreview           rnp.CertPreview
 	reloadKeyring         bool
+	certSigner            string
+	certTarget            string
+	certUIDs              []string
+	certSigIDs            []string
 }
 
 type actionOutcome struct {
@@ -1084,8 +1103,11 @@ type actionOutcome struct {
 	suspendBadges bool
 	// workspace is the directory this action started for. A key list or a
 	// badge pause applies only when it is still the current workspace.
-	workspace string
-	err       error
+	workspace    string
+	wsGen        uint64
+	pickEpoch    uint64
+	certWinEpoch uint64
+	err          error
 }
 
 func (s *uiState) snapshot() actionInput {
@@ -1140,6 +1162,10 @@ func (s *uiState) snapshot() actionInput {
 	in.certExportWS = s.certExportWS
 	s.certExportFP = ""
 	s.certExportWS = ""
+	in.certSigIDs = append([]string(nil), s.certDelivery.sigIDs...)
+	in.wsGen = s.wsGen
+	in.pickEpoch = s.pickEpoch
+	in.certWinEpoch = s.certWinEpoch
 	in.certFile = append([]byte(nil), s.certFile...)
 	in.certPreview = s.certPreview
 	in.certPreview.NewCerts = append([]rnp.IncomingCert(nil), s.certPreview.NewCerts...)
@@ -1178,6 +1204,9 @@ func (s *uiState) startRun(title string, fn sessionAction, silent bool) {
 		return
 	}
 	in := s.snapshot()
+	boundGen := in.wsGen
+	boundPick := in.pickEpoch
+	boundEpoch := in.certWinEpoch
 	mainWin := s.mainWin
 	aboutWin := s.aboutWin
 	headless := mainWin == nil || mainWin.IsDestroyed()
@@ -1198,6 +1227,9 @@ func (s *uiState) startRun(title string, fn sessionAction, silent bool) {
 			defer close(done)
 		}
 		out := performAction(in, fn)
+		out.wsGen = boundGen
+		out.pickEpoch = boundPick
+		out.certWinEpoch = boundEpoch
 		if out.err == nil {
 			if cerr := deliverClipboard(&out.res); cerr != nil {
 				out.err = cerr
@@ -1413,22 +1445,41 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 			s.ksBusy = false
 			s.ksErr = s.explainKS(out.err)
 		}
-		if title == "action.certify_uids" && out.suspendBadges && res.persist == persistUpdate {
-			s.noteCertWritten(out.workspace, false)
+		if title == "action.merge_certs" && res.saved && out.suspendBadges && s.mergeActionCurrent(out) {
+			s.lastErr = ""
+			s.statusDone = true
+			s.certMerging = false
+			s.certMergeBlocked = true
+			s.certMergeErr = s.tr("hint.cert_merged_list")
+			s.wipeCertBytes()
+			return
+		}
+		if title == "action.certify_uids" && out.suspendBadges && res.persist == persistUpdate && s.certActionCurrent(out) {
+			s.noteCertWritten(out.workspace, false, res.certSigner, res.certTarget, res.certUIDs, res.certSigIDs)
 			s.certErr = ""
 			s.lastErr = ""
 			s.statusDone = true
 			return
 		}
-		if title == "action.certify_uids" {
+		if title == "action.certify_uids" && s.certActionCurrent(out) {
 			s.certErr = s.lastErr
 			s.clearCertDelivery()
 		}
-		if title == "action.export_certified_public" {
+		if title == "action.export_certified_public" && s.certActionCurrent(out) {
 			s.certErr = s.lastErr
 		}
+		if title == "action.preview_certs" {
+			s.wipeCertFile()
+			if !s.previewActionCurrent(out) {
+				s.lastErr = ""
+			}
+		}
 		if title == "action.merge_certs" {
-			s.certMergeErr = s.lastErr
+			s.certMerging = false
+			if s.mergeActionCurrent(out) {
+				s.certMergeBlocked = false
+				s.certMergeErr = s.lastErr
+			}
 		}
 		return
 	}
@@ -1456,24 +1507,34 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		s.pendingCloseRevoke = true
 		s.resetRevokePassUI()
 	}
-	if title == "action.certify_uids" {
-		s.noteCertWritten(out.workspace, true)
+	if title == "action.certify_uids" && s.certActionCurrent(out) {
+		s.noteCertWritten(out.workspace, true, res.certSigner, res.certTarget, res.certUIDs, res.certSigIDs)
 		s.resetCertPassUI()
 		s.certPass = ""
 		s.certChecked = false
 	}
-	if title == "action.export_certified_public" {
+	if title == "action.export_certified_public" && s.certActionCurrent(out) {
 		s.certExportNote = s.tr("hint.cert_exported")
 		s.certErr = ""
 	}
 	if res.hasCertPreview {
-		s.certPreview = res.certPreview
-		s.certMergeErr = ""
-		s.pendingOpenMerge = true
+		if s.previewActionCurrent(out) {
+			s.certPreview = res.certPreview
+			s.certBoundGen = s.wsGen
+			s.certMergeErr = ""
+			s.certMergeBlocked = false
+			s.certMerging = false
+			s.pendingOpenMerge = true
+		} else {
+			s.wipeCertFile()
+		}
 	}
 	if title == "action.merge_certs" {
-		s.pendingCloseMerge = true
-		s.wipeCertFile()
+		s.certMerging = false
+		if s.mergeActionCurrent(out) {
+			s.pendingCloseMerge = true
+			s.wipeCertFile()
+		}
 	}
 	if title == "action.publish_key" && res.hasKeyserverArmor {
 		armor := res.keyserverArmor
@@ -1602,6 +1663,18 @@ func sameWorkspace(current, result string) bool {
 	return strings.TrimSpace(current) == strings.TrimSpace(result)
 }
 
+func (s *uiState) certActionCurrent(out actionOutcome) bool {
+	return !s.mainClosed && s.wsGen == out.wsGen && s.certWinEpoch == out.certWinEpoch && sameWorkspace(s.workspace, out.workspace)
+}
+
+func (s *uiState) previewActionCurrent(out actionOutcome) bool {
+	return !s.mainClosed && s.wsGen == out.wsGen && s.pickEpoch == out.pickEpoch && sameWorkspace(s.workspace, out.workspace)
+}
+
+func (s *uiState) mergeActionCurrent(out actionOutcome) bool {
+	return !s.mainClosed && s.wsGen == out.wsGen && sameWorkspace(s.workspace, out.workspace)
+}
+
 // adoptWorkspace makes dir the current workspace. A busy UI rejects the
 // change, so a dropped action cannot clear a pause or publish another
 // directory. A real path change pauses certification badges before the
@@ -1616,6 +1689,9 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	if s.workspace != dir {
 		s.workspace = dir
 		s.badgesSuspended = true
+		s.wsGen++
+		s.pickEpoch++
+		s.wipeCertFile()
 	}
 	return true
 }

@@ -41,6 +41,7 @@ func (s *uiState) openCertifyWindow(k rnp.KeySummary) {
 	}
 	already := s.certWin != nil && !s.certWin.IsDestroyed()
 	if !already {
+		s.certWinEpoch++
 		s.clearCertDelivery()
 		s.certTarget = k.Fingerprint
 		s.certUIDs = append([]string(nil), k.UserIDs...)
@@ -58,6 +59,7 @@ func (s *uiState) openCertifyWindow(k rnp.KeySummary) {
 	s.openChild(s.tr("title.certify_uids"), 640, 720, s.viewCertify, &s.certWin)
 	if !already && s.certWin != nil && !s.certWin.IsDestroyed() {
 		s.certWin.OnClosed(func() {
+			s.certWinEpoch++
 			s.resetCertPassUI()
 			s.certPass = ""
 			s.certChecked = false
@@ -495,10 +497,29 @@ func (s *uiState) submitCertify() {
 }
 
 func (s *uiState) certifyUserIDs(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {
+	before, err := sess.ExportKeyBinary(ctx, in.certReq.TargetFingerprint)
+	if err != nil {
+		return actionResult{}, err
+	}
+	defer func() {
+		for i := range before {
+			before[i] = 0
+		}
+	}()
 	if err := sess.CertifyUserIDs(ctx, in.certReq); err != nil {
 		return actionResult{}, err
 	}
-	return actionResult{persist: persistUpdate}, nil
+	ids, err := sess.CertificationIDs(ctx, before, in.certReq.SignerFingerprint, in.certReq.TargetFingerprint, in.certReq.UserIDs)
+	if err != nil {
+		return actionResult{}, err
+	}
+	return actionResult{
+		persist:    persistUpdate,
+		certSigner: in.certReq.SignerFingerprint,
+		certTarget: in.certReq.TargetFingerprint,
+		certUIDs:   append([]string(nil), in.certReq.UserIDs...),
+		certSigIDs: ids,
+	}, nil
 }
 
 func validateCertifyDraft(uids []string, picks []bool, signer string, protected bool, typed string, confirm, checked bool) ([]string, string) {
