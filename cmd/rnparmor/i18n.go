@@ -2533,6 +2533,16 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "认证已经写入，但钥匙列表没能重新读出。现在不能导出。",
 		LangJA: "認証は書き込みましたが、鍵一覧を読み直せませんでした。今は書き出せません。",
 	},
+	"hint.cert_saved_no_export": {
+		LangEN: "The certification was saved, but this page cannot export it.",
+		LangZH: "认证已经保存，但此页不能导出。",
+		LangJA: "認証は保存しましたが、このページからは書き出せません。",
+	},
+	"hint.cert_export_list": {
+		LangEN: "The public key file was written, but the key list could not be reread.",
+		LangZH: "公钥文件已经写出，但钥匙列表没能重新读出。",
+		LangJA: "公開鍵ファイルは書き出しましたが、鍵一覧を読み直せませんでした。",
+	},
 	"hint.cert_export_whole": {
 		LangEN: "This file is the whole public key. It can include other user IDs, subkeys, and certifications already on the key.",
 		LangZH: "这个文件是整把公钥，可能包含其他用户名、子密钥和这把钥匙上已有的认证。",
@@ -2604,9 +2614,9 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangJA: "失効がなくなります",
 	},
 	"cert.check.unchecked": {
-		LangEN: "The signer's public key is not here, so this signature cannot be checked.",
-		LangZH: "这里没有签发人的公钥，所以无法校验这条签名。",
-		LangJA: "署名者の公開鍵が無いため、この署名は検証できません。",
+		LangEN: "Unchecked. The signer's public key is not here, so this signature was not verified and does not change trust.",
+		LangZH: "未校验。这里没有签发人的公钥，所以这条签名没有通过验证，也不会改变信任。",
+		LangJA: "未検証。署名者の公開鍵が無いため、この署名は検証されておらず、信頼も変わりません。",
 	},
 	"cert.check.invalid": {
 		LangEN: "The signer's public key is here, but this signature did not check.",

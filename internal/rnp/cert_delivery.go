@@ -322,6 +322,11 @@ func ApplyIncomingCerts(ctx context.Context, libPath, dir string, file []byte, w
 	if err := sess.importPublicOnly(ctx, pubNow, file); err != nil {
 		return err
 	}
+	expected, err := sess.exportKeyBinary(ctx, want.TargetFingerprint)
+	if err != nil || len(expected) == 0 {
+		return ErrCertOpaque
+	}
+	defer wipe(expected)
 	out, err := exportMergedPackets(sess, ctx)
 	if err != nil {
 		return err
@@ -330,7 +335,7 @@ func ApplyIncomingCerts(ctx context.Context, libPath, dir string, file []byte, w
 	if len(out) == 0 || len(out) > MaxInput {
 		return ErrTooLarge
 	}
-	if err := confirmPublished(ctx, libPath, pubNow, out, want); err != nil {
+	if err := confirmPublished(ctx, libPath, pubNow, out, want, expected); err != nil {
 		return err
 	}
 	pubLast, err := ReadRegularFile(pubPath)
@@ -498,6 +503,10 @@ func (s *Session) ExportKeyBinary(ctx context.Context, fp string) ([]byte, error
 }
 
 func (s *Session) exportKeyBinary(ctx context.Context, fp string) ([]byte, error) {
+	return s.exportKeyBinaryFlags(ctx, fp, keyExportSubkeys|keyExportPublic)
+}
+
+func (s *Session) exportKeyBinaryFlags(ctx context.Context, fp string, flags uint32) ([]byte, error) {
 	var out []byte
 	err := s.Do(ctx, func(context.Context) error {
 		key, err := s.locateKeyHandle("fingerprint", strings.TrimSpace(fp))
@@ -510,7 +519,6 @@ func (s *Session) exportKeyBinary(ctx context.Context, fp string) ([]byte, error
 			return err
 		}
 		defer bound.outDestroy(output)
-		flags := keyExportSubkeys | keyExportPublic
 		if err := bound.check("key_export", bound.keyExport(key, output, flags)); err != nil {
 			return err
 		}
@@ -579,7 +587,10 @@ func primaryTransfers(ctx context.Context, libPath string, ring []byte) (map[str
 	return out, nil
 }
 
-func confirmPublished(ctx context.Context, libPath string, before, after []byte, want CertPreview) error {
+func confirmPublished(ctx context.Context, libPath string, before, after []byte, want CertPreview, expected []byte) error {
+	if len(expected) == 0 {
+		return ErrCertOpaque
+	}
 	local, err := primaryTransfers(ctx, libPath, before)
 	if err != nil {
 		return err
@@ -604,7 +615,27 @@ func confirmPublished(ctx context.Context, libPath string, before, after []byte,
 			return ErrCertOpaque
 		}
 	}
+	again, err := exportTargetFromRing(ctx, libPath, after, want.TargetFingerprint)
+	if err != nil {
+		return err
+	}
+	defer wipe(again)
+	if err := samePacketSet(expected, again); err != nil {
+		return err
+	}
 	return nil
+}
+
+func exportTargetFromRing(ctx context.Context, libPath string, ring []byte, fp string) ([]byte, error) {
+	sess, err := OpenOptionalPass(libPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer sess.Close()
+	if err := sess.importPublicOnly(ctx, ring, nil); err != nil {
+		return nil, err
+	}
+	return sess.exportKeyBinary(ctx, fp)
 }
 
 func diffCertifiedKey(local, merged KeySummary) ([]IncomingCert, []CertChange, error) {
@@ -677,7 +708,21 @@ func diffKeyShape(local, merged KeySummary) ([]CertChange, error) {
 	for fp, sub := range mergedSub {
 		prev, ok := localSub[fp]
 		if !ok {
+			if !sub.ValidTillKnown {
+				return nil, ErrCertOpaque
+			}
 			changes = append(changes, CertChange{Kind: CertChangeSubkey, Fingerprint: fp})
+			if sub.IsRevoked {
+				changes = append(changes, CertChange{Kind: CertChangeRevoked, Fingerprint: fp})
+			}
+			if sub.ExpiresUnix != 0 {
+				changes = append(changes, CertChange{
+					Kind:        CertChangeExpiry,
+					Fingerprint: fp,
+					BeforeUnix:  0,
+					AfterUnix:   sub.ExpiresUnix,
+				})
+			}
 			continue
 		}
 		if prev.Algorithm != sub.Algorithm || prev.CanSign != sub.CanSign || prev.CanEncrypt != sub.CanEncrypt ||

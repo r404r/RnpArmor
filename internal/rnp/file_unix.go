@@ -12,7 +12,9 @@ import (
 )
 
 func openRegular(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// O_NONBLOCK returns instead of waiting when path is a FIFO. The flag
+	// is cleared once Stat shows a regular file, so later reads block normally.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) || errors.Is(err, os.ErrPermission) {
 			return nil, ErrCertRing
@@ -27,6 +29,10 @@ func openRegular(path string) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		f.Close()
 		return nil, ErrCertRing
+	}
+	if err := unix.SetNonblock(int(f.Fd()), false); err != nil {
+		f.Close()
+		return nil, err
 	}
 	return f, nil
 }

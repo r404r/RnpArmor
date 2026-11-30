@@ -32,25 +32,27 @@ func (s *uiState) viewKeys(c *ui.Context) {
 	t := c.Theme()
 	s.ensureKeyTable()
 	ui.Column(c).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() {
-				s.openNewKeyWindow()
-			}
-			if rnpButton(c, s.tr("btn.import_file")).Clicked() {
-				s.chooseImportFile()
-			}
-			if rnpButton(c, s.tr("btn.import_text")).Clicked() {
-				s.openImportTextWindow()
-			}
-			if rnpButton(c, s.tr("btn.merge_certs")).Clicked() {
-				s.chooseCertFile()
-			}
-			if rnpButton(c, s.tr("btn.refresh")).Clicked() {
-				s.run("action.list_keys", s.reloadKeys)
-			}
-			if rnpButton(c, s.tr("btn.search_keyserver")).Clicked() {
-				s.openKeyserverSearch()
-			}
+		ui.Column(c).Gap(8).Children(func() {
+			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+				if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() {
+					s.openNewKeyWindow()
+				}
+				if rnpButton(c, s.tr("btn.import_file")).Clicked() {
+					s.chooseImportFile()
+				}
+				if rnpButton(c, s.tr("btn.import_text")).Clicked() {
+					s.openImportTextWindow()
+				}
+				if rnpButton(c, s.tr("btn.merge_certs")).Clicked() {
+					s.chooseCertFile()
+				}
+				if rnpButton(c, s.tr("btn.refresh")).Clicked() {
+					s.run("action.list_keys", s.reloadKeys)
+				}
+				if rnpButton(c, s.tr("btn.search_keyserver")).Clicked() {
+					s.openKeyserverSearch()
+				}
+			})
 			s.workspaceChooser(c)
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {

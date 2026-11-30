@@ -16,19 +16,20 @@ import (
 // certDelivery is the signing result that stays on the completion page.
 // Export uses these fingerprints and this workspace, not the current selection.
 type certDelivery struct {
-	ready        bool
-	canExport    bool
-	rereadFailed bool
-	workspace    string
-	signerFP     string
-	targetFP     string
-	uids         []string
-	sigIDs       []string
-	wsGen        uint64
-	winEpoch     uint64
+	ready             bool
+	canExport         bool
+	rereadFailed      bool
+	exportUnavailable bool
+	workspace         string
+	signerFP          string
+	targetFP          string
+	uids              []string
+	sigIDs            []string
+	wsGen             uint64
+	winEpoch          uint64
 }
 
-func (s *uiState) noteCertWritten(ws string, listed bool, signer, target string, uids, sigs []string) {
+func (s *uiState) noteCertWritten(ws string, listed bool, signer, target string, uids, sigs []string, noExport bool) {
 	ws = strings.TrimSpace(ws)
 	signer = strings.TrimSpace(signer)
 	target = strings.TrimSpace(target)
@@ -36,16 +37,17 @@ func (s *uiState) noteCertWritten(ws string, listed bool, signer, target string,
 		return
 	}
 	s.certDelivery = certDelivery{
-		ready:        true,
-		canExport:    listed && ws != "" && len(sigs) > 0,
-		rereadFailed: !listed,
-		workspace:    ws,
-		signerFP:     signer,
-		targetFP:     target,
-		uids:         append([]string(nil), uids...),
-		sigIDs:       append([]string(nil), sigs...),
-		wsGen:        s.wsGen,
-		winEpoch:     s.certWinEpoch,
+		ready:             true,
+		canExport:         listed && ws != "" && len(sigs) > 0 && !noExport,
+		rereadFailed:      !listed,
+		exportUnavailable: listed && noExport,
+		workspace:         ws,
+		signerFP:          signer,
+		targetFP:          target,
+		uids:              append([]string(nil), uids...),
+		sigIDs:            append([]string(nil), sigs...),
+		wsGen:             s.wsGen,
+		winEpoch:          s.certWinEpoch,
 	}
 	s.certStep = 2
 	s.certExportNote = ""
@@ -75,6 +77,9 @@ func (s *uiState) viewCertifyDone(c *ui.Context) {
 		ui.Text(c, s.tr("hint.cert_saved_reread"))
 	} else {
 		ui.Text(c, s.tr("hint.cert_saved"))
+		if d.exportUnavailable {
+			ui.Text(c, s.tr("hint.cert_saved_no_export"))
+		}
 	}
 	ui.Text(c, s.tr("title.cert_saved")).Bold()
 	ui.Row(c).Gap(16).Children(func() {
@@ -423,7 +428,7 @@ func (s *uiState) viewMergeCerts(c *ui.Context) {
 						ui.Text(c, s.certMergeErr).TextColor(c.Theme().Danger)
 					}
 					ui.Row(c).Gap(8).Wrap().Children(func() {
-						if !s.certMerging && !s.certMergeBlocked {
+						if s.mergeConfirmVisible() {
 							if rnpPrimaryButton(c, s.tr("btn.merge_certs_confirm")).Clicked() {
 								s.submitMergeCerts()
 							}
@@ -440,6 +445,19 @@ func (s *uiState) viewMergeCerts(c *ui.Context) {
 	})
 }
 
+// mergeConfirmVisible is true only while this workspace still has the
+// preview that the confirm button would write. A cleared or stale preview
+// does not offer the button.
+func (s *uiState) mergeConfirmVisible() bool {
+	if s.certMerging || s.certMergeBlocked {
+		return false
+	}
+	if strings.TrimSpace(s.certPreview.TargetFingerprint) == "" || len(s.certFile) == 0 {
+		return false
+	}
+	return sameWorkspace(s.workspace, s.certPreview.Dir) && s.wsGen == s.certBoundGen
+}
+
 func (s *uiState) viewIncomingCerts(c *ui.Context, certs []rnp.IncomingCert) {
 	for _, group := range rnp.GroupIncomingCerts(certs) {
 		ui.Text(c, s.certUIDLabel(group.UserID, userIDsOf(certs))).Bold()
@@ -449,24 +467,21 @@ func (s *uiState) viewIncomingCerts(c *ui.Context, certs []rnp.IncomingCert) {
 				kind = s.tr("cert.kind.revocation")
 			}
 			ui.Textf(c, "%s · %s", kind, formatKeyDate(cert.CreatedUnix, s.tr("label.never")))
-			switch cert.Check {
-			case rnp.CertCheckInvalid:
+			switch {
+			case cert.Check == rnp.CertCheckVerified && !cert.SignerMissing && cert.VerifiedFingerprint != "":
+				ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
+				s.viewFingerprintBlock(c, cert.VerifiedFingerprint)
+			case cert.Check == rnp.CertCheckInvalid:
 				ui.Text(c, s.tr("cert.check.invalid")).FontSize(12).TextColor(c.Theme().TextMuted)
 				if cert.SignerPacket != "" {
 					s.viewFingerprintBlock(c, cert.SignerPacket)
 				}
-				continue
-			case rnp.CertCheckMissing, "":
-				if cert.SignerMissing || cert.VerifiedFingerprint == "" || cert.Check == rnp.CertCheckMissing {
-					ui.Text(c, s.tr("cert.check.unchecked")).FontSize(12).TextColor(c.Theme().TextMuted)
-					if cert.SignerPacket != "" {
-						s.viewFingerprintBlock(c, cert.SignerPacket)
-					}
-					continue
+			default:
+				ui.Text(c, s.tr("cert.check.unchecked")).FontSize(12).TextColor(c.Theme().TextMuted)
+				if cert.SignerPacket != "" {
+					s.viewFingerprintBlock(c, cert.SignerPacket)
 				}
 			}
-			ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-			s.viewFingerprintBlock(c, cert.VerifiedFingerprint)
 		}
 	}
 }
@@ -484,6 +499,14 @@ func userIDsOf(certs []rnp.IncomingCert) []string {
 	return out
 }
 
+func fingerprintSuffix(fp string) string {
+	fp = strings.TrimSpace(fp)
+	if fp == "" {
+		return ""
+	}
+	return " " + fp
+}
+
 func (s *uiState) certChangeLine(ch rnp.CertChange) string {
 	switch ch.Kind {
 	case rnp.CertChangeUID:
@@ -491,11 +514,11 @@ func (s *uiState) certChangeLine(ch rnp.CertChange) string {
 	case rnp.CertChangeSubkey:
 		return s.tr("cert.change.subkey") + ": " + ch.Fingerprint
 	case rnp.CertChangeExpiry:
-		return s.tr("cert.change.expiry") + ": " + formatKeyDate(ch.BeforeUnix, s.tr("label.never")) + " → " + formatKeyDate(ch.AfterUnix, s.tr("label.never"))
+		return s.tr("cert.change.expiry") + ": " + formatKeyDate(ch.BeforeUnix, s.tr("label.never")) + " → " + formatKeyDate(ch.AfterUnix, s.tr("label.never")) + fingerprintSuffix(ch.Fingerprint)
 	case rnp.CertChangeRevoked:
-		return s.tr("cert.change.revoked")
+		return s.tr("cert.change.revoked") + fingerprintSuffix(ch.Fingerprint)
 	case rnp.CertChangeUnrevoked:
-		return s.tr("cert.change.unrevoked")
+		return s.tr("cert.change.unrevoked") + fingerprintSuffix(ch.Fingerprint)
 	default:
 		return s.tr("err.cert_file_opaque")
 	}

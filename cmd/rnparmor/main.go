@@ -1048,6 +1048,12 @@ type actionInput struct {
 	wsGen              uint64
 	pickEpoch          uint64
 	certWinEpoch       uint64
+	// skipRingLoad keeps preview and merge off secring.gpg. skipKeyRefresh
+	// keeps a preview from listing keys. keepWritten reports a later key-list
+	// failure separately after the action's own write has succeeded.
+	skipRingLoad   bool
+	skipKeyRefresh bool
+	keepWritten    bool
 }
 
 func (in actionInput) tr(key string) string {
@@ -1093,6 +1099,9 @@ type actionResult struct {
 	certTarget            string
 	certUIDs              []string
 	certSigIDs            []string
+	// certNoExport is set when a certification was saved but this page
+	// cannot name it for export. The save itself still stands.
+	certNoExport bool
 }
 
 type actionOutcome struct {
@@ -1108,6 +1117,9 @@ type actionOutcome struct {
 	pickEpoch    uint64
 	certWinEpoch uint64
 	err          error
+	// listErr is a key-list refresh failure after the action's file was
+	// already written. It is not an action failure.
+	listErr error
 }
 
 func (s *uiState) snapshot() actionInput {
@@ -1204,6 +1216,15 @@ func (s *uiState) startRun(title string, fn sessionAction, silent bool) {
 		return
 	}
 	in := s.snapshot()
+	switch title {
+	case "action.preview_certs":
+		in.skipRingLoad = true
+		in.skipKeyRefresh = true
+	case "action.merge_certs":
+		in.skipRingLoad = true
+	case "action.export_certified_public":
+		in.keepWritten = true
+	}
 	boundGen := in.wsGen
 	boundPick := in.pickEpoch
 	boundEpoch := in.certWinEpoch
@@ -1455,18 +1476,26 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 			return
 		}
 		if title == "action.certify_uids" && out.suspendBadges && res.persist == persistUpdate && s.certActionCurrent(out) {
-			s.noteCertWritten(out.workspace, false, res.certSigner, res.certTarget, res.certUIDs, res.certSigIDs)
+			s.noteCertWritten(out.workspace, false, res.certSigner, res.certTarget, res.certUIDs, res.certSigIDs, false)
 			s.certErr = ""
 			s.lastErr = ""
 			s.statusDone = true
 			return
 		}
-		if title == "action.certify_uids" && s.certActionCurrent(out) {
-			s.certErr = s.lastErr
-			s.clearCertDelivery()
+		if title == "action.certify_uids" {
+			if s.certActionCurrent(out) {
+				s.certErr = s.lastErr
+				s.clearCertDelivery()
+			} else {
+				s.lastErr = ""
+			}
 		}
-		if title == "action.export_certified_public" && s.certActionCurrent(out) {
-			s.certErr = s.lastErr
+		if title == "action.export_certified_public" {
+			if s.certActionCurrent(out) {
+				s.certErr = s.lastErr
+			} else {
+				s.lastErr = ""
+			}
 		}
 		if title == "action.preview_certs" {
 			s.wipeCertFile()
@@ -1479,6 +1508,8 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 			if s.mergeActionCurrent(out) {
 				s.certMergeBlocked = false
 				s.certMergeErr = s.lastErr
+			} else {
+				s.lastErr = ""
 			}
 		}
 		return
@@ -1508,7 +1539,7 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		s.resetRevokePassUI()
 	}
 	if title == "action.certify_uids" && s.certActionCurrent(out) {
-		s.noteCertWritten(out.workspace, true, res.certSigner, res.certTarget, res.certUIDs, res.certSigIDs)
+		s.noteCertWritten(out.workspace, true, res.certSigner, res.certTarget, res.certUIDs, res.certSigIDs, res.certNoExport)
 		s.resetCertPassUI()
 		s.certPass = ""
 		s.certChecked = false
@@ -1516,6 +1547,10 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 	if title == "action.export_certified_public" && s.certActionCurrent(out) {
 		s.certExportNote = s.tr("hint.cert_exported")
 		s.certErr = ""
+		if out.listErr != nil {
+			s.lastErr = s.tr("hint.cert_export_list")
+			s.badgesSuspended = true
+		}
 	}
 	if res.hasCertPreview {
 		if s.previewActionCurrent(out) {
@@ -1572,8 +1607,24 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
+	ws := strings.TrimSpace(in.workspace)
+	if ws != "" {
+		if abs, aerr := normalizeWorkspace(ws); aerr == nil {
+			ws = abs
+		}
+	}
+	// Every exit, including Open and LoadFrom, carries the workspace and
+	// generations captured for this call. startRun stamps the same values
+	// again after the worker returns.
+	stamp := func(out actionOutcome) actionOutcome {
+		out.workspace = ws
+		out.wsGen = in.wsGen
+		out.pickEpoch = in.pickEpoch
+		out.certWinEpoch = in.certWinEpoch
+		return out
+	}
 	fail := func(res actionResult, err error) actionOutcome {
-		return actionOutcome{res: res, selected: in.selected, err: err}
+		return stamp(actionOutcome{res: res, selected: in.selected, err: err})
 	}
 
 	var (
@@ -1590,15 +1641,11 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 	}
 	defer sess.Close()
 
-	ws := strings.TrimSpace(in.workspace)
-	if ws != "" {
-		if abs, aerr := normalizeWorkspace(ws); aerr == nil {
-			ws = abs
-		}
-	}
 	// Load when either keyring file exists. A public-only directory has
 	// pubring.gpg and no secring.gpg. An empty directory is not imported.
-	if ws != "" && hasKeyringFiles(ws) {
+	// Preview and merge skip this load so a bad secring.gpg cannot block
+	// a public-only review. The list refresh after a merge still loads it.
+	if ws != "" && hasKeyringFiles(ws) && !in.skipRingLoad {
 		if lerr := sess.LoadFrom(ctx, ws); lerr != nil {
 			return fail(actionResult{}, lerr)
 		}
@@ -1620,7 +1667,14 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 		res.hasSessionLoaded = true
 		res.sessionLoaded = true
 	}
-	if res.reloadKeyring && strings.TrimSpace(ws) != "" {
+	if in.skipKeyRefresh {
+		return stamp(actionOutcome{res: res, selected: in.selected})
+	}
+	var out actionOutcome
+	if keyRefreshHook != nil {
+		keys, selected, kerr := keyRefreshHook(ctx)
+		out = finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
+	} else if res.reloadKeyring && strings.TrimSpace(ws) != "" {
 		var fresh *rnp.Session
 		var ferr error
 		if len(pass) == 0 {
@@ -1629,19 +1683,31 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 			fresh, ferr = rnp.Open(in.libPath, pass)
 		}
 		if ferr != nil {
-			return finishKeyRefresh(res, ws, nil, "", in.selected, ferr)
-		}
-		if lerr := fresh.LoadFrom(ctx, ws); lerr != nil {
+			out = finishKeyRefresh(res, ws, nil, "", in.selected, ferr)
+		} else if lerr := fresh.LoadFrom(ctx, ws); lerr != nil {
 			fresh.Close()
-			return finishKeyRefresh(res, ws, nil, "", in.selected, lerr)
+			out = finishKeyRefresh(res, ws, nil, "", in.selected, lerr)
+		} else {
+			keys, selected, kerr := refreshKeyList(fresh, ctx, in.selected)
+			fresh.Close()
+			out = finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
 		}
-		keys, selected, kerr := refreshKeyList(fresh, ctx, in.selected)
-		fresh.Close()
-		return finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
+	} else {
+		keys, selected, kerr := refreshKeyList(sess, ctx, in.selected)
+		out = finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
 	}
-	keys, selected, kerr := refreshKeyList(sess, ctx, in.selected)
-	return finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
+	if in.keepWritten && out.err != nil {
+		out.listErr = out.err
+		out.err = nil
+		out.suspendBadges = true
+	}
+	return stamp(out)
 }
+
+// keyRefreshHook, when non-nil, replaces the key-list refresh. Production
+// leaves it nil. A test sets it to fail the refresh after a write that
+// already succeeded.
+var keyRefreshHook func(ctx context.Context) ([]rnp.KeySummary, string, error)
 
 // finishKeyRefresh keeps the caller's key list when the refresh fails.
 // A failure after a successful workspace save pauses certification badges
@@ -1681,19 +1747,41 @@ func (s *uiState) mergeActionCurrent(out actionOutcome) bool {
 // refresh returns. The same path does not pause.
 func (s *uiState) adoptWorkspace(dir string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	dir = strings.TrimSpace(dir)
 	if dir == "" || s.busy {
+		s.mu.Unlock()
 		return false
 	}
-	if s.workspace != dir {
+	changed := s.workspace != dir
+	if changed {
 		s.workspace = dir
 		s.badgesSuspended = true
 		s.wsGen++
 		s.pickEpoch++
 		s.wipeCertFile()
+		s.pendingCloseMerge = true
+	}
+	s.mu.Unlock()
+	if changed {
+		// Close after releasing the lock. The window's OnClosed takes it too.
+		s.dispatchPendingMergeClose()
 	}
 	return true
+}
+
+// dispatchPendingMergeClose closes the certification preview outside s.mu.
+// The same flag is consumed by applyUI when a worker asked for the close.
+func (s *uiState) dispatchPendingMergeClose() {
+	s.mu.Lock()
+	mergeW := s.mergeWin
+	closeMerge := s.pendingCloseMerge
+	if closeMerge {
+		s.pendingCloseMerge = false
+	}
+	s.mu.Unlock()
+	if closeMerge && mergeW != nil && !mergeW.IsDestroyed() {
+		mergeW.Close()
+	}
 }
 
 func (s *uiState) openSession(sess *rnp.Session, ctx context.Context, _ actionInput) (actionResult, error) {

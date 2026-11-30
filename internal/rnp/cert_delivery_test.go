@@ -117,10 +117,47 @@ func TestCertDeliveryDiffAndPackets(t *testing.T) {
 	}
 	withSub := merged
 	withSub.Subkeys = append([]KeySummary{}, merged.Subkeys...)
-	withSub.Subkeys = append(withSub.Subkeys, KeySummary{Fingerprint: "DDDD", Algorithm: "EDDSA", CanSign: true})
+	withSub.Subkeys = append(withSub.Subkeys, KeySummary{Fingerprint: "DDDD", Algorithm: "EDDSA", CanSign: true, ValidTillKnown: true})
 	_, changes, err = diffCertifiedKey(local, withSub)
 	if err != nil || len(changes) != 1 || changes[0].Kind != CertChangeSubkey || changes[0].Fingerprint != "DDDD" {
 		t.Fatalf("subkey change err=%v %+v", err, changes)
+	}
+	unknownTill := withSub
+	unknownTill.Subkeys = append([]KeySummary{}, withSub.Subkeys...)
+	unknownTill.Subkeys[len(unknownTill.Subkeys)-1].ValidTillKnown = false
+	if _, _, err := diffCertifiedKey(local, unknownTill); !errors.Is(err, ErrCertOpaque) {
+		t.Fatalf("unknown subkey validity err=%v", err)
+	}
+	revokedSub := withSub
+	revokedSub.Subkeys = append([]KeySummary{}, withSub.Subkeys...)
+	revokedSub.Subkeys[len(revokedSub.Subkeys)-1] = KeySummary{
+		Fingerprint: "DDDD", Algorithm: "ECDH", CanEncrypt: true,
+		IsRevoked: true, ExpiresUnix: 50, ValidTillKnown: true,
+	}
+	_, changes, err = diffCertifiedKey(local, revokedSub)
+	if err != nil || len(changes) != 3 || changes[0].Kind != CertChangeSubkey || changes[1].Kind != CertChangeRevoked || changes[1].Fingerprint != "DDDD" || changes[2].Kind != CertChangeExpiry || changes[2].AfterUnix != 50 || changes[2].Fingerprint != "DDDD" {
+		t.Fatalf("revoked subkey changes err=%v %+v", err, changes)
+	}
+	localXfer = publicTransfer{fingerprint: "AAAA"}
+	fileXfer = publicTransfer{
+		fingerprint: "AAAA",
+		subKeys:     []string{"DDDD"},
+		sigs: []transferSig{
+			{id: "cert", parent: "uid", uid: "u", issuer: "BBBB"},
+			{id: "bind", parent: "sub", subKey: "DDDD", sigType: 0x18},
+			{id: "rev", parent: "sub", subKey: "DDDD", sigType: 0x28},
+		},
+	}
+	expiryOnly := []CertChange{
+		{Kind: CertChangeSubkey, Fingerprint: "DDDD"},
+		{Kind: CertChangeExpiry, Fingerprint: "DDDD", AfterUnix: 50},
+	}
+	if _, err := accountPackets(localXfer, fileXfer, []IncomingCert{{UserID: "u"}}, expiryOnly); !errors.Is(err, ErrCertOpaque) {
+		t.Fatalf("expiry explained a revocation signature: %v", err)
+	}
+	withRevocation := append(append([]CertChange{}, expiryOnly...), CertChange{Kind: CertChangeRevoked, Fingerprint: "DDDD"})
+	if _, err := accountPackets(localXfer, fileXfer, []IncomingCert{{UserID: "u"}}, withRevocation); err != nil {
+		t.Fatalf("revoked new subkey packets: %v", err)
 	}
 	expired := merged
 	expired.ExpiresUnix = 99
@@ -625,6 +662,183 @@ func writeRing(t *testing.T, dir string, pub, sec []byte) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "secring.gpg"), sec, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRevokedSubkeyCertDelivery(t *testing.T) {
+	ctx := context.Background()
+	pass := newPass(t)
+	origin := openSession(t, pass)
+	signer, err := origin.GenerateKeyWithSpec(ctx, KeyGenRequest{UserID: "Signer <signer@example.com>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := origin.GenerateKeyWithSpec(ctx, KeyGenRequest{UserID: "Target <target@example.com>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secTarget, err := origin.ExportKey(ctx, target.Fingerprint, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secSigner, err := origin.ExportKey(ctx, signer.Fingerprint, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := findKey(origin, ctx, target.Fingerprint)
+	if err != nil || len(imported.UserIDs) == 0 {
+		t.Fatal(err)
+	}
+	uid := imported.UserIDs[0]
+	enc, err := origin.AddSubkey(ctx, target.Fingerprint, SubkeyGenRequest{
+		Usage: "encrypt", Algorithm: "ECDH", Curve: "Curve25519",
+		HashAlg: "SHA256", Cipher: "AES256", ExpirationSec: 24 * 3600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := origin.RevokeKey(ctx, enc.Fingerprint, "retired", "preview"); err != nil {
+		t.Fatal(err)
+	}
+	pubWithSub, err := origin.ExportKey(ctx, target.Fingerprint, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(pubWithSub, "PRIVATE KEY") || strings.Contains(pubWithSub, "SECRET KEY") {
+		t.Fatal("public export contained a secret key")
+	}
+
+	// Certify where the target has no secret. The holder below is the key from before this subkey.
+	work := openSession(t, pass)
+	if _, err := work.ImportKeys(ctx, []byte(secSigner)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := work.ImportKeys(ctx, []byte(pubWithSub)); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.CertifyUserIDs(ctx, CertifyRequest{
+		SignerFingerprint: signer.Fingerprint,
+		TargetFingerprint: target.Fingerprint,
+		UserIDs:           []string{uid},
+		Level:             CertGeneric,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	file, err := work.ExportKey(ctx, target.Fingerprint, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(file, "PRIVATE KEY") || strings.Contains(file, "SECRET KEY") {
+		t.Fatal("incoming file contained a secret key")
+	}
+	// Same certifications, without subkeys. This is a legal public export that omits the previewed subkey.
+	certOnly, err := work.exportKeyBinaryFlags(ctx, target.Fingerprint, keyExportPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { wipe(certOnly) })
+
+	hold := openSession(t, pass)
+	if _, err := hold.ImportKeys(ctx, []byte(secTarget)); err != nil {
+		t.Fatal(err)
+	}
+	holder := t.TempDir()
+	if err := hold.SaveTo(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	pub, sec := readRing(t, holder)
+	preview, err := PreviewIncomingCerts(ctx, libPath(t), pub, []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subFP, revFP, expFP string
+	var expAfter uint32
+	for _, ch := range preview.Changes {
+		switch ch.Kind {
+		case CertChangeSubkey:
+			subFP = ch.Fingerprint
+		case CertChangeRevoked:
+			revFP = ch.Fingerprint
+		case CertChangeExpiry:
+			if fpEqual(ch.Fingerprint, enc.Fingerprint) {
+				expFP = ch.Fingerprint
+				expAfter = ch.AfterUnix
+			}
+		}
+	}
+	if !fpEqual(subFP, enc.Fingerprint) || len(stripFP(subFP)) != 40 || !fpEqual(revFP, subFP) || !fpEqual(expFP, subFP) || expAfter == 0 {
+		t.Fatalf("preview sub=%s rev=%s exp=%s after=%d changes=%+v", subFP, revFP, expFP, expAfter, preview.Changes)
+	}
+
+	expectSess, err := OpenOptionalPass(libPath(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer expectSess.Close()
+	if err := expectSess.importPublicOnly(ctx, pub, []byte(file)); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := expectSess.exportKeyBinary(ctx, target.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { wipe(expected) })
+	if err := confirmPublished(ctx, libPath(t), pub, certOnly, preview, expected); !errors.Is(err, ErrCertOpaque) {
+		t.Fatalf("missing subkey was accepted: %v", err)
+	}
+
+	dirRefuse := t.TempDir()
+	writeRing(t, dirRefuse, pub, sec)
+	refuseBound, err := BindCertPreview(dirRefuse, preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevExport := exportMergedPackets
+	exportMergedPackets = func(*Session, context.Context) ([]byte, error) {
+		return append([]byte(nil), certOnly...), nil
+	}
+	t.Cleanup(func() { exportMergedPackets = prevExport })
+	err = ApplyIncomingCerts(ctx, libPath(t), dirRefuse, []byte(file), refuseBound)
+	exportMergedPackets = prevExport
+	if !errors.Is(err, ErrCertOpaque) {
+		t.Fatalf("publish of a cert without the previewed subkey err=%v", err)
+	}
+	if gotPub, gotSec := readRing(t, dirRefuse); !bytes.Equal(gotPub, pub) || !bytes.Equal(gotSec, sec) {
+		t.Fatal("refused checker wrote a keyring")
+	}
+
+	dirOK := t.TempDir()
+	writeRing(t, dirOK, pub, sec)
+	bound, err := BindCertPreview(dirOK, preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyIncomingCerts(ctx, libPath(t), dirOK, []byte(file), bound); err != nil {
+		t.Fatal(err)
+	}
+	if gotSec := mustRead(t, filepath.Join(dirOK, "secring.gpg")); !bytes.Equal(gotSec, sec) {
+		t.Fatal("merge changed secring")
+	}
+	reloaded := openSession(t, pass)
+	if err := reloaded.LoadFrom(ctx, dirOK); err != nil {
+		t.Fatal(err)
+	}
+	held, err := findKey(reloaded, ctx, target.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, sub := range held.Subkeys {
+		if !fpEqual(sub.Fingerprint, enc.Fingerprint) {
+			continue
+		}
+		found = true
+		if !sub.IsRevoked {
+			t.Fatalf("merged subkey is not revoked %+v", sub)
+		}
+	}
+	if !found {
+		t.Fatalf("merged key lost the subkey %+v", held.Subkeys)
 	}
 }
 

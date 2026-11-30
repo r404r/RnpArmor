@@ -496,11 +496,14 @@ func (s *uiState) submitCertify() {
 	s.run("action.certify_uids", s.certifyUserIDs)
 }
 
+// loadCertIDs names the signatures a successful certification added.
+// Tests may replace it. A failure does not undo the certification.
+var loadCertIDs = func(sess *rnp.Session, ctx context.Context, before []byte, signer, target string, uids []string) ([]string, error) {
+	return sess.CertificationIDs(ctx, before, signer, target, uids)
+}
+
 func (s *uiState) certifyUserIDs(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {
-	before, err := sess.ExportKeyBinary(ctx, in.certReq.TargetFingerprint)
-	if err != nil {
-		return actionResult{}, err
-	}
+	before, beforeErr := sess.ExportKeyBinary(ctx, in.certReq.TargetFingerprint)
 	defer func() {
 		for i := range before {
 			before[i] = 0
@@ -509,16 +512,22 @@ func (s *uiState) certifyUserIDs(sess *rnp.Session, ctx context.Context, in acti
 	if err := sess.CertifyUserIDs(ctx, in.certReq); err != nil {
 		return actionResult{}, err
 	}
-	ids, err := sess.CertificationIDs(ctx, before, in.certReq.SignerFingerprint, in.certReq.TargetFingerprint, in.certReq.UserIDs)
-	if err != nil {
-		return actionResult{}, err
+	var ids []string
+	noExport := true
+	if beforeErr == nil {
+		got, err := loadCertIDs(sess, ctx, before, in.certReq.SignerFingerprint, in.certReq.TargetFingerprint, in.certReq.UserIDs)
+		if err == nil && len(got) > 0 {
+			ids = got
+			noExport = false
+		}
 	}
 	return actionResult{
-		persist:    persistUpdate,
-		certSigner: in.certReq.SignerFingerprint,
-		certTarget: in.certReq.TargetFingerprint,
-		certUIDs:   append([]string(nil), in.certReq.UserIDs...),
-		certSigIDs: ids,
+		persist:      persistUpdate,
+		certSigner:   in.certReq.SignerFingerprint,
+		certTarget:   in.certReq.TargetFingerprint,
+		certUIDs:     append([]string(nil), in.certReq.UserIDs...),
+		certSigIDs:   ids,
+		certNoExport: noExport,
 	}, nil
 }
 

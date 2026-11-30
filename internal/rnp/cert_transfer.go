@@ -35,12 +35,13 @@ type packetView struct {
 }
 
 type transferSig struct {
-	id     string
-	parent string
-	uid    string
-	subKey string
-	issuer string
-	self   bool
+	id      string
+	parent  string
+	uid     string
+	subKey  string
+	issuer  string
+	self    bool
+	sigType byte
 }
 
 type publicTransfer struct {
@@ -326,6 +327,92 @@ func v4KeyID(body []byte) (string, string, error) {
 	return fp, fp[len(fp)-16:], nil
 }
 
+// packetIdents names each packet by tag, parent, and the SHA-256 of its
+// exact body. Parents are primary, uid:<text>, sub:<fingerprint>, and for
+// a signature direct, uid:<text>, or sub:<fingerprint>.
+func packetIdents(in []byte) ([]string, error) {
+	raw, err := onePublicBlob(in)
+	if err != nil {
+		return nil, err
+	}
+	packets, err := splitPackets(raw)
+	if err != nil {
+		return nil, err
+	}
+	var parent, uid, sub string
+	out := make([]string, 0, len(packets))
+	for _, pkt := range packets {
+		var label string
+		switch pkt.tag {
+		case pktPublicKey:
+			if _, _, err := v4KeyID(pkt.body); err != nil {
+				return nil, err
+			}
+			label = "primary"
+			parent = "direct"
+			uid, sub = "", ""
+		case pktUserID:
+			uid = string(pkt.body)
+			label = "uid:" + uid
+			parent = "uid"
+			sub = ""
+		case pktPublicSubkey:
+			fp, _, err := v4KeyID(pkt.body)
+			if err != nil {
+				return nil, err
+			}
+			sub = fp
+			label = "sub:" + fp
+			parent = "sub"
+			uid = ""
+		case pktSig:
+			switch parent {
+			case "direct":
+				label = "direct"
+			case "uid":
+				label = "uid:" + uid
+			case "sub":
+				label = "sub:" + sub
+			default:
+				return nil, ErrCertOpaque
+			}
+		default:
+			return nil, ErrCertOpaque
+		}
+		sum := sha256.Sum256(pkt.body)
+		out = append(out, fmt.Sprintf("%d|%s|%x", pkt.tag, label, sum[:]))
+	}
+	return out, nil
+}
+
+func samePacketSet(expected, got []byte) error {
+	if len(expected) == 0 {
+		return ErrCertOpaque
+	}
+	left, err := packetIdents(expected)
+	if err != nil {
+		return err
+	}
+	right, err := packetIdents(got)
+	if err != nil {
+		return err
+	}
+	if len(left) != len(right) {
+		return ErrCertOpaque
+	}
+	have := map[string]int{}
+	for _, id := range left {
+		have[id]++
+	}
+	for _, id := range right {
+		if have[id] == 0 {
+			return ErrCertOpaque
+		}
+		have[id]--
+	}
+	return nil
+}
+
 func signatureIdentity(body []byte, primaryID, parent, uid, sub string) (transferSig, error) {
 	if len(body) < 10 || body[0] != 4 {
 		ver := 0
@@ -351,12 +438,13 @@ func signatureIdentity(body []byte, primaryID, parent, uid, sub string) (transfe
 	sum := sha256.Sum256(body)
 	self := issuer != "" && (issuer == primaryID || strings.HasSuffix(primaryID, issuer))
 	return transferSig{
-		id:     hex.EncodeToString(sum[:]),
-		parent: parent,
-		uid:    uid,
-		subKey: sub,
-		issuer: issuer,
-		self:   self,
+		id:      hex.EncodeToString(sum[:]),
+		parent:  parent,
+		uid:     uid,
+		subKey:  sub,
+		issuer:  issuer,
+		self:    self,
+		sigType: body[1],
 	}, nil
 }
 
@@ -546,6 +634,7 @@ func accountPackets(local, file publicTransfer, certs []IncomingCert, changes []
 	}
 	newUID := map[string]int{}
 	newSub := map[string]int{}
+	revokedFP := map[string]int{}
 	keyChanges := 0
 	subChanges := map[string]int{}
 	for _, ch := range changes {
@@ -554,7 +643,14 @@ func accountPackets(local, file publicTransfer, certs []IncomingCert, changes []
 			newUID[ch.UserID]++
 		case CertChangeSubkey:
 			newSub[normFP(ch.Fingerprint)]++
-		case CertChangeExpiry, CertChangeRevoked, CertChangeUnrevoked:
+		case CertChangeRevoked:
+			revokedFP[normFP(ch.Fingerprint)]++
+			if fpEqual(ch.Fingerprint, file.fingerprint) {
+				keyChanges++
+			} else {
+				subChanges[normFP(ch.Fingerprint)]++
+			}
+		case CertChangeExpiry, CertChangeUnrevoked:
 			if fpEqual(ch.Fingerprint, file.fingerprint) {
 				keyChanges++
 			} else {
@@ -596,12 +692,22 @@ func accountPackets(local, file publicTransfer, certs []IncomingCert, changes []
 	}
 	subNovel := map[string]int{}
 	for _, sig := range subs {
-		subNovel[normFP(sig.subKey)]++
-	}
-	for fp, n := range subNovel {
+		fp := normFP(sig.subKey)
 		if newSub[fp] > 0 {
+			switch sig.sigType {
+			case 0x18, 0x19:
+			case 0x20, 0x28:
+				if revokedFP[fp] == 0 {
+					return nil, ErrCertOpaque
+				}
+			default:
+				return nil, ErrCertOpaque
+			}
 			continue
 		}
+		subNovel[fp]++
+	}
+	for fp, n := range subNovel {
 		if subChanges[fp] != n {
 			return nil, ErrCertOpaque
 		}
