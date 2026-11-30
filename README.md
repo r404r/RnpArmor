@@ -400,6 +400,8 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 
 ## Repository Status Notes
 
+- `v0.1.3` ([PR #43](https://github.com/r404r/RnpArmor/pull/43)) lets the signer export the certified public key after signing a user ID. The holder can preview new certifications and accompanying changes, then merge them into an existing matching key. The merge updates only the workspace's public keyring.
+
 - `v0.1.2` ([PR #39](https://github.com/r404r/RnpArmor/pull/39)) lets you record and clear a workspace-only check for selected user IDs after comparing the full primary-key fingerprint. The record stays in the workspace folder. It does not travel with a public key export or affect signature verification.
 
 - `v0.1.1` ([PR #40](https://github.com/r404r/RnpArmor/pull/40)) shows existing user ID certification revocations and adds a pale green **Signed by my key** badge to eligible third-party certifications. The key detail distinguishes valid, withdrawn, expired, and uncertain states. Badges update on expiry and stay hidden if the workspace key list cannot be refreshed.
