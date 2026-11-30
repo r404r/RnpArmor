@@ -444,6 +444,11 @@ func TestIncomingCertDelivery(t *testing.T) {
 	if err := os.Chmod(pubPath, 0o640); err != nil {
 		t.Fatal(err)
 	}
+	// Windows Chmod reports writable files as 0666 regardless of the Unix mode.
+	originalInfo, err := os.Stat(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := ApplyIncomingCerts(ctx, libPath(t), dirB, []byte(certified), bound); err != nil {
 		t.Fatal(err)
 	}
@@ -451,8 +456,8 @@ func TestIncomingCertDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o640 {
-		t.Fatalf("pubring mode %o", info.Mode().Perm())
+	if got, want := info.Mode().Perm(), originalInfo.Mode().Perm(); got != want {
+		t.Fatalf("pubring mode %o, want the original %o", got, want)
 	}
 	if sec := mustRead(t, filepath.Join(dirB, "secring.gpg")); !bytes.Equal(sec, secB) {
 		t.Fatal("secring changed")
