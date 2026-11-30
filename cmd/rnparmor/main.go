@@ -216,6 +216,17 @@ type uiState struct {
 	certChecked      bool
 	certReq          rnp.CertifyRequest
 	pendingCloseCert bool
+	certDelivery     certDelivery
+	certExportFP     string
+	certExportWS     string
+	certExportNote   string
+
+	mergeWin          *mygo.Window
+	pendingCloseMerge bool
+	pendingOpenMerge  bool
+	certFile          []byte
+	certPreview       rnp.CertPreview
+	certMergeErr      string
 
 	idWin     *mygo.Window
 	idTarget  string
@@ -605,6 +616,12 @@ func (s *uiState) invalidateAll() {
 	}
 	if s.idWin != nil && !s.idWin.IsDestroyed() {
 		s.idWin.Invalidate()
+	}
+	if s.certWin != nil && !s.certWin.IsDestroyed() {
+		s.certWin.Invalidate()
+	}
+	if s.mergeWin != nil && !s.mergeWin.IsDestroyed() {
+		s.mergeWin.Invalidate()
 	}
 }
 
@@ -1012,6 +1029,10 @@ type actionInput struct {
 	revokeReason       string
 	ksServer           int
 	certReq            rnp.CertifyRequest
+	certExportFP       string
+	certExportWS       string
+	certFile           []byte
+	certPreview        rnp.CertPreview
 }
 
 func (in actionInput) tr(key string) string {
@@ -1050,6 +1071,9 @@ type actionResult struct {
 	keyserverArmor        string
 	keyserverHost         string
 	keyserverLocale       string
+	hasCertPreview        bool
+	certPreview           rnp.CertPreview
+	reloadKeyring         bool
 }
 
 type actionOutcome struct {
@@ -1112,6 +1136,14 @@ func (s *uiState) snapshot() actionInput {
 	s.pendingOpPass = ""
 	in.certReq = s.certReq
 	in.certReq.UserIDs = append([]string(nil), s.certReq.UserIDs...)
+	in.certExportFP = s.certExportFP
+	in.certExportWS = s.certExportWS
+	s.certExportFP = ""
+	s.certExportWS = ""
+	in.certFile = append([]byte(nil), s.certFile...)
+	in.certPreview = s.certPreview
+	in.certPreview.NewCerts = append([]rnp.IncomingCert(nil), s.certPreview.NewCerts...)
+	in.certPreview.Changes = append([]rnp.CertChange(nil), s.certPreview.Changes...)
 	s.importBytes = nil
 	s.exportPath = ""
 	s.exportKind = ""
@@ -1208,19 +1240,24 @@ func (s *uiState) applyUI(fn func()) {
 			ksW := s.ksWin
 			ksSearch := s.ksSearchWin
 			certW := s.certWin
+			mergeW := s.mergeWin
 			closeNew := s.pendingCloseNew
 			closeImp := s.pendingCloseImport
 			closeAdd := s.pendingCloseAddSub
 			closeExp := s.pendingCloseExpiry
 			closeRev := s.pendingCloseRevoke
 			closeCert := s.pendingCloseCert
+			closeMerge := s.pendingCloseMerge
 			openAbout := s.demoOpenAbout
+			openMerge := s.pendingOpenMerge
 			s.pendingCloseNew = false
 			s.pendingCloseImport = false
 			s.pendingCloseAddSub = false
 			s.pendingCloseExpiry = false
 			s.pendingCloseRevoke = false
 			s.pendingCloseCert = false
+			s.pendingCloseMerge = false
+			s.pendingOpenMerge = false
 			s.demoOpenAbout = false
 			s.mu.Unlock()
 			if about != nil && !about.IsDestroyed() {
@@ -1250,6 +1287,9 @@ func (s *uiState) applyUI(fn func()) {
 			if certW != nil && !certW.IsDestroyed() {
 				certW.Invalidate()
 			}
+			if mergeW != nil && !mergeW.IsDestroyed() {
+				mergeW.Invalidate()
+			}
 			if closeNew && newW != nil && !newW.IsDestroyed() {
 				newW.Close()
 			}
@@ -1268,8 +1308,14 @@ func (s *uiState) applyUI(fn func()) {
 			if closeCert && certW != nil && !certW.IsDestroyed() {
 				certW.Close()
 			}
+			if closeMerge && mergeW != nil && !mergeW.IsDestroyed() {
+				mergeW.Close()
+			}
 			if openAbout {
 				s.openAboutWindow()
+			}
+			if openMerge {
+				s.openMergeWindow()
 			}
 		})
 		return
@@ -1282,6 +1328,8 @@ func (s *uiState) applyUI(fn func()) {
 	s.pendingCloseExpiry = false
 	s.pendingCloseRevoke = false
 	s.pendingCloseCert = false
+	s.pendingCloseMerge = false
+	s.pendingOpenMerge = false
 	s.mu.Unlock()
 }
 
@@ -1365,8 +1413,22 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 			s.ksBusy = false
 			s.ksErr = s.explainKS(out.err)
 		}
+		if title == "action.certify_uids" && out.suspendBadges && res.persist == persistUpdate {
+			s.noteCertWritten(out.workspace, false)
+			s.certErr = ""
+			s.lastErr = ""
+			s.statusDone = true
+			return
+		}
 		if title == "action.certify_uids" {
 			s.certErr = s.lastErr
+			s.clearCertDelivery()
+		}
+		if title == "action.export_certified_public" {
+			s.certErr = s.lastErr
+		}
+		if title == "action.merge_certs" {
+			s.certMergeErr = s.lastErr
 		}
 		return
 	}
@@ -1395,11 +1457,23 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		s.resetRevokePassUI()
 	}
 	if title == "action.certify_uids" {
-		s.pendingCloseCert = true
+		s.noteCertWritten(out.workspace, true)
 		s.resetCertPassUI()
 		s.certPass = ""
 		s.certChecked = false
-		s.certStep = 0
+	}
+	if title == "action.export_certified_public" {
+		s.certExportNote = s.tr("hint.cert_exported")
+		s.certErr = ""
+	}
+	if res.hasCertPreview {
+		s.certPreview = res.certPreview
+		s.certMergeErr = ""
+		s.pendingOpenMerge = true
+	}
+	if title == "action.merge_certs" {
+		s.pendingCloseMerge = true
+		s.wipeCertFile()
 	}
 	if title == "action.publish_key" && res.hasKeyserverArmor {
 		armor := res.keyserverArmor
@@ -1484,6 +1558,25 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 	if res.saved {
 		res.hasSessionLoaded = true
 		res.sessionLoaded = true
+	}
+	if res.reloadKeyring && strings.TrimSpace(ws) != "" {
+		var fresh *rnp.Session
+		var ferr error
+		if len(pass) == 0 {
+			fresh, ferr = rnp.OpenOptionalPass(in.libPath, nil)
+		} else {
+			fresh, ferr = rnp.Open(in.libPath, pass)
+		}
+		if ferr != nil {
+			return finishKeyRefresh(res, ws, nil, "", in.selected, ferr)
+		}
+		if lerr := fresh.LoadFrom(ctx, ws); lerr != nil {
+			fresh.Close()
+			return finishKeyRefresh(res, ws, nil, "", in.selected, lerr)
+		}
+		keys, selected, kerr := refreshKeyList(fresh, ctx, in.selected)
+		fresh.Close()
+		return finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
 	}
 	keys, selected, kerr := refreshKeyList(sess, ctx, in.selected)
 	return finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)

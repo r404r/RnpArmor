@@ -42,6 +42,9 @@ func (s *uiState) viewKeys(c *ui.Context) {
 			if rnpButton(c, s.tr("btn.import_text")).Clicked() {
 				s.openImportTextWindow()
 			}
+			if rnpButton(c, s.tr("btn.merge_certs")).Clicked() {
+				s.chooseCertFile()
+			}
 			if rnpButton(c, s.tr("btn.refresh")).Clicked() {
 				s.run("action.list_keys", s.reloadKeys)
 			}

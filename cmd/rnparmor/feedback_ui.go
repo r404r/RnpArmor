@@ -198,7 +198,7 @@ func feedbackRoute(title string, failed, silent, childOpen bool) string {
 
 func childActionTitle(title string) bool {
 	switch title {
-	case "action.generate_key", "action.import_keys", "action.add_subkey", "action.set_key_expiry", "action.revoke_key", "action.certify_uids":
+	case "action.generate_key", "action.import_keys", "action.add_subkey", "action.set_key_expiry", "action.revoke_key", "action.certify_uids", "action.export_certified_public", "action.merge_certs":
 		return true
 	default:
 		return false
@@ -221,8 +221,10 @@ func (s *uiState) childOwnsError(title string) bool {
 		w = s.expiryWin
 	case "action.revoke_key":
 		w = s.revokeWin
-	case "action.certify_uids":
+	case "action.certify_uids", "action.export_certified_public":
 		w = s.certWin
+	case "action.merge_certs":
+		w = s.mergeWin
 	}
 	return w != nil && !w.IsDestroyed()
 }

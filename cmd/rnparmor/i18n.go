@@ -2488,6 +2488,176 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "为用户名签名",
 		LangJA: "ユーザー ID に署名",
 	},
+	"btn.merge_certs": {
+		LangEN: "Review received certifications",
+		LangZH: "查看并合并收到的认证",
+		LangJA: "受け取った認証を確認して結合",
+	},
+	"title.merge_certs": {
+		LangEN: "Review received certifications",
+		LangZH: "查看并合并收到的认证",
+		LangJA: "受け取った認証を確認して結合",
+	},
+	"dlg.merge_certs": {
+		LangEN: "Choose the certified public key",
+		LangZH: "选择带认证的公钥",
+		LangJA: "認証付き公開鍵を選択",
+	},
+	"btn.merge_certs_confirm": {
+		LangEN: "Merge into this workspace",
+		LangZH: "合并到这个工作区",
+		LangJA: "このワークスペースに結合",
+	},
+	"btn.export_certified": {
+		LangEN: "Export the certified public key",
+		LangZH: "导出带认证的公钥",
+		LangJA: "認証付き公開鍵を書き出す",
+	},
+	"dlg.export_certified": {
+		LangEN: "Export the certified public key",
+		LangZH: "导出带认证的公钥",
+		LangJA: "認証付き公開鍵を書き出す",
+	},
+	"title.cert_saved": {
+		LangEN: "Certification saved",
+		LangZH: "认证已写入",
+		LangJA: "認証を保存しました",
+	},
+	"hint.cert_saved": {
+		LangEN: "These user IDs were certified in this workspace. You can close this page.",
+		LangZH: "这些用户名已在这个工作区完成认证。此页可以关闭。",
+		LangJA: "これらのユーザー ID への認証を、このワークスペースに保存しました。このページは閉じられます。",
+	},
+	"hint.cert_saved_reread": {
+		LangEN: "The certifications were written, but the key list could not be reread. Export stays unavailable.",
+		LangZH: "认证已经写入，但钥匙列表没能重新读出。现在不能导出。",
+		LangJA: "認証は書き込みましたが、鍵一覧を読み直せませんでした。今は書き出せません。",
+	},
+	"hint.cert_export_whole": {
+		LangEN: "This file is the whole public key. It can include other user IDs, subkeys, and certifications already on the key.",
+		LangZH: "这个文件是整把公钥，可能包含其他用户名、子密钥和这把钥匙上已有的认证。",
+		LangJA: "このファイルは公開鍵全体です。ほかのユーザー ID、副鍵、すでにある認証を含むことがあります。",
+	},
+	"hint.cert_exported": {
+		LangEN: "The public key file was written. You can export it again or close this page.",
+		LangZH: "公钥文件已写出。可以再次导出，也可以关闭此页。",
+		LangJA: "公開鍵ファイルを書き出しました。もう一度書き出すか、このページを閉じられます。",
+	},
+	"hint.cert_no_server": {
+		LangEN: "This review does not contact a keyserver. Publishing stays a separate action.",
+		LangZH: "这次查看不会连接公钥服务器。发布仍然是单独的操作。",
+		LangJA: "この確認は鍵サーバに接続しません。公開は別の操作のままです。",
+	},
+	"hint.cert_file_scope": {
+		LangEN: "The list below is the update this file would make. Certifications already on the key are not shown as new.",
+		LangZH: "下面列出的是这个文件会带来的更新。钥匙上已有的认证不会当成新增。",
+		LangJA: "下の一覧は、このファイルが加える更新です。鍵にすでにある認証は新規として表示しません。",
+	},
+	"label.cert_new": {
+		LangEN: "New certifications",
+		LangZH: "新增认证",
+		LangJA: "新しい認証",
+	},
+	"label.cert_changes": {
+		LangEN: "Other changes from this file",
+		LangZH: "这个文件附带的其他变化",
+		LangJA: "このファイルに伴うその他の変化",
+	},
+	"label.cert_no_changes": {
+		LangEN: "No user ID, subkey, expiry, or revocation change besides the certifications above.",
+		LangZH: "除了上面的认证，没有用户名、子密钥、有效期或吊销变化。",
+		LangJA: "上の認証以外に、ユーザー ID、副鍵、有効期限、失効の変化はありません。",
+	},
+	"cert.change.uid": {
+		LangEN: "User ID added",
+		LangZH: "新增用户名",
+		LangJA: "ユーザー ID を追加",
+	},
+	"cert.change.subkey": {
+		LangEN: "Subkey added",
+		LangZH: "新增子密钥",
+		LangJA: "副鍵を追加",
+	},
+	"cert.change.expiry": {
+		LangEN: "Expiry changed",
+		LangZH: "有效期有变化",
+		LangJA: "有効期限が変わります",
+	},
+	"cert.change.revoked": {
+		LangEN: "Revocation added",
+		LangZH: "新增吊销",
+		LangJA: "失効が加わります",
+	},
+	"cert.change.unrevoked": {
+		LangEN: "Revocation no longer present",
+		LangZH: "吊销不再出现",
+		LangJA: "失効がなくなります",
+	},
+	"cert.check.unchecked": {
+		LangEN: "The signer's public key is not here, so this signature cannot be checked.",
+		LangZH: "这里没有签发人的公钥，所以无法校验这条签名。",
+		LangJA: "署名者の公開鍵が無いため、この署名は検証できません。",
+	},
+	"err.cert_export_workspace": {
+		LangEN: "The workspace changed, so this export was not written.",
+		LangZH: "工作区已经换过，所以没有写出这次导出。",
+		LangJA: "ワークスペースが変わったため、この書き出しは行いませんでした。",
+	},
+	"err.cert_export_secret": {
+		LangEN: "The export contained a secret key and was not written.",
+		LangZH: "导出内容含有私钥，没有写出。",
+		LangJA: "書き出しに秘密鍵が含まれていたため、保存しませんでした。",
+	},
+	"err.cert_file_secret": {
+		LangEN: "This file contains a secret key. It was not merged.",
+		LangZH: "这个文件含有私钥，没有合并。",
+		LangJA: "このファイルには秘密鍵が含まれています。結合しませんでした。",
+	},
+	"err.cert_file_primary": {
+		LangEN: "The file must contain exactly one primary key.",
+		LangZH: "文件里必须正好有一把主钥。",
+		LangJA: "ファイルには主鍵が一つだけ必要です。",
+	},
+	"err.cert_file_absent": {
+		LangEN: "This workspace does not already have that primary key.",
+		LangZH: "这个工作区里还没有对应的主钥。",
+		LangJA: "このワークスペースには、その主鍵がまだありません。",
+	},
+	"err.cert_file_none": {
+		LangEN: "The file has no new certification to merge.",
+		LangZH: "文件里没有可以合并的新认证。",
+		LangJA: "結合できる新しい認証がファイルにありません。",
+	},
+	"err.cert_file_opaque": {
+		LangEN: "The file has a change this preview cannot describe, so it was not merged.",
+		LangZH: "文件里有这份预览无法说清的变化，所以没有合并。",
+		LangJA: "このプレビューでは説明できない変化があるため、結合しませんでした。",
+	},
+	"err.cert_preview_stale": {
+		LangEN: "The keyring changed after the preview. Nothing was written. Review the file again.",
+		LangZH: "预览之后钥匙圈变了，没有写入。请重新查看文件。",
+		LangJA: "プレビューの後で鍵リングが変わりました。何も書き込んでいません。ファイルを選び直してください。",
+	},
+	"err.cert_file_ring": {
+		LangEN: "The keyring file is not a regular file. Nothing was written.",
+		LangZH: "钥匙圈文件不是普通文件，没有写入。",
+		LangJA: "鍵リングが通常のファイルではないため、何も書き込んでいません。",
+	},
+	"action.export_certified_public": {
+		LangEN: "Export the certified public key",
+		LangZH: "导出带认证的公钥",
+		LangJA: "認証付き公開鍵を書き出す",
+	},
+	"action.preview_certs": {
+		LangEN: "Review received certifications",
+		LangZH: "查看收到的认证",
+		LangJA: "受け取った認証を確認",
+	},
+	"action.merge_certs": {
+		LangEN: "Merge received certifications",
+		LangZH: "合并收到的认证",
+		LangJA: "受け取った認証を結合",
+	},
 	"btn.id_check": {
 		LangEN: "Record as checked",
 		LangZH: "记录已核对",

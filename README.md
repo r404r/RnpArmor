@@ -10,6 +10,8 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 >
 > License: **Apache License, Version 2.0** ([`LICENSE`](LICENSE)). Third-party notices and license texts are included in [`third_party/NOTICES.md`](third_party/NOTICES.md) and distributed bundles (`LICENSE` and `licenses/` on Windows and Linux; `RnpArmor.app/Contents/Resources/LICENSE` and `licenses/` on macOS).
 
+After a user ID certification is saved, a page you can close exports that target's whole public key. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. The merge does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
+
 ## Screenshots
 
 Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace / Language / Help` menu bar, light Fluent two-layer cards, pinned bottom status bar showing `librnp 0.18.1` and `3 keys · Ready`), seeded with a 3-key demo keyring (`Alice Chen` with 2 subkeys, `Carol Smith`, and `Bob Tanaka` public-only) via [`.github/workflows/linux-screenshot.yml`](.github/workflows/linux-screenshot.yml), `cmd/seeddemo` (screenshot-CI only, excluded from release builds), and [`scripts/capture-linux-screenshots.sh`](scripts/capture-linux-screenshots.sh):

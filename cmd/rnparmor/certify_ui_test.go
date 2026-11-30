@@ -145,14 +145,39 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 	s.certErr = "stale"
 	s.certPass = "secret-pass"
 	s.pendingCloseCert = false
-	s.applyResult("action.certify_uids", actionOutcome{})
-	if !s.pendingCloseCert || s.certShowPass || s.certErr != "" {
-		t.Fatalf("success close=%v show=%v err=%q", s.pendingCloseCert, s.certShowPass, s.certErr)
+	s.workspace = "/tmp/ws-a"
+	s.certReq = rnp.CertifyRequest{
+		SignerFingerprint: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		TargetFingerprint: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+		UserIDs:           []string{"One <one@ex>", "Two <two@ex>"},
+	}
+	s.applyResult("action.certify_uids", actionOutcome{workspace: s.workspace, haveKeys: true})
+	if s.pendingCloseCert || s.certShowPass || s.certErr != "" || s.certStep != 2 || !s.certDelivery.canExport {
+		t.Fatalf("saved page close=%v show=%v err=%q step=%d export=%v", s.pendingCloseCert, s.certShowPass, s.certErr, s.certStep, s.certDelivery.canExport)
+	}
+	if !boundCertExportOK(s.workspace, s.certDelivery.workspace, s.certDelivery.targetFP, s.certDelivery.ready, s.certDelivery.canExport) {
+		t.Fatal("export binding rejected the saved workspace")
+	}
+	if boundCertExportOK("/tmp/ws-b", s.certDelivery.workspace, s.certDelivery.targetFP, true, true) {
+		t.Fatal("a different workspace was allowed to export")
+	}
+	if s.certDelivery.signerFP != s.certReq.SignerFingerprint || len(s.certDelivery.uids) != 2 {
+		t.Fatalf("delivery %+v", s.certDelivery)
 	}
 	s.pendingCloseCert = false
 	s.applyResult("action.certify_uids", actionOutcome{err: fmt.Errorf("bad pass")})
-	if s.pendingCloseCert || s.certErr == "" {
-		t.Fatalf("failure close=%v err=%q", s.pendingCloseCert, s.certErr)
+	if s.pendingCloseCert || s.certErr == "" || s.certDelivery.ready {
+		t.Fatalf("failure close=%v err=%q ready=%v", s.pendingCloseCert, s.certErr, s.certDelivery.ready)
+	}
+	s.certReq.UserIDs = []string{"One <one@ex>"}
+	s.applyResult("action.certify_uids", actionOutcome{
+		res:           actionResult{persist: persistUpdate},
+		err:           fmt.Errorf("refresh failed"),
+		suspendBadges: true,
+		workspace:     s.workspace,
+	})
+	if !s.certDelivery.ready || s.certDelivery.canExport || !s.certDelivery.rereadFailed || s.certStep != 2 {
+		t.Fatalf("reread delivery %+v step=%d", s.certDelivery, s.certStep)
 	}
 
 	pub := sampleDetailKey(false)

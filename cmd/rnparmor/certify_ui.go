@@ -41,6 +41,7 @@ func (s *uiState) openCertifyWindow(k rnp.KeySummary) {
 	}
 	already := s.certWin != nil && !s.certWin.IsDestroyed()
 	if !already {
+		s.clearCertDelivery()
 		s.certTarget = k.Fingerprint
 		s.certUIDs = append([]string(nil), k.UserIDs...)
 		s.certPick = make([]bool, len(s.certUIDs))
@@ -61,6 +62,7 @@ func (s *uiState) openCertifyWindow(k rnp.KeySummary) {
 			s.certPass = ""
 			s.certChecked = false
 			s.certStep = 0
+			s.clearCertDelivery()
 		})
 	}
 }
@@ -70,6 +72,7 @@ func (s *uiState) closeCertifyWindow() {
 	s.certPass = ""
 	s.certChecked = false
 	s.certStep = 0
+	s.clearCertDelivery()
 	if s.certWin != nil && !s.certWin.IsDestroyed() {
 		s.certWin.Close()
 	}
@@ -314,7 +317,10 @@ func (s *uiState) viewCertify(c *ui.Context) {
 		}
 		s.certPick = next
 	}
-	if s.certStep != 1 {
+	if s.certStep != 1 && s.certStep != 2 {
+		s.certStep = 0
+	}
+	if s.certStep == 2 && !s.certDelivery.ready {
 		s.certStep = 0
 	}
 	ids := certLevelIDs()
@@ -326,7 +332,9 @@ func (s *uiState) viewCertify(c *ui.Context) {
 			ui.Scroll(c).Fill().Children(func() {
 				ui.Column(c).Padding(16).Gap(8).Children(func() {
 					ui.Text(c, s.tr("title.certify_uids")).FontSize(18).Bold()
-					if s.certStep == 0 {
+					if s.certStep == 2 {
+						s.viewCertifyDone(c)
+					} else if s.certStep == 0 {
 						s.viewCertifyPick(c, ids)
 					} else {
 						s.viewCertifyConfirm(c, ids)
