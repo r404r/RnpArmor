@@ -225,11 +225,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 				inner.Clear()
 				return Result{}, ierr
 			}
-			if doc.header.Subject != "" {
-				inner.Header = doc.header
-			} else if inner.Header.Subject == "" {
-				inner.Header = doc.header
-			}
+			fillHeader(&inner.Header, doc.header)
 			inner.Recipients = dec.recipients
 			inner.UsedKey = dec.used
 			inner.Candidates = append([]Key(nil), dec.candidates...)
@@ -259,6 +255,21 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 	res.Attachments = copyAtts(doc.attachments)
 	stage(cb, StageAttachments)
 	return res, nil
+}
+
+func fillHeader(dst *Header, src Header) {
+	if dst.From == "" {
+		dst.From = src.From
+	}
+	if dst.To == "" {
+		dst.To = src.To
+	}
+	if dst.Date == "" {
+		dst.Date = src.Date
+	}
+	if dst.Subject == "" {
+		dst.Subject = src.Subject
+	}
 }
 
 func mailDocument(plain []byte) bool {

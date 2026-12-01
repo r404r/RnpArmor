@@ -93,12 +93,18 @@ func TestReencryptedForwardKeepsAttachment(t *testing.T) {
 	if err != nil || len(plainRes.Signatures) != 0 || !bytes.Contains(plainRes.PlainText, []byte("outer-explanation")) || bytes.Contains(plainRes.PlainText, []byte("forward-signed-body")) {
 		t.Fatalf("outer %v sig %+v body %q atts %v", err, plainRes.Signatures, plainRes.PlainText, names(plainRes))
 	}
+	if plainRes.Header.Subject != "outer-subject" || !bytes.Contains([]byte(plainRes.Header.From), []byte("o@test.example")) {
+		t.Fatalf("outer header %+v", plainRes.Header)
+	}
 	if !hasAttText(plainRes, "forward.eml", "inner-subject") {
 		t.Fatalf("attached mail missing: %v", names(plainRes))
 	}
 	signedRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: signed.Path}, Callbacks{})
 	if err != nil || !sigStatus(signedRes, SignatureValid) || !bytes.Contains(signedRes.PlainText, []byte("forward-signed-body")) || hasAttText(signedRes, "forward.eml", "inner-subject") {
 		t.Fatalf("inner %v sig %+v body %q atts %v", err, signedRes.Signatures, signedRes.PlainText, names(signedRes))
+	}
+	if signedRes.Header.Subject != "inner-subject" || !bytes.Contains([]byte(signedRes.Header.From), []byte("i@test.example")) {
+		t.Fatalf("inner header %+v", signedRes.Header)
 	}
 	plainRes.Clear()
 	signedRes.Clear()
