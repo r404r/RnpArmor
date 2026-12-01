@@ -232,6 +232,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 			}
 			inner.Recipients = dec.recipients
 			inner.UsedKey = dec.used
+			inner.Candidates = append([]Key(nil), dec.candidates...)
 			if len(dec.sigs) > 0 {
 				inner.Signatures = append(append([]Signature{}, dec.sigs...), inner.Signatures...)
 			}
@@ -243,6 +244,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 		}
 		res.Recipients = dec.recipients
 		res.UsedKey = dec.used
+		res.Candidates = append([]Key(nil), dec.candidates...)
 		res.Signatures = dec.sigs
 		res.PlainText = append([]byte(nil), validText(dec.plain)...)
 		wipe(dec.plain)
@@ -348,7 +350,6 @@ func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, dat
 	}
 	out.recipients = enrichRecipients(recips, keys)
 	cands := matchSecrets(keys, recips)
-	out.candidates = candidateKeys(keys)
 	if len(cands) == 0 {
 		// A public-only open still reports recipient handles when the dump missed them.
 		pub, perr := ring.MailPublicBytes(ctx)
@@ -374,7 +375,12 @@ func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, dat
 			wipe(pub)
 		}
 	}
-	if len(cands) == 0 {
+	if len(cands) > 0 {
+		// Success lists the secrets that match this ciphertext, so a later
+		// selection can switch among them without a fresh recipient scan.
+		out.candidates = keysOf(cands)
+	} else {
+		out.candidates = candidateKeys(keys)
 		if sel, ok := selectedSecret(keys, req.SelectedFingerprint); ok {
 			cands = []candidate{sel}
 		}
@@ -638,6 +644,14 @@ func orderCandidates(cands []candidate, req Request) []candidate {
 		}
 	}
 	return append(first, rest...)
+}
+
+func keysOf(cands []candidate) []Key {
+	out := make([]Key, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, c.key)
+	}
+	return out
 }
 
 func candidateKeys(keys []rnp.KeySummary) []Key {

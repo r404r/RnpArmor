@@ -443,3 +443,61 @@ func TestCanceledPassphraseKills(t *testing.T) {
 		t.Fatalf("nil pass err %v plain %d", err, len(res.PlainText))
 	}
 }
+
+func TestRunWorkerSwitchCandidates(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	a, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Switch A <a@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Switch B <b@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := sess.MailEncrypt(ctx, []byte("switch-body"), rnp.EncryptOptions{
+		RecipientFprints: []string{a.Fingerprint, b.Fingerprint}, Armor: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := sess.SaveTo(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := writeFile(t, "switch.eml", clearEML(string(cipher)))
+	res, err := RunWorker(ctx, os.Args[0], Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if err != nil || !bytes.Contains(res.PlainText, []byte("switch-body")) {
+		t.Fatalf("auto err %v body %q", err, res.PlainText)
+	}
+	if res.UsedKey == nil {
+		t.Fatal("auto used key missing")
+	}
+	fps := map[string]bool{}
+	for _, c := range res.Candidates {
+		fps[strings.ToUpper(c.PrimaryFingerprint)] = true
+	}
+	if !fps[strings.ToUpper(a.Fingerprint)] || !fps[strings.ToUpper(b.Fingerprint)] {
+		t.Fatalf("candidates %+v", res.Candidates)
+	}
+	other := a.Fingerprint
+	if strings.EqualFold(res.UsedKey.PrimaryFingerprint, a.Fingerprint) {
+		other = b.Fingerprint
+	}
+	res.Clear()
+	res, err = RunWorker(ctx, os.Args[0], Request{
+		Path: path, Workspace: dir, LibraryPath: lib, SelectedFingerprint: other,
+	}, Callbacks{})
+	if err != nil || !bytes.Contains(res.PlainText, []byte("switch-body")) {
+		t.Fatalf("switch err %v body %q", err, res.PlainText)
+	}
+	if res.UsedKey == nil || !strings.EqualFold(res.UsedKey.PrimaryFingerprint, other) {
+		t.Fatalf("switched used %+v want %s", res.UsedKey, other)
+	}
+	res.Clear()
+}
