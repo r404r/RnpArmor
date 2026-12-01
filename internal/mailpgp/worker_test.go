@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -500,4 +502,178 @@ func TestRunWorkerSwitchCandidates(t *testing.T) {
 		t.Fatalf("switched used %+v want %s", res.UsedKey, other)
 	}
 	res.Clear()
+}
+
+func TestRunWorkerHiddenRecipient(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	right, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Hidden <hidden@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Other <other@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := map[string]bool{strings.ToUpper(right.Fingerprint): true, strings.ToUpper(right.KeyID): true}
+	listed, err := sess.ListKeys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range listed {
+		if !strings.EqualFold(k.Fingerprint, right.Fingerprint) {
+			continue
+		}
+		owned[strings.ToUpper(k.KeyID)] = true
+		for _, sub := range k.Subkeys {
+			owned[strings.ToUpper(sub.Fingerprint)] = true
+			owned[strings.ToUpper(sub.KeyID)] = true
+		}
+	}
+	packet, err := sess.MailEncrypt(ctx, []byte("hidden-body-marker"), rnp.EncryptOptions{
+		RecipientFprints: []string{right.Fingerprint}, Armor: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := zeroV3RecipientIDs(packet)
+	if err != nil || n != 1 {
+		t.Fatalf("hide %d err %v head %s", n, err, hex.EncodeToString(packet[:min(24, len(packet))]))
+	}
+	dir := t.TempDir()
+	if err := sess.SaveTo(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := writeFile(t, "hidden.eml", hiddenEncryptedEML(packet))
+	res, err := RunWorker(ctx, os.Args[0], Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrMissingSecret) || len(res.PlainText) != 0 {
+		t.Fatalf("auto err %v plain %d", err, len(res.PlainText))
+	}
+	seen := false
+	for _, c := range res.Candidates {
+		if strings.EqualFold(c.PrimaryFingerprint, right.Fingerprint) {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("candidates %+v", res.Candidates)
+	}
+	res.Clear()
+	res, err = RunWorker(ctx, os.Args[0], Request{
+		Path: path, Workspace: dir, LibraryPath: lib, SelectedFingerprint: right.Fingerprint,
+	}, Callbacks{})
+	if err != nil || !bytes.Contains(res.PlainText, []byte("hidden-body-marker")) {
+		t.Fatalf("select err %v body %q", err, res.PlainText)
+	}
+	if res.UsedKey == nil || !strings.EqualFold(res.UsedKey.PrimaryFingerprint, right.Fingerprint) {
+		t.Fatalf("used %+v", res.UsedKey)
+	}
+	if res.UsedKey.Fingerprint != "" && !owned[strings.ToUpper(res.UsedKey.Fingerprint)] {
+		t.Fatalf("fabricated fingerprint %s", res.UsedKey.Fingerprint)
+	}
+	if res.UsedKey.PacketID != "" && !owned[strings.ToUpper(res.UsedKey.PacketID)] {
+		t.Fatalf("fabricated packet id %s", res.UsedKey.PacketID)
+	}
+	res.Clear()
+	res, err = RunWorker(ctx, os.Args[0], Request{
+		Path: path, Workspace: dir, LibraryPath: lib, SelectedFingerprint: wrong.Fingerprint,
+	}, Callbacks{})
+	if err == nil || bytes.Contains(res.PlainText, []byte("hidden-body-marker")) {
+		t.Fatalf("wrong key err %v body %q", err, res.PlainText)
+	}
+	res.Clear()
+}
+
+func hiddenEncryptedEML(packet []byte) []byte {
+	body := base64.StdEncoding.EncodeToString(packet)
+	return []byte("From: H <h@test.example>\r\nTo: H <h@test.example>\r\nSubject: hidden\r\nMIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=HB\r\n\r\n" +
+		"--HB\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n" +
+		"--HB\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+		body + "\r\n--HB--\r\n")
+}
+
+// zeroV3RecipientIDs clears the 8-byte key id of each v3 PKESK. The session key stays.
+func zeroV3RecipientIDs(packet []byte) (int, error) {
+	n := 0
+	versions := []byte{}
+	i := 0
+	for i < len(packet) {
+		if packet[i]&0x80 == 0 {
+			return n, errors.New("not an openpgp packet")
+		}
+		var tag, bodyStart, bodyLen int
+		if packet[i]&0x40 != 0 {
+			tag = int(packet[i] & 0x3f)
+			if i+1 >= len(packet) {
+				return n, errors.New("short header")
+			}
+			l := packet[i+1]
+			switch {
+			case l < 192:
+				bodyStart = i + 2
+				bodyLen = int(l)
+			case l < 224:
+				if i+2 >= len(packet) {
+					return n, errors.New("short header")
+				}
+				bodyStart = i + 3
+				bodyLen = (int(l)-192)<<8 + int(packet[i+2]) + 192
+			case l == 255:
+				if i+5 >= len(packet) {
+					return n, errors.New("short header")
+				}
+				bodyStart = i + 6
+				bodyLen = int(packet[i+2])<<24 | int(packet[i+3])<<16 | int(packet[i+4])<<8 | int(packet[i+5])
+			default:
+				return n, errors.New("partial length")
+			}
+		} else {
+			tag = int((packet[i] & 0x3c) >> 2)
+			switch packet[i] & 0x03 {
+			case 0:
+				if i+1 >= len(packet) {
+					return n, errors.New("short header")
+				}
+				bodyStart = i + 2
+				bodyLen = int(packet[i+1])
+			case 1:
+				if i+2 >= len(packet) {
+					return n, errors.New("short header")
+				}
+				bodyStart = i + 3
+				bodyLen = int(packet[i+1])<<8 | int(packet[i+2])
+			case 2:
+				if i+4 >= len(packet) {
+					return n, errors.New("short header")
+				}
+				bodyStart = i + 5
+				bodyLen = int(packet[i+1])<<24 | int(packet[i+2])<<16 | int(packet[i+3])<<8 | int(packet[i+4])
+			default:
+				return n, errors.New("indeterminate length")
+			}
+		}
+		if bodyStart+bodyLen > len(packet) {
+			return n, errors.New("packet overruns")
+		}
+		if tag == 1 && bodyLen >= 1 {
+			versions = append(versions, packet[bodyStart])
+			if packet[bodyStart] == 3 && bodyLen >= 10 {
+				for k := 1; k <= 8; k++ {
+					packet[bodyStart+k] = 0
+				}
+				n++
+			}
+		}
+		i = bodyStart + bodyLen
+	}
+	if n == 0 {
+		return 0, errors.New("no v3 PKESK, versions " + hex.EncodeToString(versions))
+	}
+	return n, nil
 }

@@ -17,6 +17,10 @@ const (
 	// Authenticated plaintext is returned even when a signature cannot be checked.
 	FlagVerifyIgnoreSigsOnDecrypt uint32 = 1 << 0
 
+	// FlagVerifyAllowHiddenRecipient is RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT.
+	// It applies only to a session that already holds the one secret the user selected.
+	FlagVerifyAllowHiddenRecipient uint32 = 1 << 2
+
 	// MailMaxBytes is the mail-path cap for one decoded body or attachment.
 	// It is intentionally above MaxOutput so a decoded attachment over 50 MiB
 	// fits without raising the global file cap.
@@ -195,10 +199,21 @@ func (s *Session) encryptLimited(plain []byte, opts EncryptOptions) ([]byte, err
 
 // MailOpen verifies or decrypts one OpenPGP message. IGNORE_SIGS_ON_DECRYPT
 // is set so a bad or missing signature does not drop authenticated plaintext.
+// Hidden recipients stay off so an automatic trial cannot guess an anonymous key.
 func (s *Session) MailOpen(ctx context.Context, data []byte) (MailOutcome, error) {
+	return s.mailOpen(ctx, data, FlagVerifyIgnoreSigsOnDecrypt)
+}
+
+// MailOpenAllowHidden is MailOpen plus the hidden-recipient flag. Call it only
+// when this session imported the single secret the user named.
+func (s *Session) MailOpenAllowHidden(ctx context.Context, data []byte) (MailOutcome, error) {
+	return s.mailOpen(ctx, data, FlagVerifyIgnoreSigsOnDecrypt|FlagVerifyAllowHiddenRecipient)
+}
+
+func (s *Session) mailOpen(ctx context.Context, data []byte, flags uint32) (MailOutcome, error) {
 	var out MailOutcome
 	err := s.Do(ctx, func(context.Context) error {
-		o, err := s.mailVerify(data, nil)
+		o, err := s.mailVerify(data, nil, flags)
 		out = o
 		return err
 	})
@@ -213,7 +228,7 @@ func (s *Session) MailOpen(ctx context.Context, data []byte) (MailOutcome, error
 func (s *Session) MailVerifyDetached(ctx context.Context, data, sig []byte) (MailOutcome, error) {
 	var out MailOutcome
 	err := s.Do(ctx, func(context.Context) error {
-		o, err := s.mailVerify(data, sig)
+		o, err := s.mailVerify(data, sig, 0)
 		out = o
 		return err
 	})
@@ -223,7 +238,7 @@ func (s *Session) MailVerifyDetached(ctx context.Context, data, sig []byte) (Mai
 	return out, err
 }
 
-func (s *Session) mailVerify(data, detached []byte) (MailOutcome, error) {
+func (s *Session) mailVerify(data, detached []byte, flags uint32) (MailOutcome, error) {
 	var out MailOutcome
 	if len(data) == 0 || (detached != nil && len(detached) == 0) {
 		return out, ErrEmpty
@@ -282,8 +297,8 @@ func (s *Session) mailVerify(data, detached []byte) (MailOutcome, error) {
 	}
 	defer bound.verDestroy(op)
 
-	if detached == nil && bound.verSetFlags != nil {
-		if err := bound.check("verify_flags", bound.verSetFlags(op, FlagVerifyIgnoreSigsOnDecrypt)); err != nil {
+	if detached == nil && flags != 0 && bound.verSetFlags != nil {
+		if err := bound.check("verify_flags", bound.verSetFlags(op, flags)); err != nil {
 			return out, err
 		}
 	}

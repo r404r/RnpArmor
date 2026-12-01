@@ -447,7 +447,13 @@ func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, dat
 			}
 		}
 		stage(cb, StageDecrypt)
-		outcome, merr := trial.MailOpen(ctx, data)
+		var outcome rnp.MailOutcome
+		var merr error
+		if normFP(req.SelectedFingerprint) != "" {
+			outcome, merr = trial.MailOpenAllowHidden(ctx, data)
+		} else {
+			outcome, merr = trial.MailOpen(ctx, data)
+		}
 		trial.Close()
 		if merr != nil {
 			outcome.Wipe()
@@ -473,8 +479,17 @@ func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, dat
 			out.recipients = enrichRecipients(mergeRecips(recips, outcome.Recipients), keys)
 		}
 		out.sigs = sigsOf(outcome, keys)
-		if outcome.Integrity && !hiddenKeyID(outcome.UsedKeyID) && outcome.UsedKeyID != "" {
+		if outcome.Integrity && outcome.UsedKeyID != "" && !hiddenKeyID(outcome.UsedKeyID) {
 			used := enrichOne(outcome.UsedKeyID, outcome.UsedAlg, keys)
+			out.used = &used
+		} else if outcome.Integrity && normFP(req.SelectedFingerprint) != "" && (outcome.UsedKeyID == "" || hiddenKeyID(outcome.UsedKeyID)) {
+			// The packet did not name a subkey. Report only the primary of this isolated session.
+			used := Key{
+				PrimaryFingerprint: strings.ToUpper(cand.primaryFP),
+				PrimaryKeyID:       strings.ToUpper(cand.key.PrimaryKeyID),
+				UserID:             cand.key.UserID,
+				Protected:          cand.protected,
+			}
 			out.used = &used
 		}
 		return out, nil
@@ -544,7 +559,6 @@ func selectedSecret(keys []rnp.KeySummary, fp string) (candidate, bool) {
 }
 
 func matchSecrets(keys []rnp.KeySummary, recips []rnp.MailRecipient) []candidate {
-	var out []candidate
 	ids := false
 	for _, r := range recips {
 		if r.KeyID != "" && !hiddenKeyID(r.KeyID) {
@@ -552,6 +566,11 @@ func matchSecrets(keys []rnp.KeySummary, recips []rnp.MailRecipient) []candidate
 			break
 		}
 	}
+	if !ids {
+		// An all-zero or missing packet id is not evidence for every secret.
+		return nil
+	}
+	var out []candidate
 	for _, primary := range keys {
 		if !hasSecret(primary) {
 			continue
@@ -567,11 +586,6 @@ func matchSecrets(keys []rnp.KeySummary, recips []rnp.MailRecipient) []candidate
 				UserID:             primary.PrimaryUID,
 				Protected:          primary.IsProtected,
 			},
-		}
-		if !ids {
-			c.match = true
-			out = append(out, c)
-			continue
 		}
 		matched := false
 		if keyMatches(primary, recips) {
