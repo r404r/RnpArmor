@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -31,12 +32,16 @@ func dirIdentity(path string) (uint64, uint64, error) {
 		return 0, 0, windows.ERROR_DIRECTORY
 	}
 
-	// FILE_ID_INFO stores the volume serial followed by a 128-bit file ID.
-	// Preserve both in the identity on file systems such as ReFS.
-	var id [24]byte
-	err = windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo, &id[0], uint32(len(id)))
-	if err == nil && [16]byte(id[8:]) != ([16]byte{}) {
-		sum := sha256.Sum256(id[:])
+	// Mirror FILE_ID_INFO so its 64-bit volume serial keeps the output buffer
+	// aligned. A byte array alone can be placed at an unaligned stack offset.
+	var id struct {
+		volumeSerialNumber uint64
+		fileID             [16]byte
+	}
+	buffer := unsafe.Slice((*byte)(unsafe.Pointer(&id)), unsafe.Sizeof(id))
+	err = windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo, &buffer[0], uint32(len(buffer)))
+	if err == nil && id.fileID != ([16]byte{}) {
+		sum := sha256.Sum256(buffer)
 		return binary.LittleEndian.Uint64(sum[:8]), binary.LittleEndian.Uint64(sum[8:16]), nil
 	}
 	if err != nil && !errors.Is(err, windows.ERROR_NOT_SUPPORTED) &&
