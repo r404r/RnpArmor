@@ -56,5 +56,7 @@ macOS `.dmg`（`RnpArmor.app`）中的 `RnpArmor.app/Contents/MacOS/librnp.dylib
 - `json-c-COPYING`
 - `mygo-MIT.txt`
 - `purego-Apache-2.0.txt`
+- `mscfb-LICENSE.txt`
+- `msoleps-Apache-2.0.txt`
 
 `scripts/build-librnp.sh` 会把 rnp、Botan、sexpp 的许可文件再复制到 `out/licenses/`。`out/` 不提交。

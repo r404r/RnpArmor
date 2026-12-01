@@ -343,6 +343,7 @@ package_stage() {
   cp -f "$deps/licenses/json-c-COPYING" "$app_lic/"
   cp -f "$root/third_party/licenses/mygo-MIT.txt" "$app_lic/"
   cp -f "$root/third_party/licenses/purego-Apache-2.0.txt" "$app_lic/"
+  cp -f "$root/third_party/licenses/mscfb-LICENSE.txt" "$root/third_party/licenses/msoleps-Apache-2.0.txt" "$app_lic/"
 
   run_cmd "codesign dylib" codesign --force --sign - "$app_macos/librnp.dylib"
   (
