@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -255,7 +256,12 @@ func TestWorkerCorrectKeyAndSameEmailWrongKey(t *testing.T) {
 	}
 	applyUsable(t, ctx, ws, path, prev)
 	info, err := os.Stat(filepath.Join(ws, "pubring.gpg"))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	wantMode := os.FileMode(0o600)
+	if runtime.GOOS == "windows" {
+		// Windows FileMode reports a writable file as 0666, independent of its ACL.
+		wantMode = 0o666
+	}
+	if err != nil || info.Mode().Perm() != wantMode {
 		t.Fatalf("pub mode %v %v", info, err)
 	}
 	if _, err := os.Lstat(filepath.Join(ws, "secring.gpg")); !os.IsNotExist(err) {
