@@ -12,7 +12,7 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
-在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
 
 ## 界面截图
 
