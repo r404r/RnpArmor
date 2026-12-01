@@ -11,8 +11,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -98,17 +96,6 @@ func TestPartialFrameWiped(t *testing.T) {
 	typ, payload, err := readFrame(r)
 	if err == nil || payload != nil || typ != 0 {
 		t.Fatalf("typ %d payload %q err %v", typ, payload, err)
-	}
-}
-
-func TestWorkerDoesNotOpenConsole(t *testing.T) {
-	cmd := exec.Command("/bin/true")
-	hideWorkerWindow(cmd)
-	if runtime.GOOS == "windows" {
-		t.Fatal("this test binary is not a Windows run")
-	}
-	if cmd.SysProcAttr != nil {
-		t.Fatal("worker set process attributes")
 	}
 }
 

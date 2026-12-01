@@ -13,7 +13,7 @@ import (
 )
 
 func TestDeclaredMIMEDoesNotDowngrade(t *testing.T) {
-	lib := "/tmp/rnparmor-mail-not-opened.so"
+	lib := filepath.Join(t.TempDir(), "unused-librnp")
 	ctx := context.Background()
 	plain := []byte("From: a <a@test.example>\r\nSubject: s\r\n\r\nhello-mail\r\n")
 	res, err := Process(ctx, Request{Path: writeFile(t, "plain.eml", plain), LibraryPath: lib}, Callbacks{})
@@ -59,8 +59,8 @@ func TestDeclaredMIMEDoesNotDowngrade(t *testing.T) {
 }
 
 func TestMailFileHandleAndCancel(t *testing.T) {
-	lib := "/tmp/rnparmor-mail-not-opened.so"
 	dir := t.TempDir()
+	lib := filepath.Join(dir, "unused-librnp")
 	target := filepath.Join(dir, "real.eml")
 	body := []byte("From: a <a@test.example>\r\nSubject: s\r\n\r\nhello-mail\r\n")
 	if err := os.WriteFile(target, body, 0o600); err != nil {
@@ -81,7 +81,7 @@ func TestMailFileHandleAndCancel(t *testing.T) {
 }
 
 func TestCFBDeclaredAndShortRead(t *testing.T) {
-	lib := "/tmp/rnparmor-mail-not-opened.so"
+	lib := filepath.Join(t.TempDir(), "unused-librnp")
 	hdr := make([]byte, 512)
 	binary.LittleEndian.PutUint64(hdr[0:8], 0xE11AB1A1E011CFD0)
 	binary.LittleEndian.PutUint16(hdr[26:28], 4)
