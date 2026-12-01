@@ -57,6 +57,8 @@ type Signature struct {
 }
 
 type Attachment struct {
+	// Name is the filename parsed from the message, unchanged.
+	// Save-time rules belong to the UI: separators, controls, reserved names, length, collisions.
 	Name, MediaType string
 	// Bytes belongs to the result owner. It must not be persisted implicitly.
 	Bytes []byte

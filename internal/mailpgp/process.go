@@ -1,0 +1,760 @@
+package mailpgp
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/r404r/RnpArmor/internal/rnp"
+)
+
+const maxMailBytes = rnp.MailMaxBytes
+
+// Process reads one EML or MSG and runs the mail OpenPGP path.
+// Passphrases are taken only through Callbacks, kept in the librnp slot,
+// and never written to disk or logs. Result may be returned together with
+// ErrMissingSecret or ErrChooseLayer.
+func Process(ctx context.Context, req Request, cb Callbacks) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	raw, err := readMailFile(req.Path)
+	if err != nil {
+		return Result{}, err
+	}
+	defer wipe(raw)
+	lib, err := libraryPath(req.LibraryPath)
+	if err != nil {
+		return Result{}, err
+	}
+	return processRaw(ctx, raw, req, cb, lib, 0, false)
+}
+
+func processRaw(ctx context.Context, raw []byte, req Request, cb Callbacks, lib string, depth int, single bool) (Result, error) {
+	if depth > maxMIMEDepth {
+		return Result{}, fail(ErrMalformed, "message nesting is too deep")
+	}
+	stage(cb, StageParse)
+	ext := strings.ToLower(filepath.Ext(req.Path))
+	var doc parsed
+	var err error
+	if ext == ".msg" || (ext == "" && len(raw) >= 8 && raw[0] == 0xD0 && raw[1] == 0xCF) {
+		doc, err = parseMSG(raw)
+	} else if ext == ".eml" || ext == "" || ext == ".mime" {
+		doc, err = parseEML(raw)
+	} else {
+		return Result{}, fail(ErrFileType, "only EML and MSG are accepted")
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if doc.lossy != "" {
+		return Result{}, fail(ErrLossyMSG, doc.lossy)
+	}
+	if !single {
+		layers := layersOf(doc, raw)
+		if req.Layer == nil && len(layers) > 1 {
+			res := Result{Header: doc.header, Layers: make([]Layer, len(layers))}
+			for i, layer := range layers {
+				res.Layers[i] = Layer{Path: append([]int(nil), layer.path...), Subject: layer.subject, Protection: layer.prot}
+			}
+			return res, ErrChooseLayer
+		}
+		if req.Layer != nil && len(layers) > 0 {
+			picked := -1
+			for i, layer := range layers {
+				if samePath(layer.path, req.Layer) {
+					picked = i
+					break
+				}
+			}
+			if picked < 0 {
+				return Result{}, fail(ErrMalformed, "the selected layer does not exist")
+			}
+			next := req
+			next.Layer = nil
+			next.Path = ""
+			return processRaw(ctx, layers[picked].raw, next, cb, lib, depth+1, true)
+		}
+		if req.Layer == nil && len(layers) == 1 && !bytes.Equal(layers[0].raw, raw) {
+			next := req
+			next.Layer = nil
+			next.Path = ""
+			return processRaw(ctx, layers[0].raw, next, cb, lib, depth+1, true)
+		}
+	}
+	return finishDoc(ctx, doc, req, cb, lib, depth)
+}
+
+type layerBlob struct {
+	path    []int
+	raw     []byte
+	subject string
+	prot    Protection
+}
+
+func layersOf(doc parsed, raw []byte) []layerBlob {
+	var out []layerBlob
+	if doc.cipher != nil || doc.signedEntity != nil || doc.inlineSign != nil {
+		prot := ProtectionPlain
+		switch {
+		case doc.cipher != nil && (doc.signedEntity != nil || doc.inlineSign != nil):
+			prot = ProtectionEncryptedSigned
+		case doc.cipher != nil:
+			prot = ProtectionEncrypted
+		default:
+			prot = ProtectionSigned
+		}
+		out = append(out, layerBlob{path: []int{0}, raw: raw, subject: doc.header.Subject, prot: prot})
+	}
+	for i, n := range doc.nested {
+		inner, err := parseEML(n.raw)
+		if err != nil {
+			continue
+		}
+		if inner.lossy != "" || inner.cipher != nil || inner.signedEntity != nil || inner.inlineSign != nil {
+			prot := ProtectionSigned
+			if inner.cipher != nil {
+				prot = ProtectionEncrypted
+			}
+			subj := n.subject
+			if subj == "" {
+				subj = inner.header.Subject
+			}
+			base := 0
+			if len(out) > 0 && len(out[0].path) == 1 && out[0].path[0] == 0 && out[0].raw != nil && bytes.Equal(out[0].raw, raw) {
+				base = 1
+			}
+			out = append(out, layerBlob{path: []int{base + i}, raw: n.raw, subject: subj, prot: prot})
+		}
+	}
+	if len(out) == 1 && out[0].path != nil && len(doc.nested) == 0 {
+		return nil
+	}
+	return out
+}
+
+func samePath(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib string, depth int) (Result, error) {
+	res := Result{Header: doc.header}
+	if doc.inlineSign != nil {
+		stage(cb, StageVerify)
+		out, err := verifyBlob(ctx, req, cb, lib, bytes.TrimSpace(doc.inlineSign), nil)
+		if err != nil {
+			return Result{}, err
+		}
+		res.Protection = ProtectionSigned
+		res.Signatures = out.sigs
+		res.PlainText = append([]byte(nil), validText(out.plain)...)
+		res.HTML = append([]byte(nil), doc.html...)
+		return res, nil
+	}
+	if doc.signedEntity != nil && doc.cipher == nil {
+		stage(cb, StageVerify)
+		out, err := verifyBlob(ctx, req, cb, lib, doc.signedEntity, bytes.TrimSpace(doc.sig))
+		if err != nil {
+			return Result{}, err
+		}
+		res.Protection = ProtectionSigned
+		res.Signatures = out.sigs
+		res.PlainText = append([]byte(nil), validText(doc.body)...)
+		res.HTML = append([]byte(nil), doc.html...)
+		res.Attachments = copyAtts(doc.attachments)
+		if len(res.PlainText) == 0 && len(out.plain) > 0 {
+			res.PlainText = append([]byte(nil), validText(out.plain)...)
+		}
+		return res, nil
+	}
+	if doc.cipher != nil {
+		stage(cb, StageMatch)
+		dec, err := decryptBlob(ctx, req, cb, lib, doc.cipher)
+		if err != nil {
+			res.Recipients = dec.recipients
+			res.Candidates = dec.candidates
+			res.Clear()
+			res.Recipients = dec.recipients
+			res.Candidates = dec.candidates
+			res.Header = doc.header
+			return res, err
+		}
+		res.Recipients = dec.recipients
+		res.UsedKey = dec.used
+		res.Signatures = dec.sigs
+		inner, ierr := parseMaybe(dec.plain)
+		if ierr == nil && (inner.signedEntity != nil || inner.inlineSign != nil || len(inner.body) > 0 || len(inner.attachments) > 0 || len(inner.html) > 0) {
+			if inner.signedEntity != nil || inner.inlineSign != nil {
+				stage(cb, StageVerify)
+				var vout verified
+				var verr error
+				if inner.inlineSign != nil {
+					vout, verr = verifyBlob(ctx, req, cb, lib, inner.inlineSign, nil)
+				} else {
+					vout, verr = verifyBlob(ctx, req, cb, lib, inner.signedEntity, inner.sig)
+				}
+				if verr != nil {
+					wipe(dec.plain)
+					return Result{}, verr
+				}
+				res.Signatures = append(res.Signatures, vout.sigs...)
+				if len(inner.body) == 0 && len(vout.plain) > 0 {
+					inner.body = vout.plain
+				}
+			}
+			if res.Header.Subject == "" {
+				res.Header = inner.header
+			}
+			res.PlainText = append([]byte(nil), validText(inner.body)...)
+			res.HTML = append([]byte(nil), inner.html...)
+			res.Attachments = copyAtts(inner.attachments)
+			if len(inner.nested) > 1 {
+				layers := layersOf(inner, dec.plain)
+				if req.Layer == nil && len(layers) > 1 {
+					wipe(dec.plain)
+					res.PlainText = nil
+					res.HTML = nil
+					res.Attachments = nil
+					res.Layers = make([]Layer, len(layers))
+					for i, layer := range layers {
+						res.Layers[i] = Layer{Path: layer.path, Subject: layer.subject, Protection: layer.prot}
+					}
+					return res, ErrChooseLayer
+				}
+			}
+		} else {
+			res.PlainText = append([]byte(nil), validText(dec.plain)...)
+		}
+		wipe(dec.plain)
+		if len(res.Signatures) > 0 {
+			res.Protection = ProtectionEncryptedSigned
+		} else {
+			res.Protection = ProtectionEncrypted
+		}
+		stage(cb, StageAttachments)
+		return res, nil
+	}
+	res.Protection = ProtectionPlain
+	res.PlainText = append([]byte(nil), validText(doc.body)...)
+	res.HTML = append([]byte(nil), doc.html...)
+	res.Attachments = copyAtts(doc.attachments)
+	stage(cb, StageAttachments)
+	return res, nil
+}
+
+func parseMaybe(plain []byte) (parsed, error) {
+	trim := bytes.TrimSpace(plain)
+	if len(trim) == 0 {
+		return parsed{}, fail(ErrMalformed, "empty decrypted body")
+	}
+	if looksLikeArmor(trim) {
+		return parseArmorBody(trim), nil
+	}
+	if bytes.Contains(trim[:min(len(trim), 512)], []byte("Content-Type:")) || bytes.Contains(trim[:min(len(trim), 512)], []byte("content-type:")) || bytes.HasPrefix(trim, []byte("MIME-Version")) || bytes.HasPrefix(trim, []byte("--")) {
+		if !bytes.Contains(trim[:min(len(trim), 256)], []byte(":")) && bytes.HasPrefix(trim, []byte("--")) {
+			return parsed{body: plain}, nil
+		}
+		return parseEML(plain)
+	}
+	return parsed{body: plain}, nil
+}
+
+type verified struct {
+	sigs  []Signature
+	plain []byte
+}
+
+type decrypted struct {
+	plain      []byte
+	sigs       []Signature
+	recipients []Key
+	candidates []Key
+	used       *Key
+}
+
+func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data, sig []byte) (verified, error) {
+	var out verified
+	ring, err := openRing(ctx, lib, req.Workspace)
+	if err != nil {
+		return out, err
+	}
+	defer ring.Close()
+	var outcome rnp.MailOutcome
+	if len(sig) > 0 {
+		outcome, err = ring.MailVerifyDetached(ctx, data, sig)
+	} else {
+		outcome, err = ring.MailOpen(ctx, data)
+	}
+	if err != nil {
+		return out, fail(ErrMalformed, "OpenPGP signature could not be read")
+	}
+	defer outcome.Wipe()
+	keys, _ := ring.ListKeys(ctx)
+	for _, ms := range outcome.Sigs {
+		sigv := signatureFrom(ms)
+		fillKey(&sigv.Signer, keys)
+		out.sigs = append(out.sigs, sigv)
+	}
+	if len(out.sigs) == 0 {
+		out.sigs = []Signature{{Status: SignatureUnchecked}}
+	}
+	out.plain = append([]byte(nil), outcome.Plain...)
+	return out, nil
+}
+
+func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, data []byte) (decrypted, error) {
+	var out decrypted
+	ring, err := openRing(ctx, lib, req.Workspace)
+	if err != nil {
+		return out, err
+	}
+	defer ring.Close()
+	keys, err := ring.ListKeys(ctx)
+	if err != nil {
+		return out, err
+	}
+	recips, _ := ring.MailPacketRecipients(ctx, data)
+	out.recipients = enrichRecipients(recips, keys)
+	cands := matchSecrets(keys, recips)
+	out.candidates = candidateKeys(keys)
+	if len(cands) == 0 {
+		// A public-only open still reports recipient handles when the dump missed them.
+		pub, perr := ring.MailPublicBytes(ctx)
+		if perr == nil && len(pub) > 0 {
+			probe, oerr := rnp.OpenOptionalPass(lib, nil)
+			if oerr == nil {
+				_, _ = probe.ImportKeys(ctx, pub)
+				oc, _ := probe.MailOpen(ctx, data)
+				if len(oc.Recipients) > 0 {
+					out.recipients = enrichRecipients(mergeRecips(recips, oc.Recipients), keys)
+				}
+				oc.Wipe()
+				probe.Close()
+			}
+			wipe(pub)
+		}
+		return out, ErrMissingSecret
+	}
+	order := orderCandidates(cands, req)
+	pub, err := ring.MailPublicBytes(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer wipe(pub)
+	var last rnp.MailOutcome
+	triedMatch := false
+	for _, cand := range order {
+		if err := ctx.Err(); err != nil {
+			last.Wipe()
+			return out, err
+		}
+		sec, serr := ring.MailSecretBytes(ctx, cand.primaryFP)
+		if serr != nil {
+			continue
+		}
+		trial, oerr := rnp.OpenOptionalPass(lib, nil)
+		if oerr != nil {
+			wipe(sec)
+			return out, oerr
+		}
+		if _, ierr := trial.ImportKeys(ctx, pub); ierr != nil {
+			wipe(sec)
+			trial.Close()
+			return out, ierr
+		}
+		if _, ierr := trial.ImportKeys(ctx, sec); ierr != nil {
+			wipe(sec)
+			trial.Close()
+			return out, ierr
+		}
+		wipe(sec)
+		if cand.protected {
+			if cb.Passphrase == nil {
+				trial.Close()
+				return out, ErrBadPassphrase
+			}
+			pass, perr := cb.Passphrase(ctx, cand.key)
+			if perr != nil {
+				trial.Close()
+				wipe(pass)
+				if errors.Is(perr, context.Canceled) {
+					return out, perr
+				}
+				return out, ErrBadPassphrase
+			}
+			if len(pass) == 0 {
+				trial.Close()
+				return out, ErrBadPassphrase
+			}
+			serr = trial.SetPassphrase(pass)
+			wipe(pass)
+			if serr != nil {
+				trial.Close()
+				return out, ErrBadPassphrase
+			}
+		}
+		stage(cb, StageDecrypt)
+		outcome, merr := trial.MailOpen(ctx, data)
+		trial.Close()
+		if merr != nil {
+			outcome.Wipe()
+			return out, fail(ErrMalformed, "OpenPGP message could not be read")
+		}
+		triedMatch = true
+		if outcome.Encrypted && !outcome.Integrity {
+			if badPassphraseText(outcome.ExecText) {
+				outcome.Wipe()
+				return out, ErrBadPassphrase
+			}
+			last.Wipe()
+			last = outcome
+			continue
+		}
+		if !outcome.Encrypted && outcome.Exec != 0 && len(outcome.Plain) == 0 {
+			last.Wipe()
+			last = outcome
+			continue
+		}
+		out.plain = outcome.Plain
+		outcome.Plain = nil
+		outcome.Wipe()
+		if len(outcome.Recipients) > 0 {
+			out.recipients = enrichRecipients(mergeRecips(recips, outcome.Recipients), keys)
+		}
+		out.sigs = sigsOf(outcome, keys)
+		if outcome.Integrity && !hiddenKeyID(outcome.UsedKeyID) && outcome.UsedKeyID != "" {
+			used := enrichOne(outcome.UsedKeyID, outcome.UsedAlg, keys)
+			out.used = &used
+		}
+		return out, nil
+	}
+	last.Wipe()
+	if triedMatch {
+		return out, ErrDecrypt
+	}
+	return out, ErrMissingSecret
+}
+
+func sigsOf(outcome rnp.MailOutcome, keys []rnp.KeySummary) []Signature {
+	var sigs []Signature
+	for _, ms := range outcome.Sigs {
+		sigv := signatureFrom(ms)
+		fillKey(&sigv.Signer, keys)
+		sigs = append(sigs, sigv)
+	}
+	return sigs
+}
+
+type candidate struct {
+	primaryFP string
+	protected bool
+	key       Key
+	match     bool
+}
+
+func matchSecrets(keys []rnp.KeySummary, recips []rnp.MailRecipient) []candidate {
+	var out []candidate
+	ids := false
+	for _, r := range recips {
+		if r.KeyID != "" && !hiddenKeyID(r.KeyID) {
+			ids = true
+			break
+		}
+	}
+	for _, primary := range keys {
+		if !hasSecret(primary) {
+			continue
+		}
+		c := candidate{
+			primaryFP: primary.Fingerprint,
+			protected: primary.IsProtected,
+			key: Key{
+				PacketID:           strings.ToUpper(primary.KeyID),
+				Fingerprint:        strings.ToUpper(primary.Fingerprint),
+				PrimaryFingerprint: strings.ToUpper(primary.Fingerprint),
+				PrimaryKeyID:       strings.ToUpper(primary.KeyID),
+				UserID:             primary.PrimaryUID,
+				Protected:          primary.IsProtected,
+			},
+		}
+		if !ids {
+			c.match = true
+			out = append(out, c)
+			continue
+		}
+		matched := false
+		if keyMatches(primary, recips) {
+			matched = true
+		}
+		for _, sub := range primary.Subkeys {
+			if keyMatches(sub, recips) {
+				matched = true
+				c.key.PacketID = strings.ToUpper(sub.KeyID)
+				c.key.Fingerprint = strings.ToUpper(sub.Fingerprint)
+				if sub.IsProtected {
+					c.protected = true
+				}
+			}
+		}
+		if matched {
+			c.match = true
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].primaryFP < out[j].primaryFP })
+	return out
+}
+
+func hasSecret(k rnp.KeySummary) bool {
+	if k.HasSecret {
+		return true
+	}
+	for _, sub := range k.Subkeys {
+		if sub.HasSecret {
+			return true
+		}
+	}
+	return false
+}
+
+func keyMatches(k rnp.KeySummary, recips []rnp.MailRecipient) bool {
+	for _, r := range recips {
+		if hiddenKeyID(r.KeyID) {
+			return true
+		}
+		if sameID(k.KeyID, r.KeyID) {
+			return true
+		}
+	}
+	return false
+}
+
+func orderCandidates(cands []candidate, req Request) []candidate {
+	selected := normFP(req.SelectedFingerprint)
+	def := normFP(req.DefaultFingerprint)
+	if selected != "" {
+		var hit []candidate
+		for _, c := range cands {
+			if normFP(c.primaryFP) == selected || normFP(c.key.Fingerprint) == selected || normFP(c.key.PrimaryFingerprint) == selected {
+				hit = append(hit, c)
+			}
+		}
+		return hit
+	}
+	if def == "" {
+		return cands
+	}
+	var first, rest []candidate
+	for _, c := range cands {
+		if normFP(c.primaryFP) == def || normFP(c.key.Fingerprint) == def {
+			first = append(first, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	return append(first, rest...)
+}
+
+func candidateKeys(keys []rnp.KeySummary) []Key {
+	var out []Key
+	for _, primary := range keys {
+		if !hasSecret(primary) {
+			continue
+		}
+		out = append(out, Key{
+			PacketID:           strings.ToUpper(primary.KeyID),
+			Fingerprint:        strings.ToUpper(primary.Fingerprint),
+			PrimaryFingerprint: strings.ToUpper(primary.Fingerprint),
+			PrimaryKeyID:       strings.ToUpper(primary.KeyID),
+			UserID:             primary.PrimaryUID,
+			Protected:          primary.IsProtected,
+		})
+	}
+	return out
+}
+
+func enrichRecipients(recips []rnp.MailRecipient, keys []rnp.KeySummary) []Key {
+	var out []Key
+	seen := map[string]bool{}
+	for _, r := range recips {
+		id := strings.ToUpper(strings.TrimSpace(r.KeyID))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, enrichOne(id, r.Alg, keys))
+	}
+	return out
+}
+
+func mergeRecips(a, b []rnp.MailRecipient) []rnp.MailRecipient {
+	return append(append([]rnp.MailRecipient{}, a...), b...)
+}
+
+func enrichOne(id, alg string, keys []rnp.KeySummary) Key {
+	k := Key{PacketID: strings.ToUpper(id)}
+	if hiddenKeyID(id) {
+		return k
+	}
+	for _, primary := range keys {
+		if sameID(primary.KeyID, id) {
+			k.Fingerprint = strings.ToUpper(primary.Fingerprint)
+			k.PrimaryFingerprint = k.Fingerprint
+			k.PrimaryKeyID = strings.ToUpper(primary.KeyID)
+			k.UserID = primary.PrimaryUID
+			k.Protected = primary.IsProtected
+			return k
+		}
+		for _, sub := range primary.Subkeys {
+			if sameID(sub.KeyID, id) {
+				k.PacketID = strings.ToUpper(sub.KeyID)
+				k.Fingerprint = strings.ToUpper(sub.Fingerprint)
+				k.PrimaryFingerprint = strings.ToUpper(primary.Fingerprint)
+				k.PrimaryKeyID = strings.ToUpper(primary.KeyID)
+				k.UserID = primary.PrimaryUID
+				k.Protected = sub.IsProtected || primary.IsProtected
+				return k
+			}
+		}
+	}
+	_ = alg
+	return k
+}
+
+func fillKey(k *Key, keys []rnp.KeySummary) {
+	if k.PrimaryFingerprint != "" && k.Fingerprint != "" {
+		return
+	}
+	for _, primary := range keys {
+		if sameID(primary.Fingerprint, k.Fingerprint) || sameID(primary.KeyID, k.PacketID) {
+			if k.Fingerprint == "" {
+				k.Fingerprint = strings.ToUpper(primary.Fingerprint)
+			}
+			k.PrimaryFingerprint = strings.ToUpper(primary.Fingerprint)
+			k.PrimaryKeyID = strings.ToUpper(primary.KeyID)
+			if k.UserID == "" {
+				k.UserID = primary.PrimaryUID
+			}
+			return
+		}
+		for _, sub := range primary.Subkeys {
+			if sameID(sub.Fingerprint, k.Fingerprint) || sameID(sub.KeyID, k.PacketID) {
+				if k.Fingerprint == "" {
+					k.Fingerprint = strings.ToUpper(sub.Fingerprint)
+				}
+				k.PrimaryFingerprint = strings.ToUpper(primary.Fingerprint)
+				k.PrimaryKeyID = strings.ToUpper(primary.KeyID)
+				if k.UserID == "" {
+					k.UserID = primary.PrimaryUID
+				}
+				return
+			}
+		}
+	}
+}
+
+func openRing(ctx context.Context, lib, workspace string) (*rnp.Session, error) {
+	s, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		return nil, fail(ErrFileType, "library could not be opened")
+	}
+	if strings.TrimSpace(workspace) == "" {
+		return s, nil
+	}
+	if !filepath.IsAbs(workspace) {
+		s.Close()
+		return nil, fail(ErrFileType, "workspace path must be absolute")
+	}
+	if err := s.LoadFrom(ctx, workspace); err != nil {
+		s.Close()
+		return nil, fail(ErrMalformed, "workspace could not be read")
+	}
+	return s, nil
+}
+
+func libraryPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return rnp.DefaultLibrary()
+	}
+	if !filepath.IsAbs(p) {
+		return "", fail(ErrFileType, "library path must be absolute")
+	}
+	return p, nil
+}
+
+func readMailFile(path string) ([]byte, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, fail(ErrFileType, "message path is empty")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fail(ErrFileType, "message path is not a file")
+	}
+	if info.Size() == 0 {
+		return nil, fail(ErrMalformed, "message file is empty")
+	}
+	if info.Size() > maxMailBytes {
+		return nil, ErrTooLarge
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxMailBytes {
+		wipe(b)
+		return nil, ErrTooLarge
+	}
+	return b, nil
+}
+
+func copyAtts(in []Attachment) []Attachment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Attachment, len(in))
+	for i, at := range in {
+		// Name stays as parsed. The UI save path applies its own rules.
+		out[i] = Attachment{
+			Name:      at.Name,
+			MediaType: at.MediaType,
+			Bytes:     append([]byte(nil), at.Bytes...),
+		}
+	}
+	return out
+}
+
+func stage(cb Callbacks, st Stage) {
+	if cb.Progress != nil {
+		cb.Progress(Progress{Stage: st})
+	}
+}
+
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

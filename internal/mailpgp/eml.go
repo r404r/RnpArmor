@@ -1,0 +1,497 @@
+package mailpgp
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"io"
+	"mime"
+	"mime/quotedprintable"
+	"net/textproto"
+	"strings"
+	"unicode/utf8"
+)
+
+const maxMIMEParts = 64
+const maxMIMEDepth = 8
+
+// parsed is one MIME message. signedEntity is the first multipart/signed
+// child with the delimiter newline removed and line endings unified to CRLF.
+// cipher is the decoded OpenPGP payload of multipart/encrypted or an inline
+// PGP MESSAGE. sig is the detached signature armor or bytes.
+type parsed struct {
+	header       Header
+	signedEntity []byte
+	sig          []byte
+	cipher       []byte
+	inlineSign   []byte
+	body         []byte
+	html         []byte
+	attachments  []Attachment
+	nested       []nestedMsg
+	lossy        string
+}
+
+type nestedMsg struct {
+	raw     []byte
+	subject string
+}
+
+func parseEML(raw []byte) (parsed, error) {
+	return parseEMLDepth(raw, 0)
+}
+
+func parseEMLDepth(raw []byte, depth int) (parsed, error) {
+	var doc parsed
+	if depth > maxMIMEDepth {
+		return doc, fail(ErrMalformed, "MIME nesting is too deep")
+	}
+	if len(raw) == 0 {
+		return doc, fail(ErrMalformed, "empty message")
+	}
+	header, body, ok := splitHeader(raw)
+	if !ok {
+		if looksLikeArmor(raw) {
+			return parseArmorBody(raw), nil
+		}
+		return doc, fail(ErrMalformed, "message has no header")
+	}
+	hdr, err := readMIMEHeader(header)
+	if err != nil {
+		return doc, fail(ErrMalformed, "message header cannot be read")
+	}
+	doc.header = headerFromMIME(hdr)
+	media, params, err := mime.ParseMediaType(hdr.Get("Content-Type"))
+	if err != nil || media == "" {
+		media = "text/plain"
+	}
+	media = strings.ToLower(media)
+	cte := hdr.Get("Content-Transfer-Encoding")
+
+	switch {
+	case strings.HasPrefix(media, "multipart/"):
+		return parseMultipart(doc, body, media, params, depth)
+	case media == "message/rfc822":
+		doc.nested = []nestedMsg{{raw: body, subject: doc.header.Subject}}
+		return doc, nil
+	default:
+		decoded, err := decodeCTE(cte, body)
+		if err != nil {
+			return doc, fail(ErrMalformed, "transfer encoding cannot be decoded")
+		}
+		dispType, _, _ := mime.ParseMediaType(hdr.Get("Content-Disposition"))
+		if strings.EqualFold(dispType, "attachment") {
+			name := fileName(hdr, params)
+			if name == "" {
+				name = "attachment"
+			}
+			doc.attachments = []Attachment{{Name: name, MediaType: media, Bytes: decoded}}
+			return doc, nil
+		}
+		if media == "text/html" {
+			doc.html = decoded
+			return doc, nil
+		}
+		if looksLikeArmor(decoded) {
+			armed := parseArmorBody(decoded)
+			armed.header = doc.header
+			return armed, nil
+		}
+		if media == "text/plain" || strings.HasPrefix(media, "text/") {
+			doc.body = decoded
+			return doc, nil
+		}
+		name := fileName(hdr, params)
+		if name == "" {
+			name = "attachment"
+		}
+		doc.attachments = []Attachment{{Name: name, MediaType: media, Bytes: decoded}}
+		if strings.HasSuffix(strings.ToLower(name), ".eml") || media == "message/rfc822" {
+			doc.nested = append(doc.nested, nestedMsg{raw: decoded, subject: name})
+		}
+		return doc, nil
+	}
+}
+
+func parseMultipart(doc parsed, body []byte, media string, params map[string]string, depth int) (parsed, error) {
+	boundary := params["boundary"]
+	if boundary == "" {
+		return doc, fail(ErrMalformed, "multipart boundary is missing")
+	}
+	parts, err := splitMultipart(body, boundary)
+	if err != nil {
+		return doc, err
+	}
+	if media == "multipart/signed" {
+		if len(parts) < 2 {
+			return doc, fail(ErrMalformed, "signed message needs two parts")
+		}
+		doc.signedEntity = toCRLF(parts[0])
+		sigBody, _, serr := partPayload(parts[1])
+		if serr != nil {
+			return doc, serr
+		}
+		doc.sig = sigBody
+		inner, ierr := parseEMLDepth(parts[0], depth+1)
+		if ierr != nil {
+			// Still return the signed bytes so verification can run.
+			doc.body = partBodyLoose(parts[0])
+			return doc, nil
+		}
+		doc.body = inner.body
+		doc.html = inner.html
+		doc.attachments = inner.attachments
+		doc.nested = inner.nested
+		if doc.header.Subject == "" {
+			doc.header = inner.header
+		} else {
+			keep := doc.header
+			if keep.From == "" {
+				keep.From = inner.header.From
+			}
+			if keep.To == "" {
+				keep.To = inner.header.To
+			}
+			if keep.Date == "" {
+				keep.Date = inner.header.Date
+			}
+			doc.header = keep
+		}
+		return doc, nil
+	}
+	if media == "multipart/encrypted" {
+		cipherPart := parts[len(parts)-1]
+		for _, p := range parts {
+			h, _, _ := splitHeader(p)
+			if bytes.Contains(bytes.ToLower(h), []byte("application/octet-stream")) || bytes.Contains(bytes.ToLower(h), []byte("application/pgp-encrypted")) && bytes.Contains(p, []byte("-----BEGIN PGP")) {
+				cipherPart = p
+			}
+		}
+		// Prefer the part that is not the version marker.
+		for _, p := range parts {
+			payload, _, perr := partPayload(p)
+			if perr != nil {
+				continue
+			}
+			trim := bytes.TrimSpace(payload)
+			if bytes.HasPrefix(bytes.ToLower(trim), []byte("version:")) && !looksLikeOpenPGP(trim) {
+				continue
+			}
+			if looksLikeOpenPGP(trim) || len(trim) > 0 {
+				cipherPart = p
+			}
+		}
+		payload, _, perr := partPayload(cipherPart)
+		if perr != nil {
+			return doc, perr
+		}
+		doc.cipher = payload
+		return doc, nil
+	}
+
+	for _, p := range parts {
+		child, cerr := parseEMLDepth(p, depth+1)
+		if cerr != nil {
+			payload, mediaType, perr := partPayload(p)
+			if perr != nil {
+				continue
+			}
+			name := "attachment"
+			if fh, _, fok := splitHeader(p); fok {
+				if h, herr := readMIMEHeader(fh); herr == nil {
+					if n := fileName(h, nil); n != "" {
+						name = n
+					}
+				}
+			}
+			doc.attachments = append(doc.attachments, Attachment{Name: name, MediaType: mediaType, Bytes: payload})
+			continue
+		}
+		if len(child.body) > 0 && len(doc.body) == 0 {
+			doc.body = child.body
+		}
+		if len(child.html) > 0 && len(doc.html) == 0 {
+			doc.html = child.html
+		}
+		doc.attachments = append(doc.attachments, child.attachments...)
+		doc.nested = append(doc.nested, child.nested...)
+		if child.header.Subject != "" && doc.header.Subject == "" {
+			doc.header.Subject = child.header.Subject
+		}
+	}
+	return doc, nil
+}
+
+func parseArmorBody(body []byte) parsed {
+	var doc parsed
+	trim := bytes.TrimSpace(body)
+	upper := bytes.ToUpper(trim)
+	switch {
+	case bytes.Contains(upper, []byte("BEGIN PGP SIGNED MESSAGE")):
+		doc.inlineSign = trim
+	case bytes.Contains(upper, []byte("BEGIN PGP MESSAGE")):
+		doc.cipher = trim
+	case bytes.Contains(upper, []byte("BEGIN PGP SIGNATURE")):
+		doc.sig = trim
+		doc.lossy = "detached signature without the original signed bytes"
+	default:
+		doc.body = trim
+	}
+	return doc
+}
+
+func partPayload(part []byte) ([]byte, string, error) {
+	header, body, ok := splitHeader(part)
+	if !ok {
+		if looksLikeArmor(part) || looksLikeOpenPGP(part) {
+			return bytes.TrimSpace(part), "application/octet-stream", nil
+		}
+		return part, "application/octet-stream", nil
+	}
+	hdr, err := readMIMEHeader(header)
+	if err != nil {
+		return nil, "", fail(ErrMalformed, "MIME part header cannot be read")
+	}
+	media, _, _ := mime.ParseMediaType(hdr.Get("Content-Type"))
+	if media == "" {
+		media = "application/octet-stream"
+	}
+	decoded, err := decodeCTE(hdr.Get("Content-Transfer-Encoding"), body)
+	if err != nil {
+		return nil, "", fail(ErrMalformed, "MIME part cannot be decoded")
+	}
+	return decoded, strings.ToLower(media), nil
+}
+
+func partBodyLoose(part []byte) []byte {
+	_, body, ok := splitHeader(part)
+	if !ok {
+		return part
+	}
+	return body
+}
+
+func splitHeader(raw []byte) (header, body []byte, ok bool) {
+	if i := bytes.Index(raw, []byte("\r\n\r\n")); i >= 0 {
+		return raw[:i], raw[i+4:], true
+	}
+	if i := bytes.Index(raw, []byte("\n\n")); i >= 0 {
+		return raw[:i], raw[i+2:], true
+	}
+	return nil, raw, false
+}
+
+func readMIMEHeader(header []byte) (textproto.MIMEHeader, error) {
+	var buf bytes.Buffer
+	buf.Write(header)
+	if bytes.HasSuffix(header, []byte("\r\n")) || bytes.HasSuffix(header, []byte("\n")) {
+		buf.WriteString("\r\n")
+	} else {
+		buf.WriteString("\r\n\r\n")
+	}
+	// A trailing blank line is required. If header already ended with CRLF,
+	// one more CRLF finishes it. The branch above adds one CRLF when the
+	// header already has a line ending, which is one short. Add another.
+	if !bytes.HasSuffix(buf.Bytes(), []byte("\r\n\r\n")) && !bytes.HasSuffix(buf.Bytes(), []byte("\n\n")) {
+		buf.WriteString("\r\n")
+	}
+	r := textproto.NewReader(bufio.NewReader(&buf))
+	return r.ReadMIMEHeader()
+}
+
+func headerFromMIME(h textproto.MIMEHeader) Header {
+	dec := new(mime.WordDecoder)
+	decode := func(s string) string {
+		out, err := dec.DecodeHeader(s)
+		if err != nil {
+			return s
+		}
+		return out
+	}
+	return Header{
+		From:    decode(h.Get("From")),
+		To:      decode(h.Get("To")),
+		Date:    h.Get("Date"),
+		Subject: decode(h.Get("Subject")),
+	}
+}
+
+func fileName(h textproto.MIMEHeader, params map[string]string) string {
+	if h != nil {
+		if _, disp, err := mime.ParseMediaType(h.Get("Content-Disposition")); err == nil {
+			if n := disp["filename"]; n != "" {
+				return n
+			}
+		}
+		if _, p, err := mime.ParseMediaType(h.Get("Content-Type")); err == nil {
+			if n := p["name"]; n != "" {
+				return n
+			}
+		}
+	}
+	if params != nil {
+		if n := params["name"]; n != "" {
+			return n
+		}
+	}
+	return ""
+}
+
+func decodeCTE(cte string, body []byte) ([]byte, error) {
+	switch strings.ToLower(strings.TrimSpace(cte)) {
+	case "", "7bit", "8bit", "binary":
+		return body, nil
+	case "base64":
+		clean := bytes.Map(func(r rune) rune {
+			switch r {
+			case ' ', '\t', '\r', '\n':
+				return -1
+			default:
+				return r
+			}
+		}, body)
+		return base64.StdEncoding.DecodeString(string(clean))
+	case "quoted-printable":
+		return io.ReadAll(quotedprintable.NewReader(bytes.NewReader(body)))
+	default:
+		return body, nil
+	}
+}
+
+func splitMultipart(body []byte, boundary string) ([][]byte, error) {
+	_, after, closing, ok := findBoundary(body, boundary, 0)
+	if !ok || closing {
+		return nil, fail(ErrMalformed, "multipart boundary was not found")
+	}
+	var parts [][]byte
+	for !closing {
+		next, nextAfter, nextClose, found := findBoundary(body, boundary, after)
+		if !found {
+			return nil, fail(ErrMalformed, "multipart boundary does not close")
+		}
+		end := next
+		if end > 0 && body[end-1] == '\n' {
+			end--
+		}
+		if end > 0 && body[end-1] == '\r' {
+			end--
+		}
+		if end < after {
+			return nil, fail(ErrMalformed, "multipart part is out of order")
+		}
+		parts = append(parts, body[after:end])
+		if len(parts) > maxMIMEParts {
+			return nil, fail(ErrMalformed, "too many MIME parts")
+		}
+		after = nextAfter
+		closing = nextClose
+	}
+	return parts, nil
+}
+
+func findBoundary(b []byte, boundary string, from int) (dash, after int, closing, ok bool) {
+	marker := []byte("--" + boundary)
+	for from <= len(b) {
+		rel := bytes.Index(b[from:], marker)
+		if rel < 0 {
+			return 0, 0, false, false
+		}
+		i := from + rel
+		if i > 0 && b[i-1] != '\n' {
+			from = i + 1
+			continue
+		}
+		j := i + len(marker)
+		close := false
+		if j+1 < len(b) && b[j] == '-' && b[j+1] == '-' {
+			close = true
+			j += 2
+		}
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
+			j++
+		}
+		if j < len(b) && b[j] != '\r' && b[j] != '\n' {
+			from = i + 1
+			continue
+		}
+		if j < len(b) && b[j] == '\r' {
+			j++
+		}
+		if j < len(b) && b[j] == '\n' {
+			j++
+		}
+		return i, j, close, true
+	}
+	return 0, 0, false, false
+}
+
+func toCRLF(b []byte) []byte {
+	out := make([]byte, 0, len(b)+8)
+	for i := 0; i < len(b); i++ {
+		if b[i] == '\n' && (i == 0 || b[i-1] != '\r') {
+			out = append(out, '\r', '\n')
+			continue
+		}
+		out = append(out, b[i])
+	}
+	return out
+}
+
+func looksLikeArmor(b []byte) bool {
+	t := bytes.ToUpper(bytes.TrimSpace(b))
+	return bytes.Contains(t, []byte("-----BEGIN PGP"))
+}
+
+func looksLikeOpenPGP(b []byte) bool {
+	t := bytes.TrimSpace(b)
+	if len(t) == 0 {
+		return false
+	}
+	if bytes.HasPrefix(bytes.ToUpper(t), []byte("-----BEGIN PGP")) {
+		return true
+	}
+	return t[0]&0x80 != 0
+}
+
+func onlyDetachedSig(b []byte) bool {
+	t := bytes.ToUpper(bytes.TrimSpace(b))
+	if bytes.HasPrefix(t, []byte("-----BEGIN PGP SIGNATURE")) {
+		return !bytes.Contains(t, []byte("BEGIN PGP MESSAGE")) && !bytes.Contains(t, []byte("BEGIN PGP SIGNED MESSAGE"))
+	}
+	if len(t) > 0 && t[0]&0x80 != 0 {
+		tag := -1
+		if t[0]&0x40 != 0 {
+			tag = int(t[0] & 0x3f)
+		} else {
+			tag = int((t[0] & 0x3c) >> 2)
+		}
+		return tag == 2
+	}
+	return false
+}
+
+func looksLikeSignedMIME(b []byte) bool {
+	if onlyDetachedSig(b) {
+		return false
+	}
+	head := b
+	if len(head) > 8192 {
+		head = head[:8192]
+	}
+	low := bytes.ToLower(head)
+	if !bytes.Contains(low, []byte("multipart/signed")) {
+		return false
+	}
+	return bytes.Contains(bytes.ToLower(b), []byte("application/pgp-signature")) || bytes.Contains(bytes.ToLower(b), []byte("begin pgp signature"))
+}
+
+func validText(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	b = bytes.Trim(b, "\x00")
+	if !utf8.Valid(b) {
+		return b
+	}
+	return b
+}

@@ -79,6 +79,14 @@ type api struct {
 	verSigKey      func(sig uintptr, key *uintptr) uint32
 	verSigTimes    func(sig uintptr, created, expires *uint32) uint32
 	verDestroy     func(op uintptr) uint32
+	verSetFlags    func(op uintptr, flags uint32) uint32
+	verProtInfo    func(op uintptr, mode, cipher *uintptr, valid *bool) uint32
+	verRecipCount  func(op uintptr, n *uintptr) uint32
+	verRecipAt     func(op, idx uintptr, r *uintptr) uint32
+	verUsedRecip   func(op uintptr, r *uintptr) uint32
+	recipGetKeyID  func(r uintptr, out *uintptr) uint32
+	recipGetAlg    func(r uintptr, out *uintptr) uint32
+	verSigHandle   func(sig uintptr, h *uintptr) uint32
 	iterCreate     func(ffi uintptr, it *uintptr, typ string) uint32
 	iterNext       func(it uintptr, id *uintptr) uint32
 	iterDestroy    func(it uintptr) uint32
@@ -223,6 +231,14 @@ func bind(handle uintptr) error {
 		reg(&bound.verSigKey, "rnp_op_verify_signature_get_key")
 		reg(&bound.verSigTimes, "rnp_op_verify_signature_get_times")
 		reg(&bound.verDestroy, "rnp_op_verify_destroy")
+		reg(&bound.verSetFlags, "rnp_op_verify_set_flags")
+		reg(&bound.verProtInfo, "rnp_op_verify_get_protection_info")
+		reg(&bound.verRecipCount, "rnp_op_verify_get_recipient_count")
+		reg(&bound.verRecipAt, "rnp_op_verify_get_recipient_at")
+		reg(&bound.verUsedRecip, "rnp_op_verify_get_used_recipient")
+		reg(&bound.recipGetKeyID, "rnp_recipient_get_keyid")
+		reg(&bound.recipGetAlg, "rnp_recipient_get_alg")
+		reg(&bound.verSigHandle, "rnp_op_verify_signature_get_handle")
 		reg(&bound.iterCreate, "rnp_identifier_iterator_create")
 		reg(&bound.iterNext, "rnp_identifier_iterator_next")
 		reg(&bound.iterDestroy, "rnp_identifier_iterator_destroy")
