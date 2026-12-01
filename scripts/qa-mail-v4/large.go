@@ -17,11 +17,6 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-const (
-	largeName = "13-large-attachment.eml"
-	largeSize = 50_000_000
-)
-
 // A file-path ABI is used only by this generator. The pre-feature rnp Go
 // helpers limit input to 32 MiB. Synthetic intermediate files are removed
 // before the generator returns and never become application dependencies.
@@ -180,7 +175,7 @@ func writeNew(path string, build func(io.Writer) error) error {
 	return errors.Join(build(file), file.Close())
 }
 
-func (qa *fixtureRun) largeAttachment(fp string) error {
+func (qa *fixtureRun) largeAttachment(fp, name string, size int64, withFirst bool) error {
 	tmp, err := os.MkdirTemp(qa.out, ".large-check-")
 	if err != nil {
 		return err
@@ -190,18 +185,38 @@ func (qa *fixtureRun) largeAttachment(fp string) error {
 	packetPath := filepath.Join(tmp, "encrypted.pgp")
 	decodedPath := filepath.Join(tmp, "decoded.pgp")
 	decryptedPath := filepath.Join(tmp, "check.mime")
-	outerPath := filepath.Join(qa.out, largeName)
+	outerPath := filepath.Join(qa.out, name)
+	var attachments []fileInfo
 	hash := sha256.New()
 	if err := writeNew(clearPath, func(w io.Writer) error {
 		const head = "Content-Type: multipart/mixed; boundary=qa-big\r\n\r\n" +
-			"--qa-big\r\nContent-Type: text/plain\r\n\r\nSynthetic QA large attachment.\r\n" +
-			"--qa-big\r\nContent-Type: application/octet-stream\r\n" +
-			"Content-Disposition: attachment; filename=qa-large.bin\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+			"--qa-big\r\nContent-Type: text/plain\r\n\r\nSynthetic QA large attachment.\r\n"
 		if _, err := io.WriteString(w, head); err != nil {
 			return err
 		}
+		if withFirst {
+			const content = "Completed before the large write.\r\n"
+			const first = "--qa-big\r\nContent-Type: text/plain\r\n" +
+				"Content-Disposition: attachment; filename=qa-first.txt\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+			if _, err := io.WriteString(w, first); err != nil {
+				return err
+			}
+			if err := writeB64(w, bytes.NewBufferString(content)); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(w, "\r\n"); err != nil {
+				return err
+			}
+			sum := sha256.Sum256([]byte(content))
+			attachments = append(attachments, fileInfo{"qa-first.txt", int64(len(content)), hex.EncodeToString(sum[:])})
+		}
+		const large = "--qa-big\r\nContent-Type: application/octet-stream\r\n" +
+			"Content-Disposition: attachment; filename=qa-large.bin\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+		if _, err := io.WriteString(w, large); err != nil {
+			return err
+		}
 		// Reproducible test data that does not collapse to a tiny ciphertext.
-		source := io.LimitReader(rand.NewChaCha8([32]byte{13}), largeSize)
+		source := io.LimitReader(rand.NewChaCha8([32]byte{13}), size)
 		if err := writeB64(w, io.TeeReader(source, hash)); err != nil {
 			return err
 		}
@@ -210,7 +225,7 @@ func (qa *fixtureRun) largeAttachment(fp string) error {
 	}); err != nil {
 		return err
 	}
-	qa.data.Attachments[largeName] = []fileInfo{{"qa-large.bin", largeSize, hex.EncodeToString(hash.Sum(nil))}}
+	qa.data.Attachments[name] = append(attachments, fileInfo{"qa-large.bin", size, hex.EncodeToString(hash.Sum(nil))})
 	ring := filepath.Join(qa.out, "keys-14-open")
 	if err := withStreamingRNP(qa.lib, func(a streamingRNP) error {
 		if err := a.encryptFile(clearPath, packetPath, filepath.Join(ring, "pubring.gpg"), fp); err != nil {
@@ -240,7 +255,7 @@ func (qa *fixtureRun) largeAttachment(fp string) error {
 		return err
 	}
 	return withInput(decryptedPath, func(input io.Reader) error {
-		return qa.checkAttachments(input, largeName)
+		return qa.checkAttachments(input, name)
 	})
 }
 

@@ -29,11 +29,12 @@ const (
 )
 
 type fixtureRun struct {
-	ctx  context.Context
-	lib  string
-	out  string
-	pass []byte
-	data manifest
+	ctx       context.Context
+	lib       string
+	out       string
+	pass      []byte
+	saveAbort bool
+	data      manifest
 }
 
 type manifest struct {
@@ -61,15 +62,16 @@ type keyCheck struct {
 func main() {
 	out := flag.String("out", "", "new fixture directory under the system temporary directory")
 	original := flag.String("original", "", "read-only path to the supplied fixture directory for the sample 08 check")
+	saveAbort := flag.Bool("save-abort", false, "also generate the ordered small + 50 MiB attachment fixture")
 	flag.Parse()
-	if err := generate(*out, *original); err != nil {
+	if err := generate(*out, *original, *saveAbort); err != nil {
 		fmt.Fprintln(os.Stderr, "qa-mail-v4:", err)
 		os.Exit(1)
 	}
 	fmt.Println("Fixture checks passed. See qa-manifest.json in", *out)
 }
 
-func generate(out, original string) (err error) {
+func generate(out, original string, saveAbort bool) (err error) {
 	if original == "" {
 		return errors.New("-original is required")
 	}
@@ -108,7 +110,7 @@ func generate(out, original string) (err error) {
 		}
 	}()
 	qa := fixtureRun{
-		ctx: context.Background(), lib: lib, out: out, pass: pass,
+		ctx: context.Background(), lib: lib, out: out, pass: pass, saveAbort: saveAbort,
 		data: manifest{
 			Recipients: make(map[string]recipient), Signers: make(map[string]keyCheck),
 			Attachments: make(map[string][]fileInfo),

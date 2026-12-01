@@ -224,7 +224,13 @@ func (qa *fixtureRun) encryptedCases() error {
 	if err := qa.encryptedMSG(sess, open.Fingerprint); err != nil {
 		return err
 	}
-	return qa.largeAttachment(open.Fingerprint)
+	if err := qa.largeAttachment(open.Fingerprint, "13-large-attachment.eml", 50_000_000, false); err != nil {
+		return err
+	}
+	if qa.saveAbort {
+		return qa.largeAttachment(open.Fingerprint, "13-save-abort-50mib.eml", 50<<20, true)
+	}
+	return nil
 }
 
 func (qa *fixtureRun) recipientWorkspace(name string, origins *rnp.Session, fp string) error {
