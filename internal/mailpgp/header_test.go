@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"mime"
+	"net/mail"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -132,6 +134,43 @@ func TestHeaderFoldedWordsAndCharsets(t *testing.T) {
 	fffd := "Subject: " + wordB("utf-8", "\uFFFD") + "\r\n\r\n"
 	if h := mustParseEML(t, fffd).header; h.Subject != "\uFFFD" || h.Fields.Subject.Damaged {
 		t.Fatalf("legal replacement %+v %q", h.Fields.Subject, h.Subject)
+	}
+}
+
+func TestEncodedDisplayNameKeepsSMTP(t *testing.T) {
+	check := func(name, encoded string) {
+		t.Helper()
+		got := decodeField(encoded+" <support@example.test>", "from")
+		if got.Damaged || got.Origin != HeaderOriginMessage || got.Covered {
+			t.Fatalf("%s damaged %+v", name, got)
+		}
+		list, err := mail.ParseAddressList(got.Value)
+		if err != nil || len(list) != 1 || list[0].Address != "support@example.test" || list[0].Name != name {
+			t.Fatalf("%s parsed %v value %q list %#v", name, err, got.Value, list)
+		}
+	}
+	check("上海, 窓口", mime.BEncoding.Encode("UTF-8", "上海, 窓口"))
+	check("サポート <窓口>", mime.BEncoding.Encode("UTF-8", "サポート <窓口>"))
+
+	raw := "From: " + mime.BEncoding.Encode("UTF-8", "上海, 窓口") + " <support@example.test>\r\n" +
+		"To: " + mime.BEncoding.Encode("UTF-8", "サポート <窓口>") + " <support@example.test>\r\n"
+	msg := headerFromProps(map[string][]byte{
+		"007D/001F": utf16Prop(raw),
+		"0C1A/001F": utf16Prop("Wrong Sender"),
+		"5D01/001F": utf16Prop("wrong@example.test"),
+		"0042/001F": utf16Prop("Wrong Nominal"),
+		"0065/001F": utf16Prop("nominal-wrong@example.test"),
+	})
+	if msg.Fields.From.Damaged || msg.Fields.From.Origin != HeaderOriginMessage || strings.Contains(msg.From, "Wrong") || strings.Contains(msg.From, "wrong@") {
+		t.Fatalf("msg dropped the address %+v", msg)
+	}
+	from, err := mail.ParseAddress(msg.From)
+	if err != nil || from.Address != "support@example.test" || from.Name != "上海, 窓口" {
+		t.Fatalf("msg from %q %v", msg.From, err)
+	}
+	to, err := mail.ParseAddress(msg.To)
+	if err != nil || to.Address != "support@example.test" || to.Name != "サポート <窓口>" {
+		t.Fatalf("msg to %q %v", msg.To, err)
 	}
 }
 

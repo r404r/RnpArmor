@@ -554,80 +554,64 @@ func decodeField(v, kind string) HeaderField {
 }
 
 func decodeAddressList(s string) (string, bool) {
-	decoded, damaged := decodeOutsideAngles(s)
-	list, err := mail.ParseAddressList(decoded)
+	// Decode display names while the address structure is still intact.
+	// Decoding first would expose a comma or angle brackets inside a name
+	// and make net/mail split or reject a legitimate SMTP address.
+	list, err := (&mail.AddressParser{WordDecoder: &headerWord}).ParseList(s)
 	if err != nil || len(list) == 0 {
-		return decoded, true
+		return s, true
 	}
+	damaged := false
 	parts := make([]string, 0, len(list))
+	rest := s
 	for _, a := range list {
-		if !validSMTP(a.Address) {
-			return decoded, true
+		if a == nil || !validSMTP(a.Address) {
+			return s, true
 		}
-		keep := a.Name != "" && strings.Contains(decoded, `"`+a.Name+`"`)
-		parts = append(parts, formatMailbox(a.Name, a.Address, keep))
+		rawName, next := rawDisplayName(rest, a.Address)
+		rest = next
+		name, keep, dmg := decodedDisplayName(rawName, a.Name)
+		if dmg {
+			damaged = true
+		}
+		parts = append(parts, formatMailbox(name, a.Address, keep))
 	}
 	return strings.Join(parts, ", "), damaged
 }
 
-func decodeOutsideAngles(s string) (string, bool) {
-	var b strings.Builder
-	var outside strings.Builder
-	damaged := false
-	flush := func() {
-		if outside.Len() == 0 {
-			return
-		}
-		out, dmg := decodeWords(outside.String())
-		if dmg {
-			damaged = true
-		}
-		b.WriteString(out)
-		outside.Reset()
+func rawDisplayName(rest, addr string) (string, string) {
+	rest = strings.TrimSpace(rest)
+	rest = strings.TrimPrefix(rest, ",")
+	rest = strings.TrimSpace(rest)
+	needle := "<" + addr + ">"
+	if i := strings.Index(rest, needle); i >= 0 {
+		return strings.TrimSpace(rest[:i]), strings.TrimSpace(rest[i+len(needle):])
 	}
-	inQuotes := false
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if inQuotes {
-			outside.WriteByte(c)
-			if escaped {
-				escaped = false
-				continue
-			}
-			if c == '\\' {
-				escaped = true
-				continue
-			}
-			if c == '"' {
-				inQuotes = false
-			}
-			continue
-		}
-		if c == '"' {
-			outside.WriteByte(c)
-			inQuotes = true
-			continue
-		}
-		if c == '<' {
-			flush()
-			j := strings.IndexByte(s[i:], '>')
-			if j < 0 {
-				outside.WriteString(s[i:])
-				break
-			}
-			addr := s[i : i+j+1]
-			b.WriteString(addr)
-			if !utf8.ValidString(addr) {
-				damaged = true
-			}
-			i += j
-			continue
-		}
-		outside.WriteByte(c)
+	if i := strings.Index(rest, addr); i >= 0 {
+		return strings.TrimSpace(rest[:i]), strings.TrimSpace(rest[i+len(addr):])
 	}
-	flush()
-	return b.String(), damaged
+	return "", rest
+}
+
+func decodedDisplayName(raw, parsed string) (string, bool, bool) {
+	raw = strings.TrimSpace(raw)
+	quoted := len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"'
+	// A quoted encoded-word is not decoded by AddressParser.
+	if quoted && strings.Contains(raw, "=?") {
+		name, damaged := decodeWords(raw[1 : len(raw)-1])
+		return strings.TrimSpace(name), true, damaged
+	}
+	if strings.Contains(parsed, "=?") {
+		name, damaged := decodeWords(parsed)
+		return strings.TrimSpace(name), quoted, damaged
+	}
+	if strings.ContainsRune(parsed, '\uFFFD') && strings.Contains(raw, "=?") {
+		name, damaged := decodeWords(raw)
+		if damaged || !strings.ContainsRune(name, '\uFFFD') {
+			return strings.TrimSpace(name), quoted, true
+		}
+	}
+	return parsed, quoted, false
 }
 
 func decodeWords(s string) (string, bool) {
