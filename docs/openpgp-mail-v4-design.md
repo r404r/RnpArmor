@@ -24,6 +24,11 @@ The File Workbench gets a dedicated mail area for opening or dropping one EML or
 
 Use fixed librnp v0.18.1, Botan, and json-c in an isolated workspace. No additional OpenPGP implementation. Add standards-aligned synthetic cases for unsupported and lossy inputs, signature and key states, nested messages, multiple keys, three attachments, and cancellation with a 50 MB attachment. Retain supplied test keys outside the repository and publication artifacts. Test real drag operations on each supported native backend. For Outlook fixtures, record whether Outlook itself saved the sample or whether the MSG was generated from the format specification.
 
+- Close the window during an active attachment write. Check that shutdown waits for the write to stop and remove its partial file, while retaining files already saved.
+- On X11, exercise a data request before acceptance and a new request after the drop. Preflight must leave the filesystem untouched. A successful XDS response means the exact negotiated path was written. Check the data hash and verify that a destination collision preserves the existing file and produces a visible failure if no new name was negotiated.
+- Switch between workspaces while a keyring is loading or fails to load. The mail key selector must only show keys loaded from the current workspace. Drop an unsupported file after a successful result and check that its previous body and attachments are retired.
+- Delete, cancel, reopen, and attempt to undo in the mail passphrase field. Clear application-owned buffers without exposing their contents through the editor. Platform input handlers may still hold transient copies.
+
 - [RFC 3156 OpenPGP/MIME](https://datatracker.ietf.org/doc/html/rfc3156)
 - [Microsoft Outlook MSG file format](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxmsg/)
 - [Microsoft CFB reader for Go](https://github.com/richardlehane/mscfb)
