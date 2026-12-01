@@ -94,7 +94,7 @@ func rnpCard(c *ui.Context) ui.Element {
 }
 
 func rnpButton(c *ui.Context, label string) ui.Element {
-	return paintRnpButton(c, label, rnpBtnSecondary)
+	return paintRnpButton(c, label, rnpBtnSecondary, false)
 }
 
 // rnpPassEye is the show/hide control beside a passphrase field.
@@ -134,11 +134,20 @@ func flipPassVisible(shown *bool) {
 }
 
 func rnpPrimaryButton(c *ui.Context, label string) ui.Element {
-	return paintRnpButton(c, label, rnpBtnPrimary)
+	return paintRnpButton(c, label, rnpBtnPrimary, false)
 }
 
 func rnpDangerButton(c *ui.Context, label string) ui.Element {
-	return paintRnpButton(c, label, rnpBtnDanger)
+	return paintRnpButton(c, label, rnpBtnDanger, false)
+}
+
+// rnpWrapButton is a full-width button whose label wraps on a narrow window.
+func rnpWrapButton(c *ui.Context, label string, primary bool) ui.Element {
+	kind := rnpBtnSecondary
+	if primary {
+		kind = rnpBtnPrimary
+	}
+	return paintRnpButton(c, label, kind, true)
 }
 
 // rnpDisclosure is the table's expand mark. It stays a tight text button
@@ -149,7 +158,7 @@ func rnpDisclosure(c *ui.Context, mark string) ui.Element {
 	return b
 }
 
-func paintRnpButton(c *ui.Context, label, kind string) ui.Element {
+func paintRnpButton(c *ui.Context, label, kind string, wrap bool) ui.Element {
 	b := ui.ButtonBase(c)
 	face := rnpButtonFace(kind, b.Hovered(), b.Pressed())
 	b.Padding(6, 14).Gap(6).Radius(7).Cursor(ui.CursorPointer).
@@ -157,6 +166,9 @@ func paintRnpButton(c *ui.Context, label, kind string) ui.Element {
 		Border(1, face.Border).
 		TextColor(face.Text).
 		Shadow(0, face.ShadowY, face.ShadowBlur, 0, face.Shadow)
+	if wrap {
+		b.MinWidth(0)
+	}
 	if b.Pressed() {
 		b.Translate(0, 1)
 	}
@@ -168,7 +180,14 @@ func paintRnpButton(c *ui.Context, label, kind string) ui.Element {
 		p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + r.H - 2, W: r.W - 2, H: 1}, face.Fold, 0)
 	})
 	if label != "" {
-		b.Children(func() { ui.Text(c, label).SingleLine() })
+		b.Children(func() {
+			text := ui.Text(c, label)
+			if wrap {
+				text.FillWidth().MinWidth(0)
+			} else {
+				text.SingleLine()
+			}
+		})
 	}
 	return b
 }

@@ -393,6 +393,20 @@ func main() {
 		}
 		return mailpgp.RunWorker(ctx, exe, request, callbacks)
 	}
+	st.mail.keyPreview = func(ctx context.Context, in mailpgp.KeyInspect) (mailpgp.KeyPreview, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return mailpgp.KeyPreview{}, err
+		}
+		return mailpgp.RunKeyPreview(ctx, exe, in)
+	}
+	st.mail.keyApply = func(ctx context.Context, in mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return mailpgp.KeyApplyResult{}, err
+		}
+		return mailpgp.RunKeyApply(ctx, exe, in)
+	}
 
 	mygo.App.WhenReady(func() {
 		mygo.App.OnBeforeQuit(st.handleBeforeQuit)

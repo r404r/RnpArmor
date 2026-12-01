@@ -16,6 +16,12 @@ func (s *uiState) viewMailResult(c *ui.Context) {
 	m := &s.mail
 	r := &m.result
 	rnpCard(c).Padding(14).Gap(10).Children(func() {
+		if m.keyNotice != "" {
+			ui.Text(c, s.mailText(m.keyNotice)).FillWidth().MinWidth(0)
+		}
+		if m.keyProblem != "" {
+			ui.Text(c, s.mailText(m.keyProblem)).FillWidth().MinWidth(0).TextColor(c.Theme().Danger)
+		}
 		s.viewMailResultSummary(c)
 		if m.problem != "" {
 			color := c.Theme().Danger
@@ -152,9 +158,8 @@ func (s *uiState) viewMailResultSummary(c *ui.Context) {
 			for _, status := range mailVerifySummary(m) {
 				s.viewMailStatus(c, status)
 				if status.key == "verify_missing" {
-					// A future local public-key workflow can add its
-					// action here, alongside the relevant outcome.
-					ui.Text(c, s.mailText("verify_missing_hint")).TextColor(c.Theme().TextMuted)
+					ui.Text(c, s.mailText("verify_missing_hint")).FillWidth().MinWidth(0).TextColor(c.Theme().TextMuted)
+					s.viewMailKeyActions(c)
 				}
 			}
 		})

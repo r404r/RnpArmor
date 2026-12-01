@@ -46,6 +46,25 @@ type mailWorkbench struct {
 	afterWarning func()
 	dragProblem  string
 	dragArmed    int // index + 1, for the first drag after the warning
+
+	keyPreview func(context.Context, mailpgp.KeyInspect) (mailpgp.KeyPreview, error)
+	keyApply   func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error)
+	keyReload  func()
+	keyPick    func(func(string))
+	keyBusy    bool
+	keyHold    *mailKeyHold
+	keyNotice  string
+	keyKeep    bool
+	keyProblem string
+	keyCancel  context.CancelFunc
+}
+
+type mailKeyHold struct {
+	preview   mailpgp.KeyPreview
+	epoch     uint64
+	path      string
+	layer     []int
+	workspace string
 }
 
 type mailJob struct {
@@ -164,8 +183,16 @@ func (s *uiState) resetMail() {
 	}
 	m.result.Clear()
 	m.body.clear()
+	if m.keyCancel != nil {
+		m.keyCancel()
+	}
+	if m.keyHold != nil {
+		m.keyHold.preview.Clear()
+	}
 	*m = mailWorkbench{
 		processor: m.processor, platform: m.platform,
+		keyPreview: m.keyPreview, keyApply: m.keyApply,
+		keyReload: m.keyReload, keyPick: m.keyPick,
 		epoch: m.epoch + 1, warnAccepted: m.warnAccepted,
 	}
 }
@@ -221,8 +248,13 @@ func (s *uiState) startMail(req mailpgp.Request) {
 	if req.Layer != nil && req.Path == s.mail.req.Path && req.Workspace == s.mail.req.Workspace {
 		layers = s.mail.result.Layers
 	}
+	notice := ""
+	if s.mail.keyKeep && req.Path == s.mail.req.Path && req.Workspace == s.mail.req.Workspace && slices.Equal(req.Layer, s.mail.req.Layer) {
+		notice = s.mail.keyNotice
+	}
 	s.resetMail()
 	s.mail.result.Layers = layers
+	s.mail.keyNotice = notice
 	ctx, cancel := context.WithCancel(context.Background())
 	j := &mailJob{ctx: ctx, cancel: cancel, start: time.Now(), last: mailpgp.Progress{Stage: mailpgp.StageParse}}
 	s.mail.req, s.mail.job, s.mail.candidate = req, j, req.SelectedFingerprint
@@ -347,6 +379,12 @@ func mailProblem(err error) string {
 		return "decrypt_error"
 	case errors.Is(err, mailpgp.ErrChooseLayer):
 		return "choose_layer"
+	case errors.Is(err, mailpgp.ErrNoPublicKey):
+		return "key_no_key"
+	case errors.Is(err, mailpgp.ErrKeyMaterial):
+		return "key_rejected"
+	case errors.Is(err, mailpgp.ErrKeyStale):
+		return "key_stale"
 	default:
 		return "process_error"
 	}

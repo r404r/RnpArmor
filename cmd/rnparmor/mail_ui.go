@@ -317,19 +317,20 @@ func (s *uiState) viewMailDialogs(c *ui.Context) {
 		}
 		return
 	}
-	if !m.warnOpen {
+	if m.warnOpen {
+		answer := ui.AlertDialog(c, &m.warnOpen, s.mailText("plaintext"), s.mailText("plaintext_warning"),
+			s.tr("btn.cancel"), s.mailText("continue"))
+		if answer == 1 {
+			m.warnAccepted = true
+			after := m.afterWarning
+			m.afterWarning = nil
+			if after != nil {
+				after()
+			}
+		} else if !m.warnOpen {
+			m.afterWarning = nil
+		}
 		return
 	}
-	answer := ui.AlertDialog(c, &m.warnOpen, s.mailText("plaintext"), s.mailText("plaintext_warning"),
-		s.tr("btn.cancel"), s.mailText("continue"))
-	if answer == 1 {
-		m.warnAccepted = true
-		after := m.afterWarning
-		m.afterWarning = nil
-		if after != nil {
-			after()
-		}
-	} else if !m.warnOpen {
-		m.afterWarning = nil
-	}
+	s.viewMailKeyDialog(c)
 }
