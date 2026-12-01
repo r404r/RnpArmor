@@ -366,7 +366,10 @@ func importWorkspaceCurrent(captured string, capturedGen uint64, current string,
 }
 
 // readImportFiles loads each chosen path once. An empty selection is cancel
-// and returns no files and no error. A read error returns no files.
+// and returns no files and no error. An empty file is kept so the import can
+// skip it by name. Any other read error drops the bytes already read.
+// Reading uses the existing regular-file helper, so a symlink or other
+// special file is not followed and a file past the input limit is refused.
 func readImportFiles(paths []string) ([]importFile, error) {
 	var out []importFile
 	seen := map[string]bool{}
@@ -380,12 +383,21 @@ func readImportFiles(paths []string) ([]importFile, error) {
 			continue
 		}
 		seen[clean] = true
-		b, err := os.ReadFile(clean)
+		abs, err := filepath.Abs(clean)
 		if err != nil {
 			wipeImportFiles(out)
 			return nil, err
 		}
-		out = append(out, importFile{Name: filepath.Base(clean), Data: b})
+		b, err := rnp.ReadRegularFile(abs)
+		if err != nil {
+			if errors.Is(err, rnp.ErrEmpty) {
+				out = append(out, importFile{Name: filepath.Base(abs)})
+				continue
+			}
+			wipeImportFiles(out)
+			return nil, err
+		}
+		out = append(out, importFile{Name: filepath.Base(abs), Data: b})
 	}
 	return out, nil
 }
@@ -742,9 +754,10 @@ var errImportOpen = errors.New("import open")
 
 // importNamedKeyFiles checks each file in its own empty session, then imports
 // only the accepted files into the workspace session and lets the caller save
-// once. librnp cannot roll back one ImportKeys call. A failure while merging
-// an accepted file returns before persist, and closing that session leaves
-// the keyring files unchanged.
+// once. A file is accepted only when that session actually holds a key.
+// librnp cannot roll back one ImportKeys call. A failure while merging an
+// accepted file returns before persist, and closing that session leaves the
+// keyring files unchanged.
 func importNamedKeyFiles(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {
 	defer wipeImportFiles(in.importFiles)
 	if err := ctx.Err(); err != nil {
@@ -793,6 +806,16 @@ func keyFileImports(ctx context.Context, lib string, data []byte) error {
 	defer probe.Close()
 	if _, err := probe.ImportKeys(ctx, data); err != nil {
 		return err
+	}
+	pub, sec, err := probe.Counts(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w", errImportOpen)
+	}
+	if pub == 0 && sec == 0 {
+		return errors.New("no keys")
 	}
 	return nil
 }

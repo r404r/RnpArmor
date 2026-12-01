@@ -86,6 +86,41 @@ func testBatchKeyPicker(t *testing.T) {
 		t.Fatal("unreadable selection wrote a keyring")
 	}
 
+	emptyPath := filepath.Join(dir, "empty.asc")
+	if err := os.WriteFile(emptyPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files, err = readImportFiles([]string{emptyPath})
+	if err != nil || len(files) != 1 || files[0].Name != "empty.asc" || len(files[0].Data) != 0 {
+		t.Fatalf("empty file n=%d err=%v", len(files), err)
+	}
+
+	link := filepath.Join(dir, "link.asc")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	files, err = readImportFiles([]string{second, link})
+	if !errors.Is(err, rnp.ErrCertRing) || files != nil {
+		t.Fatalf("symlink files=%v err=%v", files, err)
+	}
+
+	huge := filepath.Join(dir, "huge.asc")
+	hf, err := os.Create(huge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hf.Truncate(rnp.MaxInput + 1); err != nil {
+		hf.Close()
+		t.Fatal(err)
+	}
+	if err := hf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files, err = readImportFiles([]string{second, huge})
+	if !errors.Is(err, rnp.ErrTooLarge) || files != nil {
+		t.Fatalf("huge files=%v err=%v", files, err)
+	}
+
 	if importFileLabel("good.asc") != "good.asc" {
 		t.Fatal("label")
 	}
@@ -312,6 +347,90 @@ func testBatchKeyRing(t *testing.T) {
 		assertPrimaries(t, s.keys, minted.fps[:1])
 	})
 
+	t.Run("shell-mixed", func(t *testing.T) {
+		probe, err := rnp.OpenOptionalPass(lib, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := shellArmor("PUBLIC")
+		if _, err := probe.ImportKeys(ctx, raw); err != nil {
+			probe.Close()
+			t.Fatal(safeQuote(err.Error()))
+		}
+		pub, sec, cerr := probe.Counts(ctx)
+		probe.Close()
+		if cerr != nil || pub != 0 || sec != 0 {
+			t.Fatalf("shell pub=%d sec=%d err=%v", pub, sec, cerr)
+		}
+		if err := keyFileImports(ctx, lib, raw); err == nil || errors.Is(err, errImportOpen) {
+			t.Fatalf("shell accepted err=%v", err)
+		}
+
+		ws := t.TempDir()
+		s := newImportState(lib, ws)
+		loadImport(t, s, []string{writeKeyFile(t, ws, "keep.asc", minted.pubs[0])})
+		if err := runUI(s, "action.import_keys", s.importKeyBytes); err != nil {
+			t.Fatal(safeQuote(err.Error()))
+		}
+		s.pendingToasts = nil
+		s.alertOpen = false
+		loadImport(t, s, []string{
+			writeKeyFile(t, ws, "next.asc", minted.pubs[1]),
+			writeKeyFile(t, ws, "shell.asc", shellArmor("PUBLIC")),
+		})
+		s.run("action.import_keys", s.importKeyBytes)
+		if !s.statusDone || !s.alertOpen || len(s.pendingToasts) != 0 {
+			t.Fatalf("shell mixed done=%v alert=%v toasts=%d last=%q", s.statusDone, s.alertOpen, len(s.pendingToasts), safeQuote(s.lastErr))
+		}
+		if !strings.Contains(s.lastErr, "shell.asc") || !strings.Contains(s.lastErr, "1") || strings.Contains(s.lastErr, "BEGIN PGP") {
+			t.Fatalf("shell mixed note %q", safeQuote(s.lastErr))
+		}
+		assertPrimaries(t, s.keys, minted.fps[:2])
+	})
+
+	t.Run("shell-only", func(t *testing.T) {
+		ws := t.TempDir()
+		s := newImportState(lib, ws)
+		loadImport(t, s, []string{writeKeyFile(t, ws, "keep.asc", minted.pubs[0])})
+		if err := runUI(s, "action.import_keys", s.importKeyBytes); err != nil {
+			t.Fatal(safeQuote(err.Error()))
+		}
+		pubBefore, err := os.ReadFile(filepath.Join(ws, "pubring.gpg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.pendingToasts = nil
+		s.alertOpen = false
+		loadImport(t, s, []string{
+			writeKeyFile(t, ws, "shell-pub.asc", shellArmor("PUBLIC")),
+			writeKeyFile(t, ws, "shell-sec.asc", shellArmor("PRIVATE")),
+			writeKeyFile(t, ws, "empty.asc", nil),
+		})
+		s.run("action.import_keys", s.importKeyBytes)
+		if s.statusDone || len(s.pendingToasts) != 0 {
+			t.Fatalf("shell only done=%v toasts=%d last=%q", s.statusDone, len(s.pendingToasts), safeQuote(s.lastErr))
+		}
+		for _, name := range []string{"shell-pub.asc", "shell-sec.asc", "empty.asc"} {
+			if !strings.Contains(s.lastErr, name) {
+				t.Fatalf("shell only note %q", safeQuote(s.lastErr))
+			}
+		}
+		if strings.Contains(s.lastErr, "BEGIN PGP") {
+			t.Fatal("shell only note leaked armor")
+		}
+		pubAfter, err := os.ReadFile(filepath.Join(ws, "pubring.gpg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(pubBefore, pubAfter) {
+			t.Fatal("empty armor rewrote pubring")
+		}
+		if _, err := os.Stat(filepath.Join(ws, "secring.gpg")); !os.IsNotExist(err) {
+			t.Fatal("empty armor created secring")
+		}
+		assertPrimaries(t, s.keys, minted.fps[:1])
+	})
+
 	t.Run("duplicate-merges", func(t *testing.T) {
 		ws := t.TempDir()
 		s := newImportState(lib, ws)
@@ -412,6 +531,10 @@ func mintUnprotectedKeys(t *testing.T, lib string, ctx context.Context, uids []s
 		out.secs = append(out.secs, []byte(sec))
 	}
 	return out
+}
+
+func shellArmor(kind string) []byte {
+	return []byte("-----BEGIN PGP " + kind + " KEY BLOCK-----\n\n-----END PGP " + kind + " KEY BLOCK-----\n")
 }
 
 func writeKeyFile(t *testing.T, dir, name string, data []byte) string {
