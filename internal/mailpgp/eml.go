@@ -107,6 +107,9 @@ type parsed struct {
 	attachments  []Attachment
 	nested       []nestedMsg
 	lossy        string
+	// headerBlock is this message's own header, before an inner part is merged.
+	// Key discovery reads Autocrypt from it. Signature bytes are untouched.
+	headerBlock []byte
 }
 
 type nestedMsg struct {
@@ -152,6 +155,7 @@ func parseEMLDepth(raw []byte, depth int, tree *mimeTree, top bool) (parsed, err
 		return doc, fail(ErrMalformed, "message is not mail")
 	}
 	doc.header = headerFromMIME(hdr)
+	doc.headerBlock = append([]byte(nil), header...)
 	media, params, err := contentType(hdr)
 	if err != nil {
 		return doc, err

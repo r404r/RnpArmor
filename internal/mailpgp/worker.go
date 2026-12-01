@@ -50,6 +50,23 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 	if err := json.Unmarshal(payload, &wr); err != nil {
 		return fail(ErrMalformed, "worker request cannot be read")
 	}
+	defer func() {
+		wipe(wr.File)
+		wipe(wr.Packets)
+	}()
+	switch wr.Op {
+	case "", "process":
+		return serveProcess(r, w, wr)
+	case "key-preview":
+		return serveKeyPreview(w, wr)
+	case "key-apply":
+		return serveKeyApply(w, wr)
+	default:
+		return writeWorkerCode(w, fail(ErrMalformed, "worker operation is unknown"))
+	}
+}
+
+func serveProcess(r io.Reader, w io.Writer, wr workerRequest) error {
 	res, err := Process(context.Background(), Request{
 		Path:                wr.Path,
 		Workspace:           wr.Workspace,
@@ -286,12 +303,18 @@ func discardFrame(typ byte, payload []byte) {
 }
 
 type workerRequest struct {
-	Path      string `json:"path"`
-	Workspace string `json:"workspace"`
-	Library   string `json:"library"`
-	Default   string `json:"default_fingerprint"`
-	Selected  string `json:"selected_fingerprint"`
-	Layer     []int  `json:"layer,omitempty"`
+	Op        string      `json:"op,omitempty"`
+	Path      string      `json:"path"`
+	Workspace string      `json:"workspace"`
+	Library   string      `json:"library"`
+	Default   string      `json:"default_fingerprint"`
+	Selected  string      `json:"selected_fingerprint"`
+	Layer     []int       `json:"layer,omitempty"`
+	Origin    string      `json:"origin,omitempty"`
+	FilePath  string      `json:"file_path,omitempty"`
+	File      []byte      `json:"file,omitempty"`
+	Packets   []byte      `json:"packets,omitempty"`
+	Binding   *KeyBinding `json:"binding,omitempty"`
 }
 
 type workerError struct {
@@ -421,6 +444,7 @@ func publicCode(err error) ErrorCode {
 	for _, code := range []ErrorCode{
 		ErrFileType, ErrMalformed, ErrTooLarge, ErrLossyMSG,
 		ErrMissingSecret, ErrBadPassphrase, ErrDecrypt, ErrChooseLayer, ErrKeyring, ErrKeyringTooLarge,
+		ErrNoPublicKey, ErrKeyMaterial, ErrKeyStale,
 	} {
 		if errors.Is(err, code) {
 			return code

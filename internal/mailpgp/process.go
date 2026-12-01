@@ -327,13 +327,18 @@ type decrypted struct {
 }
 
 func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data, sig []byte) (verified, error) {
-	var out verified
 	ring, _, err := openRing(ctx, lib, req.Workspace, false)
 	if err != nil {
-		return out, err
+		return verified{}, err
 	}
 	defer ring.Close()
+	return verifyOn(ctx, ring, data, sig)
+}
+
+func verifyOn(ctx context.Context, ring *rnp.Session, data, sig []byte) (verified, error) {
+	var out verified
 	var outcome rnp.MailOutcome
+	var err error
 	if len(sig) > 0 {
 		outcome, err = ring.MailVerifyDetached(ctx, data, sig)
 	} else {

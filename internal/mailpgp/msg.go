@@ -199,6 +199,9 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		mergeFixedProps(props, rootFixed, 32)
 	}
 	doc.header = headerFromMSG(props, recipSlice(recips, recipOrder))
+	if rawHeader, ok := transportHeaderText(props); ok {
+		doc.headerBlock = []byte(rawHeader)
+	}
 	var atts []msgAttach
 	for _, key := range order {
 		at := groups[key]

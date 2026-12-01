@@ -160,6 +160,13 @@ const (
 	// ErrKeyringTooLarge means a public or secret ring is over the ring size cap.
 	// It is not the mail message size limit.
 	ErrKeyringTooLarge ErrorCode = "keyring-too-large"
+	// ErrNoPublicKey means a chosen file has no OpenPGP public key.
+	ErrNoPublicKey ErrorCode = "no-public-key"
+	// ErrKeyMaterial means a key blob is secret, damaged, or over the cap.
+	// It is not a failed signature.
+	ErrKeyMaterial ErrorCode = "key-material"
+	// ErrKeyStale means a key preview no longer matches the mail, layer, or workspace.
+	ErrKeyStale ErrorCode = "key-stale"
 )
 
 func (e ErrorCode) Error() string { return string(e) }
