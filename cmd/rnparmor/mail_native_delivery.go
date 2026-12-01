@@ -41,7 +41,7 @@ func (d *mailNativeDelivery) acceptDrop() bool {
 func (d *mailNativeDelivery) beginAsync() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.dropped || d.returned || d.promise == nil {
+	if !d.dropped || d.returned || d.async || d.promise == nil || d.promise.Context.Err() != nil {
 		return false
 	}
 	d.async = true
@@ -54,17 +54,17 @@ func (d *mailNativeDelivery) inOperation() bool {
 	return d.async && d.promise != nil
 }
 
-func (d *mailNativeDelivery) finishAsync() {
+func (d *mailNativeDelivery) finishAsync() bool {
 	d.mu.Lock()
+	if !d.async || d.promise == nil {
+		d.mu.Unlock()
+		return false
+	}
 	d.async = false
-	var p *mailFilePromise
-	if d.returned {
-		p = d.detach()
-	}
+	p := d.detach()
 	d.mu.Unlock()
-	if p != nil {
-		p.Release()
-	}
+	p.Release()
+	return true
 }
 
 func (d *mailNativeDelivery) finishDrag(success bool) {

@@ -37,9 +37,7 @@ const (
 	mailWinInvalidStream  = 0x80030001
 	mailWinReverted       = 0x80030102
 	mailWinDrop           = 0x00040100
-	mailWinCancel         = 0x00040101
 	mailWinDefaultCursors = 0x00040102
-	mailWinCopy           = 1
 	mailWinHGlobal        = 1
 	mailWinIStream        = 4
 	mailWinContent        = 1
@@ -141,6 +139,8 @@ type mailWinOffer struct {
 	size      int64
 	asyncMode atomic.Bool
 	effect    atomic.Uint32
+	report    func(string)
+	reported  atomic.Bool
 }
 
 func (p *mailWinPlatform) runDrag(source mailDragSource, promise *mailFilePromise) {
@@ -152,7 +152,7 @@ func (p *mailWinPlatform) runDrag(source mailDragSource, promise *mailFilePromis
 	}
 	defer mailOleUninit.Call()
 	offer := &mailWinOffer{platform: p, delivery: newMailNativeDelivery(promise),
-		ctx: promise.Context, name: source.Name, size: source.Size}
+		ctx: promise.Context, name: source.Name, size: source.Size, report: source.ReportFailure}
 	offer.asyncMode.Store(true)
 	tables := mailWinTables()
 	data := newMailWinCOM(offer, &tables.data[0], &tables.async[0], mailWinData)
@@ -164,9 +164,20 @@ func (p *mailWinPlatform) runDrag(source mailDragSource, promise *mailFilePromis
 	hr, _, _ := mailDoDragDrop.Call(data.pointer(0), input.pointer(0), mailWinCopy, uintptr(unsafe.Pointer(&effect)))
 	success := uint32(hr) == mailWinDrop && effect&mailWinCopy != 0
 	offer.delivery.finishDrag(success)
-	if mailWinFailed(hr) && offer.ctx.Err() == nil {
-		source.ReportFailure("drag_failed")
+	if mailOLECompletion(uint32(hr), effect) == mailOLEFailed {
+		offer.reportFailure()
 	}
+}
+
+func (o *mailWinOffer) reportFailure() {
+	if o.ctx.Err() != nil || o.report == nil || !o.reported.CompareAndSwap(false, true) {
+		return
+	}
+	go mygo.RunOnMain(func() {
+		if o.ctx.Err() == nil {
+			o.report("drag_failed")
+		}
+	})
 }
 
 func mailWinFailed(hr uintptr) bool { return int32(hr) < 0 }
@@ -319,12 +330,11 @@ func initMailWinTables() {
 		syscall.NewCallback(func(this, out uintptr) uintptr {
 			return mailWinBool(out, mailWinObject(this).offer.delivery.inOperation())
 		}),
-		syscall.NewCallback(func(this, hr, _, _ uintptr) uintptr {
-			d := mailWinObject(this).offer.delivery
-			if mailWinFailed(hr) {
-				d.cancel()
+		syscall.NewCallback(func(this, hr, _, effects uintptr) uintptr {
+			o := mailWinObject(this).offer
+			if o.delivery.finishAsync() && mailOLECompletion(uint32(hr), uint32(effects)) == mailOLEFailed {
+				o.reportFailure()
 			}
-			d.finishAsync()
 			return mailWinOK
 		}),
 	})
