@@ -402,6 +402,8 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 
 ## Repository Status Notes
 
+- `v0.1.4` adds offline OpenPGP mail decryption and verification for `.eml` and `.msg` in the File Workbench, with key selection, cancelable processing, and attachment saving and drag-out. Linux desktop testing covered Thunar and Dolphin. Native verification in classic Outlook, Explorer, and Finder remains on the backlog. [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [Native verification TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
+
 - `v0.1.3` ([PR #43](https://github.com/r404r/RnpArmor/pull/43)) lets the signer export the certified public key after signing a user ID. The holder can preview new certifications and accompanying changes, then merge them into an existing matching key. The merge updates only the workspace's public keyring.
 
 - `v0.1.2` ([PR #39](https://github.com/r404r/RnpArmor/pull/39)) lets you record and clear a workspace-only check for selected user IDs after comparing the full primary-key fingerprint. The record stays in the workspace folder. It does not travel with a public key export or affect signature verification.

@@ -393,6 +393,8 @@ Windows 依赖准备支持两条路径：
 
 ## 仓库状态说明
 
+- `v0.1.4` 在文件工作区加入 `.eml` 和 `.msg` 的离线 OpenPGP 解密与验签，支持选择密钥、取消处理、保存及拖出附件。Linux 实窗覆盖 Thunar 和 Dolphin。经典 Outlook、资源管理器和 Finder 的原生验收仍列在待办中。 [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [原生验收 TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
+
 - `v0.1.3`（[PR #43](https://github.com/r404r/RnpArmor/pull/43)）支持在签发用户名认证后导出带认证的公钥。持有人可预览新增认证和附带变化，再确认合并到工作区内已有的对应主钥。合并只更新当前工作区的公钥圈。
 
 - `v0.1.2`（[PR #39](https://github.com/r404r/RnpArmor/pull/39)）支持在核对主钥完整指纹后，为选定的用户名记录或清除「本工作区已核对」。记录保存在当前工作目录，不随公钥导出，也不影响验签。
