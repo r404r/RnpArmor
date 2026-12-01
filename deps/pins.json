@@ -30,9 +30,9 @@
     "sexpp_source": "https://github.com/rnpgp/sexpp"
   },
   "rnp_macos": {
-    "commit": "b285fb487a9caac0d9708de73df512c643eb8c9b",
+    "commit": "5286993e88a9234d10f9185aa178ad26622a1daf",
     "source": "https://github.com/rnpgp/rnp.git",
-    "note": "Includes rnpgp/rnp PR #2520 for RFC 9580 v6 ECDH and anonymous recipients."
+    "note": "Includes rnpgp/rnp PR #2520 and the upstream Botan FFI compatibility change for Crypto Refresh."
   },
   "rnp_windows_portable": {
     "repo": "r404r/rnp",
