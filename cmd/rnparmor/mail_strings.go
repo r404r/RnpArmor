@@ -29,6 +29,7 @@ func init() {
 		"open_error":          {"Could not open the file picker.", "无法打开文件选择窗口。", "ファイル選択画面を開けませんでした。"},
 		"malformed":           {"Could not parse the file as mail. The headers or body format may be damaged.", "无法将文件解析为邮件。邮件头或正文结构可能已损坏。", "メールとして解析できません。ヘッダーまたは本文の形式が壊れている可能性があります。"},
 		"keyring_error":       {"Could not read the current workspace's keyring. Check the keyring or select another workspace.", "无法读取当前工作区的钥匙圈。请检查钥匙圈或选择其他工作区。", "現在のワークスペースの鍵リングを読み込めません。鍵リングを確認するか、別のワークスペースを選んでください。"},
+		"keyring_too_large":   {"A keyring file in the current workspace exceeds the supported size. Select a workspace with a smaller keyring.", "当前工作区的钥匙圈文件超过大小上限。请选择钥匙圈较小的工作区。", "現在のワークスペースの鍵リングファイルがサイズ上限を超えています。鍵リングがより小さいワークスペースを選んでください。"},
 		"too_large":           {"The mail exceeds the supported size or nesting limit.", "邮件超过支持的大小或嵌套层数限制。", "メールのサイズまたは入れ子の深さが上限を超えています。"},
 		"lossy_msg":           {"The file is missing original OpenPGP data needed to process it. Open the original message or save it again as EML.", "此文件缺少处理所需的原始 OpenPGP 数据。请打开原始邮件，或将原始邮件另存为 EML 后重试。", "処理に必要な元の OpenPGP データがファイルにありません。元のメールを開くか、元のメールを EML として保存し直してください。"},
 		"missing_secret":      {"No matching private key. Import a key for the listed recipient or choose a local key to retry.", "未找到匹配的私钥。请导入所列收件人的私钥，或选择本地密钥重试。", "対応する秘密鍵が見つかりません。表示された宛先の秘密鍵を取り込むか、ローカル鍵を選んで再試行してください。"},

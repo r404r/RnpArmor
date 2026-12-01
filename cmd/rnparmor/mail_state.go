@@ -310,6 +310,8 @@ func mailProblem(err error) string {
 		return "malformed"
 	case errors.Is(err, mailpgp.ErrKeyring):
 		return "keyring_error"
+	case errors.Is(err, mailpgp.ErrKeyringTooLarge):
+		return "keyring_too_large"
 	case errors.Is(err, mailpgp.ErrTooLarge):
 		return "too_large"
 	case errors.Is(err, mailpgp.ErrLossyMSG):
