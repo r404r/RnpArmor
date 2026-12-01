@@ -22,7 +22,7 @@ func Process(ctx context.Context, req Request, cb Callbacks) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	raw, err := readMailFile(req.Path)
+	raw, err := readMailFile(ctx, req.Path)
 	if err != nil {
 		return Result{}, err
 	}
@@ -38,14 +38,18 @@ func processRaw(ctx context.Context, raw []byte, req Request, cb Callbacks, lib 
 	if depth > maxMIMEDepth {
 		return Result{}, fail(ErrMalformed, "message nesting is too deep")
 	}
+	if req.limits == nil {
+		req.limits = &jobLimit{}
+	}
 	stage(cb, StageParse)
 	ext := strings.ToLower(filepath.Ext(req.Path))
 	var doc parsed
 	var err error
+	tree := &mimeTree{job: req.limits}
 	if ext == ".msg" || (ext == "" && len(raw) >= 8 && raw[0] == 0xD0 && raw[1] == 0xCF) {
-		doc, err = parseMSG(raw)
+		doc, err = parseMSG(raw, req.limits)
 	} else if ext == ".eml" || ext == "" || ext == ".mime" {
-		doc, err = parseEML(raw)
+		doc, err = parseEMLDepth(raw, 0, tree, true)
 	} else {
 		return Result{}, fail(ErrFileType, "only EML and MSG are accepted")
 	}
@@ -172,6 +176,8 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 		res.Protection = ProtectionSigned
 		res.Signatures = out.sigs
 		res.PlainText = append([]byte(nil), validText(out.plain)...)
+		wipe(out.plain)
+		out.plain = nil
 		res.HTML = append([]byte(nil), doc.html...)
 		return res, nil
 	}
@@ -189,6 +195,8 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 		if len(res.PlainText) == 0 && len(out.plain) > 0 {
 			res.PlainText = append([]byte(nil), validText(out.plain)...)
 		}
+		wipe(out.plain)
+		out.plain = nil
 		return res, nil
 	}
 	if doc.cipher != nil {
@@ -206,8 +214,13 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 		res.Recipients = dec.recipients
 		res.UsedKey = dec.used
 		res.Signatures = dec.sigs
-		inner, ierr := parseMaybe(dec.plain)
-		if ierr == nil && (inner.signedEntity != nil || inner.inlineSign != nil || len(inner.body) > 0 || len(inner.attachments) > 0 || len(inner.html) > 0) {
+		inner, ierr := parseMaybe(dec.plain, req.limits)
+		if ierr != nil {
+			wipe(dec.plain)
+			dec.plain = nil
+			return Result{}, ierr
+		}
+		if inner.signedEntity != nil || inner.inlineSign != nil || len(inner.body) > 0 || len(inner.attachments) > 0 || len(inner.html) > 0 {
 			if inner.signedEntity != nil || inner.inlineSign != nil {
 				stage(cb, StageVerify)
 				var vout verified
@@ -219,12 +232,15 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 				}
 				if verr != nil {
 					wipe(dec.plain)
+					wipe(vout.plain)
 					return Result{}, verr
 				}
 				res.Signatures = append(res.Signatures, vout.sigs...)
 				if len(inner.body) == 0 && len(vout.plain) > 0 {
-					inner.body = vout.plain
+					inner.body = append([]byte(nil), vout.plain...)
 				}
+				wipe(vout.plain)
+				vout.plain = nil
 			}
 			if res.Header.Subject == "" {
 				res.Header = inner.header
@@ -236,6 +252,11 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 				layers := layersOf(inner, dec.plain)
 				if req.Layer == nil && len(layers) > 1 {
 					wipe(dec.plain)
+					wipe(res.PlainText)
+					wipe(res.HTML)
+					for i := range res.Attachments {
+						wipe(res.Attachments[i].Bytes)
+					}
 					res.PlainText = nil
 					res.HTML = nil
 					res.Attachments = nil
@@ -250,6 +271,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 			res.PlainText = append([]byte(nil), validText(dec.plain)...)
 		}
 		wipe(dec.plain)
+		dec.plain = nil
 		if len(res.Signatures) > 0 {
 			res.Protection = ProtectionEncryptedSigned
 		} else {
@@ -266,21 +288,22 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 	return res, nil
 }
 
-func parseMaybe(plain []byte) (parsed, error) {
+func parseMaybe(plain []byte, job *jobLimit) (parsed, error) {
 	trim := bytes.TrimSpace(plain)
 	if len(trim) == 0 {
-		return parsed{}, fail(ErrMalformed, "empty decrypted body")
+		return parsed{}, nil
 	}
 	if looksLikeArmor(trim) {
 		return parseArmorBody(trim), nil
 	}
-	if bytes.Contains(trim[:min(len(trim), 512)], []byte("Content-Type:")) || bytes.Contains(trim[:min(len(trim), 512)], []byte("content-type:")) || bytes.HasPrefix(trim, []byte("MIME-Version")) || bytes.HasPrefix(trim, []byte("--")) {
-		if !bytes.Contains(trim[:min(len(trim), 256)], []byte(":")) && bytes.HasPrefix(trim, []byte("--")) {
-			return parsed{body: plain}, nil
-		}
-		return parseEML(plain)
+	if !declaredMIME(trim) {
+		return parsed{body: plain}, nil
 	}
-	return parsed{body: plain}, nil
+	if job == nil {
+		job = &jobLimit{}
+	}
+	// Decrypted text is an inner entity. It may have no envelope headers.
+	return parseEMLDepth(plain, 0, &mimeTree{job: job}, false)
 }
 
 type verified struct {
@@ -323,6 +346,7 @@ func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data
 		out.sigs = []Signature{{Status: SignatureUnchecked}}
 	}
 	out.plain = append([]byte(nil), outcome.Plain...)
+	outcome.Wipe()
 	return out, nil
 }
 
@@ -446,16 +470,14 @@ func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, dat
 			return out, fail(ErrMalformed, "OpenPGP message could not be read")
 		}
 		triedMatch = true
-		if outcome.Encrypted && !outcome.Integrity {
+		// A ciphertext result is delivered only when librnp reports encryption,
+		// integrity, and a successful exec. A bad signature inside authenticated
+		// plaintext stays on the signature fields.
+		if !outcome.Encrypted || !outcome.Integrity || outcome.Exec != 0 {
 			if badPassphraseText(outcome.ExecText) {
 				outcome.Wipe()
 				return out, ErrBadPassphrase
 			}
-			last.Wipe()
-			last = outcome
-			continue
-		}
-		if !outcome.Encrypted && outcome.Exec != 0 && len(outcome.Plain) == 0 {
 			last.Wipe()
 			last = outcome
 			continue
@@ -835,30 +857,25 @@ func libraryPath(p string) (string, error) {
 	return p, nil
 }
 
-func readMailFile(path string) ([]byte, error) {
+func readMailFile(ctx context.Context, path string) ([]byte, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fail(ErrFileType, "message path is empty")
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fail(ErrFileType, "message path is not a file")
-	}
-	if info.Size() == 0 {
-		return nil, fail(ErrMalformed, "message file is empty")
-	}
-	if info.Size() > maxMailBytes {
-		return nil, ErrTooLarge
-	}
-	b, err := os.ReadFile(path)
+	b, err := rnp.ReadRegularLimit(ctx, path, int64(maxMailBytes))
 	if err != nil {
+		if errors.Is(err, rnp.ErrEmpty) {
+			return nil, fail(ErrMalformed, "message file is empty")
+		}
+		if errors.Is(err, rnp.ErrTooLarge) {
+			return nil, ErrTooLarge
+		}
+		if errors.Is(err, rnp.ErrCertRing) || errors.Is(err, rnp.ErrRelative) {
+			return nil, fail(ErrFileType, "message path is not a regular file")
+		}
 		return nil, err
-	}
-	if int64(len(b)) > maxMailBytes {
-		wipe(b)
-		return nil, ErrTooLarge
 	}
 	return b, nil
 }

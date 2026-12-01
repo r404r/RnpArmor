@@ -20,6 +20,8 @@ import (
 const (
 	gpgOLMIME     = "GpgOL_MIME_structure.mime"
 	gpgOLOriginal = "GpgOL_original_OpenPGP_message.txt"
+	maxCFBEntries = 1024
+	maxCFBStreams = 256
 )
 
 type msgAttach struct {
@@ -33,11 +35,20 @@ type msgAttach struct {
 	propStream  []byte
 }
 
-func parseMSG(raw []byte) (parsed, error) {
+func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 	var doc parsed
+	if job == nil {
+		job = &jobLimit{}
+	}
+	if err := cfbDeclared(raw); err != nil {
+		return doc, err
+	}
 	reader, err := mscfb.New(bytes.NewReader(raw))
 	if err != nil {
 		return doc, fail(ErrMalformed, "MSG compound file cannot be read")
+	}
+	if len(reader.File) > maxCFBEntries {
+		return doc, ErrTooLarge
 	}
 	props := map[string][]byte{}
 	groups := map[string]*msgAttach{}
@@ -53,14 +64,25 @@ func parseMSG(raw []byte) (parsed, error) {
 		if f == nil || f.Size <= 0 {
 			continue
 		}
-		buf := make([]byte, f.Size)
-		n, rerr := io.ReadFull(f, buf)
-		if rerr != nil && rerr != io.ErrUnexpectedEOF {
-			return doc, fail(ErrMalformed, "MSG stream cannot be read")
-		}
-		buf = buf[:n]
 		name := f.Name
 		group := directAttach(f.Path)
+		if !neededMSGStream(name, group) {
+			continue
+		}
+		if f.Size > int64(maxMailBytes) {
+			return doc, ErrTooLarge
+		}
+		if err := job.addDecoded(int(f.Size)); err != nil {
+			return doc, err
+		}
+		if err := job.addStream(); err != nil {
+			return doc, err
+		}
+		buf := make([]byte, f.Size)
+		if _, rerr := io.ReadFull(f, buf); rerr != nil {
+			wipe(buf)
+			return doc, fail(ErrMalformed, "MSG stream cannot be read")
+		}
 		if strings.EqualFold(name, "__properties_version1.0") && group != "" {
 			at := groups[group]
 			if at == nil {
@@ -238,6 +260,67 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 		})
 	}
 	return doc
+}
+
+func neededMSGStream(name, group string) bool {
+	if strings.EqualFold(name, gpgOLOriginal) || strings.EqualFold(name, gpgOLMIME) || strings.Contains(strings.ToLower(name), "gpgol") {
+		return true
+	}
+	if strings.EqualFold(name, "__properties_version1.0") {
+		return group != ""
+	}
+	id, _, ok := propName(name)
+	if !ok {
+		return false
+	}
+	switch strings.ToUpper(id) {
+	case "3701", "3704", "3705", "3707", "370E":
+		return group != ""
+	case "007D", "0037", "1000", "1013":
+		return group == ""
+	default:
+		return false
+	}
+}
+
+// cfbDeclared rejects a compound file whose header advertises more directory
+// or FAT bytes than the buffer can hold. It runs before mscfb walks the chains.
+func cfbDeclared(raw []byte) error {
+	if len(raw) < 512 || len(raw) > maxMailBytes {
+		return fail(ErrMalformed, "MSG compound file cannot be read")
+	}
+	if binary.LittleEndian.Uint64(raw[:8]) != 0xE11AB1A1E011CFD0 {
+		return fail(ErrMalformed, "MSG compound file cannot be read")
+	}
+	shift := binary.LittleEndian.Uint16(raw[30:32])
+	if shift != 9 && shift != 12 {
+		return fail(ErrMalformed, "MSG compound file cannot be read")
+	}
+	sector := uint64(1) << shift
+	major := binary.LittleEndian.Uint16(raw[26:28])
+	counts := []uint32{
+		binary.LittleEndian.Uint32(raw[40:44]),
+		binary.LittleEndian.Uint32(raw[44:48]),
+		binary.LittleEndian.Uint32(raw[64:68]),
+		binary.LittleEndian.Uint32(raw[72:76]),
+	}
+	var sum uint64
+	for _, n := range counts {
+		if uint64(n) > uint64(len(raw))/sector+1 {
+			return ErrTooLarge
+		}
+		sum += uint64(n) * sector
+		if sum > uint64(len(raw))+sector*8 {
+			return ErrTooLarge
+		}
+	}
+	if major >= 4 {
+		entries := uint64(counts[0]) * sector / 128
+		if entries > maxCFBEntries {
+			return ErrTooLarge
+		}
+	}
+	return nil
 }
 
 func looksLikeClearSign(b []byte) bool {

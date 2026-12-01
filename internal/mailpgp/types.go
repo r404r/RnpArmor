@@ -77,7 +77,9 @@ type Request struct {
 	Path, Workspace, LibraryPath string
 	DefaultFingerprint           string
 	SelectedFingerprint          string
-	Layer                        []int
+	// limits is the job-wide decoded-byte budget for one Process call.
+	limits *jobLimit
+	Layer  []int
 }
 
 type Progress struct {

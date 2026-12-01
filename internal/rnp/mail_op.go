@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -246,11 +247,28 @@ func (s *Session) mailVerify(data, detached []byte) (MailOutcome, error) {
 	}
 
 	var output uintptr
+	var sinkID uintptr
+	var sink *wipeSink
 	if detached == nil {
-		if err := bound.check("output", bound.outMem(&output, MailMaxBytes)); err != nil {
+		// Plaintext is copied through a callback so a grown block can be wiped.
+		// librnp may still realloc ordinary caches of its own; those old blocks
+		// are not visible here and are not wiped by this sink.
+		sinkID, sink = newWipeSink(int(MailMaxBytes))
+		defer func() {
+			if output != 0 {
+				bound.outDestroy(output)
+			}
+			if sink != nil {
+				sink.clear()
+			}
+			dropWipeSink(sinkID)
+		}()
+		if mailOutCB == 0 {
+			return out, errors.New("mail output callback is not bound")
+		}
+		if err := bound.check("output", bound.outCallback(&output, mailOutCB, 0, sinkID)); err != nil {
 			return out, err
 		}
-		defer bound.outDestroy(output)
 	}
 
 	var op uintptr
@@ -287,19 +305,24 @@ func (s *Session) mailVerify(data, detached []byte) (MailOutcome, error) {
 	if detached != nil {
 		return out, nil
 	}
-	if out.Encrypted && !out.Integrity {
-		// Do not return a body when the MDC or AEAD check failed.
-		if b, err := takeOutputLimit(output, MailMaxBytes); err == nil {
-			wipe(b)
-		}
+	// Ciphertext is delivered only after encryption, integrity, and exec success.
+	// A signature or literal keeps its output. IGNORE_SIGS_ON_DECRYPT still
+	// returns authenticated plaintext when the signature itself is bad.
+	if out.Encrypted && (!out.Integrity || exec != 0) {
+		sink.clear()
 		out.Plain = nil
 		return out, nil
 	}
-	b, err := takeOutputLimit(output, MailMaxBytes)
-	if err != nil && err != ErrEmpty {
+	if sink.err != nil {
+		err := sink.err
+		sink.clear()
 		return out, err
 	}
-	out.Plain = b
+	if output != 0 {
+		bound.outDestroy(output)
+		output = 0
+	}
+	out.Plain = sink.take()
 	return out, nil
 }
 

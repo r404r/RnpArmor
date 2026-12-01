@@ -53,6 +53,7 @@ type api struct {
 	inMem          func(out *uintptr, buf *byte, n uintptr, copy bool) uint32
 	inDestroy      func(in uintptr) uint32
 	outMem         func(out *uintptr, max uintptr) uint32
+	outCallback    func(out *uintptr, writer, closer, app uintptr) uint32
 	outGet         func(out uintptr, buf *uintptr, n *uintptr, copy bool) uint32
 	outDestroy     func(out uintptr) uint32
 	encCreate      func(op *uintptr, ffi, in, out uintptr) uint32
@@ -206,6 +207,7 @@ func bind(handle uintptr) error {
 		reg(&bound.inMem, "rnp_input_from_memory")
 		reg(&bound.inDestroy, "rnp_input_destroy")
 		reg(&bound.outMem, "rnp_output_to_memory")
+		reg(&bound.outCallback, "rnp_output_to_callback")
 		reg(&bound.outGet, "rnp_output_memory_get_buf")
 		reg(&bound.outDestroy, "rnp_output_destroy")
 		reg(&bound.encCreate, "rnp_op_encrypt_create")
@@ -312,6 +314,9 @@ func bind(handle uintptr) error {
 			// One process-lifetime trampoline. purego never releases it.
 			// Sessions release their slot, passphrase, and ffi handle.
 			passCB = purego.NewCallback(passCallback)
+		}
+		if mailOutCB == 0 {
+			mailOutCB = purego.NewCallback(mailOutWrite)
 		}
 	})
 	return bindErr

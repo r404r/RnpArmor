@@ -14,6 +14,65 @@ import (
 
 const maxMIMEParts = 64
 const maxMIMEDepth = 8
+const maxMIMENodes = 512
+
+// jobLimit is the decoded-byte budget for one Process call.
+// Nested containers share it. A fresh parse tree does not reset it.
+type jobLimit struct {
+	decoded int
+	streams int
+}
+
+func (j *jobLimit) addDecoded(n int) error {
+	if j == nil || n == 0 {
+		return nil
+	}
+	if n < 0 || j.decoded > maxMailBytes || n > maxMailBytes-j.decoded {
+		return ErrTooLarge
+	}
+	j.decoded += n
+	return nil
+}
+
+func (j *jobLimit) addStream() error {
+	if j == nil {
+		return nil
+	}
+	j.streams++
+	if j.streams > maxCFBStreams {
+		return ErrTooLarge
+	}
+	return nil
+}
+
+// mimeTree counts parts and nodes inside one parse, including nested containers.
+type mimeTree struct {
+	job   *jobLimit
+	parts int
+	nodes int
+}
+
+func (t *mimeTree) addNode() error {
+	if t == nil {
+		return nil
+	}
+	t.nodes++
+	if t.nodes > maxMIMENodes {
+		return fail(ErrMalformed, "too many MIME nodes")
+	}
+	return nil
+}
+
+func (t *mimeTree) addPart() error {
+	if t == nil {
+		return nil
+	}
+	t.parts++
+	if t.parts > maxMIMEParts {
+		return fail(ErrMalformed, "too many MIME parts")
+	}
+	return nil
+}
 
 // parsed is one MIME message. signedEntity is the first multipart/signed
 // child with the delimiter newline removed and line endings unified to CRLF.
@@ -38,11 +97,17 @@ type nestedMsg struct {
 }
 
 func parseEML(raw []byte) (parsed, error) {
-	return parseEMLDepth(raw, 0)
+	return parseEMLDepth(raw, 0, &mimeTree{job: &jobLimit{}}, true)
 }
 
-func parseEMLDepth(raw []byte, depth int) (parsed, error) {
+func parseEMLDepth(raw []byte, depth int, tree *mimeTree, top bool) (parsed, error) {
 	var doc parsed
+	if tree == nil {
+		tree = &mimeTree{job: &jobLimit{}}
+	}
+	if err := tree.addNode(); err != nil {
+		return doc, err
+	}
 	if depth > maxMIMEDepth {
 		return doc, fail(ErrMalformed, "MIME nesting is too deep")
 	}
@@ -60,24 +125,32 @@ func parseEMLDepth(raw []byte, depth int) (parsed, error) {
 	if err != nil {
 		return doc, fail(ErrMalformed, "message header cannot be read")
 	}
-	doc.header = headerFromMIME(hdr)
-	media, params, err := mime.ParseMediaType(hdr.Get("Content-Type"))
-	if err != nil || media == "" {
-		media = "text/plain"
+	if top && !mailHeader(hdr) {
+		return doc, fail(ErrMalformed, "message is not mail")
 	}
-	media = strings.ToLower(media)
+	doc.header = headerFromMIME(hdr)
+	media, params, err := contentType(hdr)
+	if err != nil {
+		return doc, err
+	}
 	cte := hdr.Get("Content-Transfer-Encoding")
 
 	switch {
 	case strings.HasPrefix(media, "multipart/"):
-		return parseMultipart(doc, body, media, params, depth)
+		return parseMultipart(doc, body, media, params, depth, tree)
 	case media == "message/rfc822":
 		doc.nested = []nestedMsg{{raw: body, subject: doc.header.Subject}}
 		return doc, nil
 	default:
-		decoded, err := decodeCTE(cte, body)
+		decoded, owned, err := decodeCTE(cte, body)
 		if err != nil {
 			return doc, fail(ErrMalformed, "transfer encoding cannot be decoded")
+		}
+		if err := tree.job.addDecoded(len(decoded)); err != nil {
+			if owned {
+				wipe(decoded)
+			}
+			return doc, err
 		}
 		dispType, _, _ := mime.ParseMediaType(hdr.Get("Content-Disposition"))
 		if strings.EqualFold(dispType, "attachment") {
@@ -113,12 +186,15 @@ func parseEMLDepth(raw []byte, depth int) (parsed, error) {
 	}
 }
 
-func parseMultipart(doc parsed, body []byte, media string, params map[string]string, depth int) (parsed, error) {
+func parseMultipart(doc parsed, body []byte, media string, params map[string]string, depth int, tree *mimeTree) (parsed, error) {
 	boundary := params["boundary"]
 	if boundary == "" {
 		return doc, fail(ErrMalformed, "multipart boundary is missing")
 	}
-	parts, err := splitMultipart(body, boundary)
+	if err := multipartProtocol(media, params); err != nil {
+		return doc, err
+	}
+	parts, err := splitMultipart(body, boundary, tree)
 	if err != nil {
 		return doc, err
 	}
@@ -132,11 +208,9 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 			return doc, serr
 		}
 		doc.sig = sigBody
-		inner, ierr := parseEMLDepth(parts[0], depth+1)
+		inner, ierr := parseEMLDepth(parts[0], depth+1, tree, false)
 		if ierr != nil {
-			// Still return the signed bytes so verification can run.
-			doc.body = partBodyLoose(parts[0])
-			return doc, nil
+			return doc, ierr
 		}
 		doc.body = inner.body
 		doc.html = inner.html
@@ -185,16 +259,22 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 		if perr != nil {
 			return doc, perr
 		}
+		if !looksLikeOpenPGP(bytes.TrimSpace(payload)) {
+			return doc, fail(ErrMalformed, "encrypted message has no OpenPGP payload")
+		}
 		doc.cipher = payload
 		return doc, nil
 	}
 
 	for _, p := range parts {
-		child, cerr := parseEMLDepth(p, depth+1)
+		child, cerr := parseEMLDepth(p, depth+1, tree, false)
 		if cerr != nil {
+			if partDeclaresStructure(p) {
+				return doc, cerr
+			}
 			payload, mediaType, perr := partPayload(p)
 			if perr != nil {
-				continue
+				return doc, perr
 			}
 			name := "attachment"
 			if fh, _, fok := splitHeader(p); fok {
@@ -321,11 +401,90 @@ func partPayload(part []byte) ([]byte, string, error) {
 	if media == "" {
 		media = "application/octet-stream"
 	}
-	decoded, err := decodeCTE(hdr.Get("Content-Transfer-Encoding"), body)
+	decoded, _, err := decodeCTE(hdr.Get("Content-Transfer-Encoding"), body)
 	if err != nil {
 		return nil, "", fail(ErrMalformed, "MIME part cannot be decoded")
 	}
 	return decoded, strings.ToLower(media), nil
+}
+
+func mailHeader(h textproto.MIMEHeader) bool {
+	for _, key := range []string{
+		"From", "Sender", "Reply-To", "To", "Cc", "Bcc", "Subject", "Date",
+		"Message-Id", "MIME-Version", "Content-Type", "Content-Transfer-Encoding",
+		"Content-Disposition",
+	} {
+		if strings.TrimSpace(h.Get(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func contentType(h textproto.MIMEHeader) (string, map[string]string, error) {
+	raw := strings.TrimSpace(h.Get("Content-Type"))
+	if raw == "" {
+		return "text/plain", nil, nil
+	}
+	media, params, err := mime.ParseMediaType(raw)
+	if err != nil || media == "" {
+		return "", nil, fail(ErrMalformed, "content type cannot be read")
+	}
+	return strings.ToLower(media), params, nil
+}
+
+func multipartProtocol(media string, params map[string]string) error {
+	var want string
+	switch media {
+	case "multipart/signed":
+		want = "application/pgp-signature"
+	case "multipart/encrypted":
+		want = "application/pgp-encrypted"
+	default:
+		return nil
+	}
+	if strings.ToLower(strings.TrimSpace(params["protocol"])) != want {
+		return fail(ErrMalformed, "multipart protocol is not OpenPGP")
+	}
+	return nil
+}
+
+func partDeclaresStructure(part []byte) bool {
+	header, _, ok := splitHeader(part)
+	if !ok {
+		return false
+	}
+	hdr, err := readMIMEHeader(header)
+	if err != nil {
+		return true
+	}
+	ct := strings.TrimSpace(hdr.Get("Content-Type"))
+	if ct != "" {
+		media, _, perr := mime.ParseMediaType(ct)
+		if perr != nil || media == "" {
+			return true
+		}
+		media = strings.ToLower(media)
+		if strings.HasPrefix(media, "multipart/") || strings.HasPrefix(media, "message/") {
+			return true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(hdr.Get("Content-Transfer-Encoding"))) {
+	case "", "7bit", "8bit", "binary", "base64", "quoted-printable":
+		return false
+	default:
+		return true
+	}
+}
+
+func declaredMIME(b []byte) bool {
+	header, _, ok := splitHeader(b)
+	if !ok {
+		return false
+	}
+	low := bytes.ToLower(header)
+	return bytes.HasPrefix(low, []byte("content-type:")) || bytes.HasPrefix(low, []byte("mime-version:")) ||
+		bytes.Contains(low, []byte("\ncontent-type:")) || bytes.Contains(low, []byte("\nmime-version:"))
 }
 
 func partBodyLoose(part []byte) []byte {
@@ -402,10 +561,10 @@ func fileName(h textproto.MIMEHeader, params map[string]string) string {
 	return ""
 }
 
-func decodeCTE(cte string, body []byte) ([]byte, error) {
+func decodeCTE(cte string, body []byte) ([]byte, bool, error) {
 	switch strings.ToLower(strings.TrimSpace(cte)) {
 	case "", "7bit", "8bit", "binary":
-		return body, nil
+		return body, false, nil
 	case "base64":
 		clean := bytes.Map(func(r rune) rune {
 			switch r {
@@ -415,15 +574,17 @@ func decodeCTE(cte string, body []byte) ([]byte, error) {
 				return r
 			}
 		}, body)
-		return base64.StdEncoding.DecodeString(string(clean))
+		out, err := base64.StdEncoding.DecodeString(string(clean))
+		return out, true, err
 	case "quoted-printable":
-		return io.ReadAll(quotedprintable.NewReader(bytes.NewReader(body)))
+		out, err := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(body)))
+		return out, true, err
 	default:
-		return body, nil
+		return nil, false, fail(ErrMalformed, "transfer encoding is not supported")
 	}
 }
 
-func splitMultipart(body []byte, boundary string) ([][]byte, error) {
+func splitMultipart(body []byte, boundary string, tree *mimeTree) ([][]byte, error) {
 	_, after, closing, ok := findBoundary(body, boundary, 0)
 	if !ok || closing {
 		return nil, fail(ErrMalformed, "multipart boundary was not found")
@@ -445,8 +606,8 @@ func splitMultipart(body []byte, boundary string) ([][]byte, error) {
 			return nil, fail(ErrMalformed, "multipart part is out of order")
 		}
 		parts = append(parts, body[after:end])
-		if len(parts) > maxMIMEParts {
-			return nil, fail(ErrMalformed, "too many MIME parts")
+		if err := tree.addPart(); err != nil {
+			return nil, err
 		}
 		after = nextAfter
 		closing = nextClose
