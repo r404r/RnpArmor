@@ -272,18 +272,20 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 }
 
 func fillHeader(dst *Header, src Header) {
-	if dst.From == "" {
-		dst.From = src.From
+	if dst == nil {
+		return
 	}
-	if dst.To == "" {
-		dst.To = src.To
+	fillOne := func(dstV *string, dstF *HeaderField, srcV string, srcF HeaderField) {
+		if strings.TrimSpace(*dstV) != "" || strings.TrimSpace(srcV) == "" {
+			return
+		}
+		*dstV = srcV
+		*dstF = HeaderField{Value: srcV, Origin: HeaderOriginOuter, Damaged: srcF.Damaged}
 	}
-	if dst.Date == "" {
-		dst.Date = src.Date
-	}
-	if dst.Subject == "" {
-		dst.Subject = src.Subject
-	}
+	fillOne(&dst.From, &dst.Fields.From, src.From, src.Fields.From)
+	fillOne(&dst.To, &dst.Fields.To, src.To, src.Fields.To)
+	fillOne(&dst.Date, &dst.Fields.Date, src.Date, src.Fields.Date)
+	fillOne(&dst.Subject, &dst.Fields.Subject, src.Subject, src.Fields.Subject)
 }
 
 func mailDocument(plain []byte) bool {

@@ -39,6 +39,37 @@ const (
 
 type Header struct {
 	From, To, Date, Subject string
+	// Fields records where each display string came from.
+	Fields HeaderFields `json:"fields,omitempty"`
+}
+
+// HeaderOrigin is the source of one displayed field.
+// message is this layer's own header block.
+// outer is a fillHeader copy from an enclosing message.
+// outlook is a Unicode MAPI property used when the transport field is missing or unusable.
+type HeaderOrigin string
+
+const (
+	HeaderOriginMessage HeaderOrigin = "message"
+	HeaderOriginOuter   HeaderOrigin = "outer"
+	HeaderOriginOutlook HeaderOrigin = "outlook"
+)
+
+// HeaderField is one displayed header value.
+// Covered is true only when Value comes from header bytes inside this layer's signed entity.
+type HeaderField struct {
+	Value   string       `json:"value,omitempty"`
+	Origin  HeaderOrigin `json:"origin,omitempty"`
+	Covered bool         `json:"covered"`
+	Damaged bool         `json:"damaged,omitempty"`
+}
+
+// HeaderFields is the per-field source the UI reads beside the display strings.
+type HeaderFields struct {
+	From    HeaderField `json:"from,omitempty"`
+	To      HeaderField `json:"to,omitempty"`
+	Date    HeaderField `json:"date,omitempty"`
+	Subject HeaderField `json:"subject,omitempty"`
 }
 
 type Key struct {

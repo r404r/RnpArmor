@@ -99,9 +99,9 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 			}
 			if embKind == "prop" {
 				if id, typ, ok := propName(name); ok {
-					switch strings.ToUpper(id) {
-					case "007D", "0037", "1000", "1013":
-						ed.props[strings.ToUpper(id)+"/"+strings.ToUpper(typ)] = buf
+					up := strings.ToUpper(id)
+					if headerPropID(up) || up == "1000" || up == "1013" {
+						ed.props[up+"/"+strings.ToUpper(typ)] = buf
 					}
 				}
 				continue
@@ -303,9 +303,8 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach, 
 			doc.lossy = "signed MSG attachment is not a readable MIME entity"
 			return doc, nil
 		}
-		if doc.header.Subject == "" {
-			doc.header = inner.header
-		}
+		// Keep each outer field. Empty fields take the inner header's own flags.
+		doc.header = mergeHeader(doc.header, inner.header, false)
 		doc.signedEntity = inner.signedEntity
 		doc.sig = inner.sig
 		doc.cipher = inner.cipher
@@ -441,11 +440,21 @@ func neededMSGStream(name string, root, attach bool) bool {
 	if !ok {
 		return false
 	}
-	switch strings.ToUpper(id) {
+	up := strings.ToUpper(id)
+	switch up {
 	case "3701", "3704", "3705", "3707", "370E":
 		return attach
-	case "007D", "0037", "1000", "1013":
+	case "1000", "1013":
 		return root
+	default:
+		return root && headerPropID(up)
+	}
+}
+
+func headerPropID(id string) bool {
+	switch id {
+	case "007D", "0037", "0042", "0065", "0E04", "3FDE":
+		return true
 	default:
 		return false
 	}
@@ -712,33 +721,4 @@ func propBytes(props map[string][]byte, id string) []byte {
 		return b
 	}
 	return nil
-}
-
-func headerFromProps(props map[string][]byte) Header {
-	h := Header{}
-	if raw := propBytes(props, "007D"); len(raw) > 0 {
-		for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-			k, v, ok := strings.Cut(line, ":")
-			if !ok {
-				continue
-			}
-			v = strings.TrimSpace(v)
-			switch strings.ToLower(strings.TrimSpace(k)) {
-			case "from":
-				h.From = v
-			case "to":
-				h.To = v
-			case "date":
-				h.Date = v
-			case "subject":
-				h.Subject = v
-			}
-		}
-	}
-	if h.Subject == "" {
-		if s := propBytes(props, "0037"); len(s) > 0 {
-			h.Subject = string(s)
-		}
-	}
-	return h
 }

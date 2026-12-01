@@ -253,21 +253,8 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 		doc.html = inner.html
 		doc.attachments = inner.attachments
 		doc.nested = inner.nested
-		if doc.header.Subject == "" {
-			doc.header = inner.header
-		} else {
-			keep := doc.header
-			if keep.From == "" {
-				keep.From = inner.header.From
-			}
-			if keep.To == "" {
-				keep.To = inner.header.To
-			}
-			if keep.Date == "" {
-				keep.Date = inner.header.Date
-			}
-			doc.header = keep
-		}
+		// parts[0] is the signed entity. Only fields taken from it are covered.
+		doc.header = mergeHeader(doc.header, inner.header, true)
 		return doc, nil
 	}
 	if media == "multipart/encrypted" {
@@ -386,9 +373,7 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 		}
 		doc.attachments = append(doc.attachments, part.child.attachments...)
 		doc.nested = append(doc.nested, part.child.nested...)
-		if part.child.header.Subject != "" && doc.header.Subject == "" {
-			doc.header.Subject = part.child.header.Subject
-		}
+		copySubjectIfEmpty(&doc.header, part.child.header)
 		if showForward {
 			if at, ok := forwardAttachment(part.raw, part.child); ok {
 				doc.attachments = append(doc.attachments, at)
@@ -483,9 +468,7 @@ func adoptProtected(dst *parsed, child parsed) {
 	if len(dst.html) == 0 {
 		dst.html = child.html
 	}
-	if dst.header.Subject == "" {
-		dst.header.Subject = child.header.Subject
-	}
+	copySubjectIfEmpty(&dst.header, child.header)
 	if dst.lossy == "" {
 		dst.lossy = child.lossy
 	}
@@ -670,20 +653,12 @@ func readMIMEHeader(header []byte) (textproto.MIMEHeader, error) {
 }
 
 func headerFromMIME(h textproto.MIMEHeader) Header {
-	dec := new(mime.WordDecoder)
-	decode := func(s string) string {
-		out, err := dec.DecodeHeader(s)
-		if err != nil {
-			return s
-		}
-		return out
-	}
-	return Header{
-		From:    decode(h.Get("From")),
-		To:      decode(h.Get("To")),
-		Date:    h.Get("Date"),
-		Subject: decode(h.Get("Subject")),
-	}
+	var out Header
+	out.setField("from", decodeField(h.Get("From"), "from"))
+	out.setField("to", decodeField(h.Get("To"), "to"))
+	out.setField("date", decodeField(h.Get("Date"), "date"))
+	out.setField("subject", decodeField(h.Get("Subject"), "subject"))
+	return out
 }
 
 func fileName(h textproto.MIMEHeader, params map[string]string) string {
