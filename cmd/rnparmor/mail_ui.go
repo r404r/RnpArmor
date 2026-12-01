@@ -298,7 +298,7 @@ func mailRecipientLabel(key mailpgp.Key) string {
 
 func (s *uiState) viewMailCandidateChoice(c *ui.Context) bool {
 	m := &s.mail
-	if !m.resultReady && m.problem != "missing_secret" && m.problem != "bad_passphrase" {
+	if !m.resultReady && m.problem != "missing_secret" && m.problem != "bad_passphrase" && m.problem != "decrypt_retry" {
 		return false
 	}
 	labels := []string{s.mailText("auto")}

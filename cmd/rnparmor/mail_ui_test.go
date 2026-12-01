@@ -165,6 +165,33 @@ func TestMailPassphraseRetryAndWorkspaceChange(t *testing.T) {
 	}
 }
 
+func TestMailDecryptFailureKeepsKeyChoice(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	job := &mailJob{ctx: ctx, cancel: cancel}
+	state := &uiState{tab: 2, fileOp: studioOpMail}
+	state.mail.job = job
+	state.mail.req = mailpgp.Request{Path: "retry.eml", SelectedFingerprint: strings.Repeat("A", 40)}
+	result := mailpgp.Result{
+		Candidates: []mailpgp.Key{{PrimaryFingerprint: strings.Repeat("B", 40), UserID: "Other test key"}},
+		PlainText:  []byte("partial plaintext"),
+	}
+	state.completeMail(job, &result, &mailBody{}, mailpgp.ErrDecrypt)
+	if state.mail.resultReady || len(state.mail.result.PlainText) != 0 {
+		t.Fatal("failed decryption retained partial plaintext")
+	}
+	screen := ui.NewTester(state.view, 1120, 780)
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		state.langIdx = LangIndex(lang)
+		screen.Frame()
+		if _, ok := screen.Find(state.mailText("decrypt_retry")); !ok {
+			t.Errorf("%s: retry guidance is missing", lang)
+		}
+		if _, ok := screen.Find(state.mailText("retry")); !ok {
+			t.Errorf("%s: retry action is missing", lang)
+		}
+	}
+}
+
 func TestMailClearDiscardsStaleResultAndCancels(t *testing.T) {
 	cancelled := make(chan struct{})
 	state := &uiState{}

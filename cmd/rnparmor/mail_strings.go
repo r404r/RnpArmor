@@ -35,6 +35,7 @@ func init() {
 		"missing_secret":      {"No matching private key. Import a key for the listed recipient or choose a local key to retry.", "未找到匹配的私钥。请导入所列收件人的私钥，或选择本地密钥重试。", "対応する秘密鍵が見つかりません。表示された宛先の秘密鍵を取り込むか、ローカル鍵を選んで再試行してください。"},
 		"bad_passphrase":      {"The passphrase did not unlock the private key. You can retry.", "口令未能解锁私钥，可以重试。", "パスフレーズで秘密鍵を解除できませんでした。再試行できます。"},
 		"decrypt_error":       {"Decryption failed. The encrypted data may be damaged or incomplete.", "解密失败。密文可能已损坏或不完整。", "復号に失敗しました。暗号化データが破損しているか、不完全な可能性があります。"},
+		"decrypt_retry":       {"Could not decrypt with the selected key. Choose another key and retry.", "所选密钥无法解密此邮件。请选择另一把密钥重试。", "選択した鍵で復号できませんでした。別の鍵を選んで再試行してください。"},
 		"process_error":       {"Could not process the mail. Check the file and the current key workspace.", "无法处理邮件。请检查文件和当前密钥工作区。", "メールを処理できませんでした。ファイルと現在の鍵ワークスペースを確認してください。"},
 		"choose_layer":        {"Choose which attached message to open.", "请选择要处理的附加邮件。", "処理する添付メールを選んでください。"},
 		"layer":               {"Attached message", "附加邮件", "添付メール"},

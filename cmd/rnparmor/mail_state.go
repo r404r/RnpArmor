@@ -277,6 +277,9 @@ func (s *uiState) completeMail(j *mailJob, result *mailpgp.Result, body *mailBod
 		return
 	}
 	m.problem = mailProblem(err)
+	if m.problem == "decrypt_error" && m.req.SelectedFingerprint != "" && len(result.Candidates) > 0 {
+		m.problem = "decrypt_retry"
+	}
 	m.resultReady = err == nil
 	if m.resultReady {
 		m.attachments = newMailAttachmentSet(result.Attachments)
