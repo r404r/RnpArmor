@@ -166,7 +166,7 @@ func PreviewMailKeys(ctx context.Context, in KeyInspect) (KeyPreview, error) {
 	if in.SourceSHA == "" || shaHex(raw) != in.SourceSHA {
 		return KeyPreview{}, ErrSourceChanged
 	}
-	doc, layerRaw, err := currentLayer(raw, in.Path, in.Layer, in.limits, 0, false)
+	doc, layerRaw, follow, err := currentLayer(raw, in.Path, in.Layer, in.limits, 0, false)
 	if err != nil {
 		return KeyPreview{}, err
 	}
@@ -179,7 +179,7 @@ func PreviewMailKeys(ctx context.Context, in KeyInspect) (KeyPreview, error) {
 	}
 	cb, wipePass := rememberPass(Callbacks{Passphrase: in.Passphrase})
 	defer wipePass()
-	keyDoc, cipher, used, openErr := decryptForTrial(ctx, lib, in.Request, cb, doc)
+	keyDoc, cipher, used, packetN, openErr := decryptForTrial(ctx, lib, in.Request, cb, doc, follow)
 	defer wipe(cipher)
 	var hits []keyHit
 	if in.Origin == "file" {
@@ -208,7 +208,7 @@ func PreviewMailKeys(ctx context.Context, in KeyInspect) (KeyPreview, error) {
 	if sealedTrial(openErr) {
 		trials = []SigTrial{{Index: 0, Outcome: TrialSealed, Candidate: -1}}
 	} else {
-		trials, cands, err = trialPrepared(ctx, lib, in.Request, cb, keyDoc, cipher, packets, cands, used)
+		trials, cands, err = trialPrepared(ctx, lib, in.Request, cb, keyDoc, cipher, packets, cands, used, packetN)
 		if err != nil {
 			return KeyPreview{}, err
 		}
@@ -264,7 +264,7 @@ func ApplyMailKeys(ctx context.Context, in KeyApply) (KeyApplyResult, error) {
 	if err := sameBindingMail(in.Binding, abs, raw, in.Layer); err != nil {
 		return KeyApplyResult{}, err
 	}
-	doc, layerRaw, err := currentLayer(raw, in.Path, in.Layer, in.limits, 0, false)
+	doc, layerRaw, follow, err := currentLayer(raw, in.Path, in.Layer, in.limits, 0, false)
 	if err != nil {
 		return KeyApplyResult{}, err
 	}
@@ -290,7 +290,7 @@ func ApplyMailKeys(ctx context.Context, in KeyApply) (KeyApplyResult, error) {
 	}
 	cb, wipePass := rememberPass(Callbacks{Passphrase: in.Passphrase})
 	defer wipePass()
-	if err := confirmTrial(ctx, lib, in.Request, cb, doc, packets, in.Selected); err != nil {
+	if err := confirmTrial(ctx, lib, in.Request, cb, doc, packets, in.Selected, follow); err != nil {
 		return KeyApplyResult{}, err
 	}
 	ringSHA, published, perr := publishPublic(ctx, lib, abs, in.Path, packets, views, in.Binding, in.beforePublish)
@@ -662,12 +662,14 @@ func retainTrialDoc(doc parsed) parsed {
 var errSealed = errors.New("sealed")
 
 // decryptForTrial opens a ciphertext with the same decrypt path as Process.
-// The returned document is the inner message when it is mail, otherwise the
-// outer document with its ciphertext removed from the signature inputs.
-// cipher is a copy of the encrypted bytes for a later isolated trial.
-func decryptForTrial(ctx context.Context, lib string, req Request, cb Callbacks, doc parsed) (parsed, []byte, string, error) {
+// follow is the layer path this stored document did not consume. Formal open
+// applies that path to the plaintext, and so does this trial. The returned
+// document is that selected message. cipher is the encrypted bytes, and
+// packetN is how many OpenPGP packet signatures the decrypt reported.
+// Keys and MIME signatures come only from the selected message.
+func decryptForTrial(ctx context.Context, lib string, req Request, cb Callbacks, doc parsed, follow []int) (parsed, []byte, string, int, error) {
 	if doc.cipher == nil {
-		return doc, nil, "", nil
+		return doc, nil, "", 0, nil
 	}
 	cipher := append([]byte(nil), doc.cipher...)
 	dec, err := decryptBlob(ctx, req, cb, lib, cipher)
@@ -677,40 +679,79 @@ func decryptForTrial(ctx context.Context, lib string, req Request, cb Callbacks,
 	if dec.used != nil {
 		used = dec.used.PrimaryFingerprint
 	}
+	packetN := len(dec.sigs)
 	if err != nil {
 		wipe(plain)
 		if errors.Is(err, context.Canceled) || errors.Is(err, ErrTooLarge) || errors.Is(err, ErrBadPassphrase) ||
 			errors.Is(err, ErrKeyring) || errors.Is(err, ErrKeyringTooLarge) || errors.Is(err, ErrMissingSecret) {
 			wipe(cipher)
-			return parsed{}, nil, "", err
+			return parsed{}, nil, "", 0, err
 		}
-		return parsed{}, cipher, used, errSealed
+		return parsed{}, cipher, used, 0, errSealed
 	}
 	defer wipe(plain)
 	if mailDocument(plain) {
-		inner, _, ierr := currentLayer(plain, "", nil, req.limits, 0, true)
+		inner, _, _, ierr := currentLayer(plain, "", follow, req.limits, 0, false)
+		if ierr != nil && follow != nil {
+			// The path names a message inside this plaintext. A sibling is not evidence.
+			wipe(cipher)
+			return parsed{}, nil, "", 0, ierr
+		}
 		if ierr == nil && (inner.signedEntity != nil || inner.inlineSign != nil || len(inner.attachments) > 0 || len(inner.headerBlock) > 0) {
 			// currentLayer's slices alias the plaintext. Copy them before wipe.
-			return retainTrialDoc(inner), cipher, used, nil
+			return retainTrialDoc(inner), cipher, used, packetN, nil
 		}
 	}
 	bare := doc
 	bare.cipher = nil
-	return bare, cipher, used, nil
+	return bare, cipher, used, packetN, nil
 }
 
-func trialPrepared(ctx context.Context, lib string, req Request, cb Callbacks, doc parsed, cipher, packets []byte, cands []KeyCandidate, used string) ([]SigTrial, []KeyCandidate, error) {
-	if doc.signedEntity != nil || doc.inlineSign != nil {
-		trials, cands, err := trialLayer(ctx, lib, doc, packets, cands)
+// trialPrepared checks every real signature formal open shows for this layer.
+// OpenPGP packet signatures come first, then MIME or inline signatures.
+// A missing key on one signature does not cancel a different signature that verified.
+func trialPrepared(ctx context.Context, lib string, req Request, cb Callbacks, doc parsed, cipher, packets []byte, cands []KeyCandidate, used string, packetN int) ([]SigTrial, []KeyCandidate, error) {
+	var trials []SigTrial
+	if packetN > 0 && len(cipher) > 0 {
+		packet, next, err := trialCipherSignature(ctx, lib, req, cb, doc, cipher, packets, cands, used)
 		if err != nil {
 			return nil, nil, err
 		}
-		return dropUnmatched(trials), cands, nil
+		cands = next
+		if len(packet) == 0 {
+			packet = make([]SigTrial, packetN)
+			for i := range packet {
+				packet[i] = SigTrial{Index: i, Outcome: TrialSealed, Candidate: -1}
+			}
+		}
+		trials = append(trials, packet...)
 	}
-	if len(cipher) > 0 {
-		return trialCipherSignature(ctx, lib, req, cb, doc, cipher, packets, cands, used)
+	if doc.signedEntity != nil || doc.inlineSign != nil {
+		mime, next, err := trialLayer(ctx, lib, doc, packets, cands)
+		if err != nil {
+			return nil, nil, err
+		}
+		cands = next
+		base := len(trials)
+		for i := range mime {
+			mime[i].Index = base + i
+		}
+		trials = append(trials, mime...)
 	}
-	return []SigTrial{{Index: 0, Outcome: TrialUnchecked, Candidate: -1}}, cands, nil
+	if len(trials) == 0 {
+		if len(cipher) > 0 {
+			got, next, err := trialCipherSignature(ctx, lib, req, cb, doc, cipher, packets, cands, used)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(got) > 0 {
+				return got, next, nil
+			}
+			cands = next
+		}
+		return []SigTrial{{Index: 0, Outcome: TrialUnchecked, Candidate: -1}}, cands, nil
+	}
+	return dropUnmatched(trials), cands, nil
 }
 
 func trialCipherSignature(ctx context.Context, lib string, req Request, cb Callbacks, doc parsed, cipher, packets []byte, cands []KeyCandidate, used string) ([]SigTrial, []KeyCandidate, error) {
@@ -769,7 +810,7 @@ func trialCipherSignature(ctx context.Context, lib string, req Request, cb Callb
 		return []SigTrial{{Index: 0, Outcome: TrialSealed, Candidate: -1}}, cands, nil
 	}
 	if len(outcome.Sigs) == 0 {
-		return []SigTrial{{Index: 0, Outcome: TrialUnchecked, Candidate: -1}}, cands, nil
+		return nil, cands, nil
 	}
 	from := mailboxAddrs(doc.header.From)
 	trials := make([]SigTrial, len(outcome.Sigs))
@@ -947,8 +988,8 @@ func selectedPackets(fp string, packets []byte, allowed []KeyAllow) error {
 	return fail(ErrKeyMaterial, "the selected public key did not trial-check this signature")
 }
 
-func confirmTrial(ctx context.Context, lib string, req Request, cb Callbacks, doc parsed, packets []byte, selected string) error {
-	keyDoc, cipher, used, openErr := decryptForTrial(ctx, lib, req, cb, doc)
+func confirmTrial(ctx context.Context, lib string, req Request, cb Callbacks, doc parsed, packets []byte, selected string, follow []int) error {
+	keyDoc, cipher, used, packetN, openErr := decryptForTrial(ctx, lib, req, cb, doc, follow)
 	defer wipe(cipher)
 	if openErr != nil {
 		if sealedTrial(openErr) {
@@ -970,7 +1011,7 @@ func confirmTrial(ctx context.Context, lib string, req Request, cb Callbacks, do
 		Subkeys:            append([]string(nil), views[0].Subkeys...),
 		Packets:            append([]byte(nil), packets...),
 	}}
-	trials, cands, err := trialPrepared(ctx, lib, req, cb, keyDoc, cipher, packets, cands, used)
+	trials, cands, err := trialPrepared(ctx, lib, req, cb, keyDoc, cipher, packets, cands, used, packetN)
 	for i := range cands {
 		wipe(cands[i].Packets)
 	}
@@ -1148,9 +1189,12 @@ func matchCandidate(cands []KeyCandidate, primary, signing string) int {
 	return -1
 }
 
-func currentLayer(raw []byte, path string, layer []int, limits *jobLimit, depth int, single bool) (parsed, []byte, error) {
+// currentLayer reads the stored message the same way Process does.
+// The third result is a layer path this document did not consume.
+// Formal open applies that path to plaintext decrypted from the document.
+func currentLayer(raw []byte, path string, layer []int, limits *jobLimit, depth int, single bool) (parsed, []byte, []int, error) {
 	if depth > maxMIMEDepth {
-		return parsed{}, nil, fail(ErrMalformed, "message nesting is too deep")
+		return parsed{}, nil, nil, fail(ErrMalformed, "message nesting is too deep")
 	}
 	if limits == nil {
 		limits = &jobLimit{}
@@ -1164,21 +1208,21 @@ func currentLayer(raw []byte, path string, layer []int, limits *jobLimit, depth 
 	} else if ext == ".eml" || ext == "" || ext == ".mime" {
 		doc, err = parseEMLDepth(raw, 0, tree, true)
 	} else {
-		return parsed{}, nil, fail(ErrFileType, "only EML and MSG are accepted")
+		return parsed{}, nil, nil, fail(ErrFileType, "only EML and MSG are accepted")
 	}
 	if err != nil {
-		return parsed{}, nil, err
+		return parsed{}, nil, nil, err
 	}
 	if doc.lossy != "" {
-		return parsed{}, nil, fail(ErrLossyMSG, doc.lossy)
+		return parsed{}, nil, nil, fail(ErrLossyMSG, doc.lossy)
 	}
 	if !single {
 		layers, lerr := layersOf(doc, raw, limits)
 		if lerr != nil {
-			return parsed{}, nil, lerr
+			return parsed{}, nil, nil, lerr
 		}
 		if layer == nil && len(layers) > 1 {
-			return parsed{}, nil, ErrChooseLayer
+			return parsed{}, nil, nil, ErrChooseLayer
 		}
 		if layer != nil && len(layers) > 0 {
 			picked := -1
@@ -1189,15 +1233,16 @@ func currentLayer(raw []byte, path string, layer []int, limits *jobLimit, depth 
 				}
 			}
 			if picked < 0 {
-				return parsed{}, nil, fail(ErrMalformed, "the selected layer does not exist")
+				return parsed{}, nil, nil, fail(ErrMalformed, "the selected layer does not exist")
 			}
+			// This document contained the choice, so the path is not left for plaintext.
 			return currentLayer(layers[picked].raw, "", nil, limits, depth+1, true)
 		}
 		if layer == nil && len(layers) == 1 && !bytes.Equal(layers[0].raw, raw) {
 			return currentLayer(layers[0].raw, "", nil, limits, depth+1, true)
 		}
 	}
-	return doc, raw, nil
+	return doc, raw, append([]int(nil), layer...), nil
 }
 
 func sameBindingMail(b KeyBinding, abs string, raw []byte, layer []int) error {
@@ -1246,7 +1291,7 @@ func publishPublic(ctx context.Context, lib, dir, mailPath string, packets []byt
 		if err := sameBindingMail(want, dir, raw, want.Layer); err != nil {
 			return err
 		}
-		_, layerRaw, err := currentLayer(raw, mailPath, want.Layer, nil, 0, false)
+		_, layerRaw, _, err := currentLayer(raw, mailPath, want.Layer, nil, 0, false)
 		if err != nil {
 			return err
 		}
