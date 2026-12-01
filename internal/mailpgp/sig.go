@@ -63,13 +63,26 @@ func classifySig(ms rnp.MailSig) SignatureStatus {
 			return SignatureExpiredKey
 		}
 	}
+	if hasSigCode(ms, sigFromFuture) {
+		return SignatureNotYetValid
+	}
 	if ms.Status == 0 || ms.Status == statusSigExpired {
 		return SignatureValid
 	}
 	if ms.Status == statusKeyNotFound {
 		return SignatureMissingKey
 	}
-	return SignatureInvalid
+	// An unrecognized librnp status stays unverified. It is not shown as valid.
+	return SignatureUnchecked
+}
+
+func hasSigCode(ms rnp.MailSig, want uint32) bool {
+	for _, code := range ms.Errors {
+		if code == want {
+			return true
+		}
+	}
+	return false
 }
 
 func cryptoOrHash(code uint32) bool {
@@ -89,12 +102,22 @@ func signatureFrom(ms rnp.MailSig) Signature {
 			exp = true
 		}
 	}
+	lifetime := false
+	future := false
 	for _, code := range ms.Errors {
-		if code == sigExpired || code == sigFromFuture {
-			exp = true
+		if code == sigExpired {
+			lifetime = true
+		}
+		if code == sigFromFuture {
+			future = true
 		}
 	}
-	if ms.Status == statusSigExpired {
+	if lifetime {
+		exp = true
+	}
+	// librnp uses the signature-expired status together with FROM_FUTURE
+	// for a signature whose creation time has not arrived. That is not expiry.
+	if ms.Status == statusSigExpired && !(future && !lifetime) {
 		exp = true
 	}
 	fp := ms.Fingerprint
@@ -112,8 +135,23 @@ func signatureFrom(ms rnp.MailSig) Signature {
 			Protected:          ms.Protected,
 		},
 		CreatedUnix:     uint64(ms.Created),
-		Algorithm:       ms.Hash,
+		Algorithm:       joinAlg(ms.Alg, ms.Hash),
 		SignatureExpiry: exp,
+	}
+}
+
+func joinAlg(pub, hash string) string {
+	pub = strings.TrimSpace(pub)
+	hash = strings.TrimSpace(hash)
+	switch {
+	case pub == "":
+		return hash
+	case hash == "":
+		return pub
+	case strings.EqualFold(pub, hash):
+		return hash
+	default:
+		return pub + " " + hash
 	}
 }
 

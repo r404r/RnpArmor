@@ -29,6 +29,7 @@ type MailSig struct {
 	Status       uint32
 	StatusText   string
 	Hash         string
+	Alg          string
 	Created      uint32
 	ExpireAfter  uint32
 	KeyID        string
@@ -340,8 +341,11 @@ func readRecipients(op uintptr) []MailRecipient {
 		return nil
 	}
 	var n uintptr
-	if bound.verRecipCount(op, &n) != 0 || n == 0 || n > 64 {
+	if bound.verRecipCount(op, &n) != 0 || n == 0 {
 		return nil
+	}
+	if n > maxMailRecipients {
+		return []MailRecipient{{KeyID: mailRecipientOverflow}}
 	}
 	out := make([]MailRecipient, 0, n)
 	for i := uintptr(0); i < n; i++ {
@@ -355,6 +359,21 @@ func readRecipients(op uintptr) []MailRecipient {
 		})
 	}
 	return out
+}
+
+const maxMailRecipients = 64
+
+// mailRecipientOverflow is an internal marker, not a key id.
+const mailRecipientOverflow = "*"
+
+func recipientOverflow(recips []MailRecipient) bool {
+	return len(recips) == 1 && recips[0].KeyID == mailRecipientOverflow
+}
+
+// RecipientListOverflow reports that the native recipient list is past the
+// supported count. The slice is not a real recipient list in that case.
+func RecipientListOverflow(recips []MailRecipient) bool {
+	return recipientOverflow(recips)
 }
 
 func takeRecipientString(fn func(uintptr, *uintptr) uint32, r uintptr) string {
@@ -415,6 +434,9 @@ func readMailSigs(op uintptr) []MailSig {
 			var h uintptr
 			if bound.verSigHandle(sig, &h) == 0 && h != 0 {
 				ms.Errors = signatureErrors(h)
+				if bound.sigAlg != nil && bound.sigAlg(h, &p) == 0 {
+					ms.Alg = takeAllocatedCString(p)
+				}
 				if bound.sigKeyID != nil && bound.sigKeyID(h, &p) == 0 {
 					ms.KeyID = takeAllocatedCString(p)
 				}
@@ -550,7 +572,11 @@ func (s *Session) MailPacketRecipients(ctx context.Context, data []byte) ([]Mail
 		}
 		js := takeAllocatedCString(p)
 		seen := map[string]bool{}
-		for _, m := range packetKeyID.FindAllStringSubmatch(js, 32) {
+		matches := packetKeyID.FindAllStringSubmatch(js, maxMailRecipients+1)
+		if len(matches) > maxMailRecipients {
+			return ErrTooLarge
+		}
+		for _, m := range matches {
 			id := strings.ToUpper(m[1])
 			if seen[id] {
 				continue

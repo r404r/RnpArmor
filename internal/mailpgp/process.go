@@ -298,7 +298,7 @@ type decrypted struct {
 
 func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data, sig []byte) (verified, error) {
 	var out verified
-	ring, err := openRing(ctx, lib, req.Workspace)
+	ring, _, err := openRing(ctx, lib, req.Workspace)
 	if err != nil {
 		return out, err
 	}
@@ -328,16 +328,22 @@ func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data
 
 func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, data []byte) (decrypted, error) {
 	var out decrypted
-	ring, err := openRing(ctx, lib, req.Workspace)
+	ring, secretUnreadable, err := openRing(ctx, lib, req.Workspace)
 	if err != nil {
 		return out, err
 	}
 	defer ring.Close()
+	if secretUnreadable {
+		return out, fail(ErrKeyring, "secret key ring cannot be read")
+	}
 	keys, err := ring.ListKeys(ctx)
 	if err != nil {
 		return out, err
 	}
-	recips, _ := ring.MailPacketRecipients(ctx, data)
+	recips, rerr := ring.MailPacketRecipients(ctx, data)
+	if errors.Is(rerr, rnp.ErrTooLarge) || rnp.RecipientListOverflow(recips) {
+		return out, ErrTooLarge
+	}
 	out.recipients = enrichRecipients(recips, keys)
 	cands := matchSecrets(keys, recips)
 	out.candidates = candidateKeys(keys)
@@ -349,14 +355,29 @@ func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, dat
 			if oerr == nil {
 				_, _ = probe.ImportKeys(ctx, pub)
 				oc, _ := probe.MailOpen(ctx, data)
+				if rnp.RecipientListOverflow(oc.Recipients) {
+					oc.Wipe()
+					probe.Close()
+					wipe(pub)
+					return out, ErrTooLarge
+				}
 				if len(oc.Recipients) > 0 {
-					out.recipients = enrichRecipients(mergeRecips(recips, oc.Recipients), keys)
+					recips = mergeRecips(recips, oc.Recipients)
+					out.recipients = enrichRecipients(recips, keys)
+					cands = matchSecrets(keys, recips)
 				}
 				oc.Wipe()
 				probe.Close()
 			}
 			wipe(pub)
 		}
+	}
+	if len(cands) == 0 {
+		if sel, ok := selectedSecret(keys, req.SelectedFingerprint); ok {
+			cands = []candidate{sel}
+		}
+	}
+	if len(cands) == 0 {
 		return out, ErrMissingSecret
 	}
 	order := orderCandidates(cands, req)
@@ -476,6 +497,46 @@ type candidate struct {
 	match     bool
 }
 
+func selectedSecret(keys []rnp.KeySummary, fp string) (candidate, bool) {
+	want := normFP(fp)
+	if want == "" {
+		return candidate{}, false
+	}
+	for _, primary := range keys {
+		if !hasSecret(primary) {
+			continue
+		}
+		c := candidate{
+			primaryFP: primary.Fingerprint,
+			protected: primary.IsProtected,
+			match:     true,
+			key: Key{
+				PacketID:           strings.ToUpper(primary.KeyID),
+				Fingerprint:        strings.ToUpper(primary.Fingerprint),
+				PrimaryFingerprint: strings.ToUpper(primary.Fingerprint),
+				PrimaryKeyID:       strings.ToUpper(primary.KeyID),
+				UserID:             primary.PrimaryUID,
+				Protected:          primary.IsProtected,
+			},
+		}
+		if normFP(primary.Fingerprint) == want || normFP(primary.KeyID) == want {
+			return c, true
+		}
+		for _, sub := range primary.Subkeys {
+			if normFP(sub.Fingerprint) == want || normFP(sub.KeyID) == want {
+				c.key.PacketID = strings.ToUpper(sub.KeyID)
+				c.key.Fingerprint = strings.ToUpper(sub.Fingerprint)
+				if sub.IsProtected {
+					c.protected = true
+					c.key.Protected = true
+				}
+				return c, true
+			}
+		}
+	}
+	return candidate{}, false
+}
+
 func matchSecrets(keys []rnp.KeySummary, recips []rnp.MailRecipient) []candidate {
 	var out []candidate
 	ids := false
@@ -559,7 +620,7 @@ func orderCandidates(cands []candidate, req Request) []candidate {
 	if selected != "" {
 		var hit []candidate
 		for _, c := range cands {
-			if normFP(c.primaryFP) == selected || normFP(c.key.Fingerprint) == selected || normFP(c.key.PrimaryFingerprint) == selected {
+			if normFP(c.primaryFP) == selected || normFP(c.key.Fingerprint) == selected || normFP(c.key.PrimaryFingerprint) == selected || normFP(c.key.PacketID) == selected || normFP(c.key.PrimaryKeyID) == selected {
 				hit = append(hit, c)
 			}
 		}
@@ -677,23 +738,90 @@ func fillKey(k *Key, keys []rnp.KeySummary) {
 	}
 }
 
-func openRing(ctx context.Context, lib, workspace string) (*rnp.Session, error) {
+func openRing(ctx context.Context, lib, workspace string) (*rnp.Session, bool, error) {
 	s, err := rnp.OpenOptionalPass(lib, nil)
 	if err != nil {
-		return nil, fail(ErrFileType, "library could not be opened")
+		return nil, false, fail(ErrFileType, "library could not be opened")
 	}
 	if strings.TrimSpace(workspace) == "" {
-		return s, nil
+		return s, false, nil
 	}
 	if !filepath.IsAbs(workspace) {
 		s.Close()
-		return nil, fail(ErrFileType, "workspace path must be absolute")
+		return nil, false, fail(ErrFileType, "workspace path must be absolute")
 	}
-	if err := s.LoadFrom(ctx, workspace); err != nil {
+	secretUnreadable, err := loadMailRings(ctx, s, workspace)
+	if err != nil {
 		s.Close()
-		return nil, fail(ErrMalformed, "workspace could not be read")
+		return nil, false, err
 	}
-	return s, nil
+	return s, secretUnreadable, nil
+}
+
+// loadMailRings reads pubring.gpg and secring.gpg with the existing
+// regular-file limit of 32 MiB each. A directory with neither file is an
+// empty ring. A ring file that exists but cannot be read is ErrKeyring,
+// except a bad secret ring beside a readable public ring: verification can
+// continue and decryption reports the secret ring.
+func loadMailRings(ctx context.Context, s *rnp.Session, dir string) (bool, error) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false, fail(ErrKeyring, "workspace is not a key ring directory")
+	}
+	pubPath := filepath.Join(dir, "pubring.gpg")
+	secPath := filepath.Join(dir, "secring.gpg")
+	_, pubErr := os.Lstat(pubPath)
+	_, secErr := os.Lstat(secPath)
+	if pubErr != nil && !os.IsNotExist(pubErr) {
+		return false, fail(ErrKeyring, "public key ring cannot be read")
+	}
+	if secErr != nil && !os.IsNotExist(secErr) {
+		return false, fail(ErrKeyring, "secret key ring cannot be read")
+	}
+	pubExists := pubErr == nil
+	secExists := secErr == nil
+	if !pubExists && !secExists {
+		return false, nil
+	}
+	pubOK := false
+	if pubExists {
+		b, rerr := rnp.ReadRegularLimited(pubPath)
+		if rerr != nil {
+			if errors.Is(rerr, rnp.ErrTooLarge) {
+				return false, ErrTooLarge
+			}
+			return false, fail(ErrKeyring, "public key ring cannot be read")
+		}
+		if _, ierr := s.ImportKeys(ctx, b); ierr != nil {
+			wipe(b)
+			return false, fail(ErrKeyring, "public key ring cannot be read")
+		}
+		wipe(b)
+		pubOK = true
+	}
+	if !secExists {
+		return false, nil
+	}
+	b, rerr := rnp.ReadRegularLimited(secPath)
+	if rerr != nil || len(b) == 0 {
+		wipe(b)
+		if errors.Is(rerr, rnp.ErrTooLarge) {
+			return false, ErrTooLarge
+		}
+		if pubOK {
+			return true, nil
+		}
+		return false, fail(ErrKeyring, "secret key ring cannot be read")
+	}
+	if _, ierr := s.ImportKeys(ctx, b); ierr != nil {
+		wipe(b)
+		if pubOK {
+			return true, nil
+		}
+		return false, fail(ErrKeyring, "secret key ring cannot be read")
+	}
+	wipe(b)
+	return false, nil
 }
 
 func libraryPath(p string) (string, error) {

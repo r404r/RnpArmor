@@ -137,6 +137,7 @@ type api struct {
 	sigSign        func(sig uintptr) uint32
 	sigDestroy     func(sig uintptr) uint32
 	sigType        func(sig uintptr, typ *uintptr) uint32
+	sigAlg         func(sig uintptr, alg *uintptr) uint32
 	sigCreated     func(sig uintptr, ts *uint32) uint32
 	sigFprint      func(sig uintptr, fp *uintptr) uint32
 	sigKeyID       func(sig uintptr, id *uintptr) uint32
@@ -289,6 +290,7 @@ func bind(handle uintptr) error {
 		reg(&bound.sigSign, "rnp_key_signature_sign")
 		reg(&bound.sigDestroy, "rnp_signature_handle_destroy")
 		reg(&bound.sigType, "rnp_signature_get_type")
+		reg(&bound.sigAlg, "rnp_signature_get_alg")
 		reg(&bound.sigCreated, "rnp_signature_get_creation")
 		reg(&bound.sigFprint, "rnp_signature_get_key_fprint")
 		reg(&bound.sigKeyID, "rnp_signature_get_keyid")

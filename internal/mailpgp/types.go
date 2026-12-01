@@ -32,6 +32,9 @@ const (
 	SignatureExpiredKey SignatureStatus = "expired-key"
 	SignatureRevokedKey SignatureStatus = "revoked-key"
 	SignatureUnchecked  SignatureStatus = "unchecked"
+	// SignatureNotYetValid is a signature whose creation time is still in the future.
+	// It is not a valid signature and not a signature-expiry flag.
+	SignatureNotYetValid SignatureStatus = "not-yet-valid"
 )
 
 type Header struct {
@@ -114,6 +117,9 @@ const (
 	ErrBadPassphrase ErrorCode = "bad-passphrase"
 	ErrDecrypt       ErrorCode = "decrypt"
 	ErrChooseLayer   ErrorCode = "choose-layer"
+	// ErrKeyring means a key ring file exists but cannot be read.
+	// An empty workspace is not this error.
+	ErrKeyring ErrorCode = "keyring"
 )
 
 func (e ErrorCode) Error() string { return string(e) }
