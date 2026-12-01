@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 	"strings"
 	"unicode/utf16"
 
+	"github.com/r404r/RnpArmor/internal/rnp"
 	"github.com/richardlehane/mscfb"
 )
 
@@ -181,7 +183,10 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		}
 		atts = append(atts, *at)
 	}
-	doc = applyMSGAttachments(doc, props, atts)
+	doc, err = applyMSGAttachments(doc, props, atts, job)
+	if err != nil {
+		return doc, err
+	}
 	for _, key := range embOrder {
 		ed := embedded[key]
 		raw := mimeFromEmbedded(ed)
@@ -199,7 +204,7 @@ type embeddedMSG struct {
 	order  []string
 }
 
-func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) parsed {
+func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach, job *jobLimit) (parsed, error) {
 	display := propBytes(props, "1000")
 	html := propBytes(props, "1013")
 	if looksLikeClearSign(display) {
@@ -223,7 +228,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 			}
 			continue
 		}
-		if strings.EqualFold(at.name, gpgOLOriginal) && looksLikeOpenPGP(at.data) && !onlyDetachedSig(at.data) {
+		if strings.EqualFold(at.name, gpgOLOriginal) && rnp.EncryptedMessage(at.data) && !onlyDetachedSig(at.data) {
 			cipher = at.data
 			continue
 		}
@@ -261,7 +266,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 			if !at.methodKnown || at.method != 1 || strings.EqualFold(at.name, gpgOLMIME) {
 				continue
 			}
-			if looksLikeOpenPGP(at.data) && !onlyDetachedSig(at.data) && bytes.HasPrefix(bytes.ToUpper(bytes.TrimSpace(at.data)), []byte("-----BEGIN PGP")) {
+			if rnp.EncryptedMessage(at.data) && !onlyDetachedSig(at.data) {
 				cipher = at.data
 				break
 			}
@@ -269,18 +274,34 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	}
 	if unproven && cipher == nil && signed == nil {
 		doc.lossy = "cannot losslessly verify this MSG; the original signed bytes are missing; save the message as EML"
-		return doc
+		return doc, nil
 	}
 	if cipher != nil {
+		// Files beside the ciphertext are not covered by the inner signature.
+		// They stay on the outer message. The ciphertext is its own layer.
+		if len(rest) > 0 {
+			subj := doc.header.Subject
+			doc.nested = append(doc.nested, nestedMsg{raw: encryptedMIME(cipher), subject: subj})
+			if len(display) > 0 {
+				doc.body = display
+			}
+			doc.attachments = append(doc.attachments, attachmentsFrom(rest)...)
+			return doc, nil
+		}
 		doc.cipher = cipher
-		doc.attachments = append(doc.attachments, attachmentsFrom(rest)...)
-		return doc
+		return doc, nil
 	}
 	if signed != nil && len(display) == 0 && len(html) == 0 && doc.inlineSign == nil && len(rest) == 0 {
-		inner, err := parseEML(signed)
+		if job == nil {
+			job = &jobLimit{}
+		}
+		inner, err := parseEMLDepth(signed, 0, &mimeTree{job: job}, true)
+		if errors.Is(err, ErrTooLarge) {
+			return doc, err
+		}
 		if err != nil {
 			doc.lossy = "signed MSG attachment is not a readable MIME entity"
-			return doc
+			return doc, nil
 		}
 		if doc.header.Subject == "" {
 			doc.header = inner.header
@@ -293,7 +314,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 		doc.html = inner.html
 		doc.attachments = inner.attachments
 		doc.nested = inner.nested
-		return doc
+		return doc, nil
 	}
 	if signed != nil {
 		name := signedName
@@ -305,7 +326,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	}
 	if detached != nil && signed == nil && cipher == nil && doc.inlineSign == nil {
 		doc.lossy = "cannot losslessly verify this MSG; the original signed bytes are missing; save the message as EML"
-		return doc
+		return doc, nil
 	}
 	if len(display) > 0 {
 		doc.body = display
@@ -320,7 +341,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 		doc.html = html
 	}
 	doc.attachments = append(doc.attachments, attachmentsFrom(rest)...)
-	return doc
+	return doc, nil
 }
 
 func attachmentsFrom(atts []msgAttach) []Attachment {
@@ -358,7 +379,55 @@ func pgpOctetCipher(at msgAttach) bool {
 	if mediaOnly(at.mime) != "application/octet-stream" {
 		return false
 	}
-	return looksLikeOpenPGP(at.data) && !onlyDetachedSig(at.data)
+	return rnp.EncryptedMessage(at.data) && !onlyDetachedSig(at.data)
+}
+
+// encryptedMIME wraps one ciphertext as multipart/encrypted so an outer MSG
+// can keep sibling attachments on a different layer.
+func encryptedMIME(cipher []byte) []byte {
+	boundary := "bRnpArmorMsgEnc"
+	for bytes.Contains(cipher, []byte(boundary)) {
+		boundary += "Z"
+	}
+	trim := bytes.TrimSpace(cipher)
+	var payload []byte
+	if bytes.HasPrefix(bytes.ToUpper(trim), []byte("-----BEGIN PGP MESSAGE-----")) {
+		payload = append(append([]byte{}, trim...), '\r', '\n')
+	} else {
+		payload = foldBase64(cipher)
+	}
+	var b bytes.Buffer
+	b.WriteString("MIME-Version: 1.0\r\nContent-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=")
+	b.WriteString(boundary)
+	b.WriteString("\r\n\r\n--")
+	b.WriteString(boundary)
+	b.WriteString("\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n--")
+	b.WriteString(boundary)
+	b.WriteString("\r\nContent-Type: application/octet-stream\r\n")
+	if bytes.HasPrefix(bytes.ToUpper(trim), []byte("-----BEGIN PGP MESSAGE-----")) {
+		b.WriteString("Content-Transfer-Encoding: 7bit\r\n\r\n")
+	} else {
+		b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+	}
+	b.Write(payload)
+	b.WriteString("--")
+	b.WriteString(boundary)
+	b.WriteString("--\r\n")
+	return b.Bytes()
+}
+
+func foldBase64(data []byte) []byte {
+	enc := base64.StdEncoding.EncodeToString(data)
+	out := make([]byte, 0, len(enc)+len(enc)/76*2+2)
+	for i := 0; i < len(enc); i += 76 {
+		j := i + 76
+		if j > len(enc) {
+			j = len(enc)
+		}
+		out = append(out, enc[i:j]...)
+		out = append(out, '\r', '\n')
+	}
+	return out
 }
 
 func neededMSGStream(name string, root, attach bool) bool {

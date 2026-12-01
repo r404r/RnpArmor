@@ -11,17 +11,23 @@ import (
 	"net/textproto"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/r404r/RnpArmor/internal/rnp"
 )
 
 const maxMIMEParts = 64
 const maxMIMEDepth = 8
 const maxMIMENodes = 512
 
-// jobLimit is the decoded-byte budget for one Process call.
-// Nested containers share it. A fresh parse tree does not reset it.
+// jobLimit is the budget for one Process call.
+// decoded counts presentable body and attachment bytes.
+// transport counts armored ciphertext that is replaced by a later decrypt.
+// The two counters are not added together. Nested containers share both.
+// A fresh parse tree does not reset them.
 type jobLimit struct {
-	decoded int
-	streams int
+	decoded   int
+	transport int
+	streams   int
 }
 
 func (j *jobLimit) addDecoded(n int) error {
@@ -32,6 +38,17 @@ func (j *jobLimit) addDecoded(n int) error {
 		return ErrTooLarge
 	}
 	j.decoded += n
+	return nil
+}
+
+func (j *jobLimit) addTransport(n int) error {
+	if j == nil || n == 0 {
+		return nil
+	}
+	if n < 0 || j.transport > maxMailBytes || n > maxMailBytes-j.transport {
+		return ErrTooLarge
+	}
+	j.transport += n
 	return nil
 }
 
@@ -152,13 +169,27 @@ func parseEMLDepth(raw []byte, depth int, tree *mimeTree, top bool) (parsed, err
 		if err != nil {
 			return doc, fail(ErrMalformed, "transfer encoding cannot be decoded")
 		}
+		dispType, _, _ := mime.ParseMediaType(hdr.Get("Content-Disposition"))
+		// Inline PGP MESSAGE armor is transport. Its presentable plaintext is
+		// charged later, on the decrypted document, and the two are not summed.
+		// Clearsigned text stays on the decoded budget.
+		if !strings.EqualFold(dispType, "attachment") && media != "text/html" && pgpMessageArmor(decoded) {
+			if err := tree.job.addTransport(len(decoded)); err != nil {
+				if owned {
+					wipe(decoded)
+				}
+				return doc, err
+			}
+			armed := parseArmorBody(decoded)
+			armed.header = doc.header
+			return armed, nil
+		}
 		if err := tree.job.addDecoded(len(decoded)); err != nil {
 			if owned {
 				wipe(decoded)
 			}
 			return doc, err
 		}
-		dispType, _, _ := mime.ParseMediaType(hdr.Get("Content-Disposition"))
 		if strings.EqualFold(dispType, "attachment") {
 			name := fileName(hdr, params)
 			if name == "" {
@@ -254,10 +285,10 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 				continue
 			}
 			trim := bytes.TrimSpace(payload)
-			if bytes.HasPrefix(bytes.ToLower(trim), []byte("version:")) && !looksLikeOpenPGP(trim) {
+			if bytes.HasPrefix(bytes.ToLower(trim), []byte("version:")) && !rnp.EncryptedMessage(trim) {
 				continue
 			}
-			if looksLikeOpenPGP(trim) || len(trim) > 0 {
+			if rnp.EncryptedMessage(trim) {
 				cipherPart = p
 			}
 		}
@@ -265,7 +296,7 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 		if perr != nil {
 			return doc, perr
 		}
-		if !looksLikeOpenPGP(bytes.TrimSpace(payload)) {
+		if !rnp.EncryptedMessage(bytes.TrimSpace(payload)) {
 			return doc, fail(ErrMalformed, "encrypted message has no OpenPGP payload")
 		}
 		doc.cipher = payload
@@ -785,6 +816,11 @@ func looksLikeArmor(b []byte) bool {
 	return bytes.HasPrefix(t, []byte("-----BEGIN PGP"))
 }
 
+func pgpMessageArmor(b []byte) bool {
+	t := bytes.ToUpper(bytes.TrimSpace(b))
+	return bytes.HasPrefix(t, []byte("-----BEGIN PGP MESSAGE-----"))
+}
+
 func looksLikeOpenPGP(b []byte) bool {
 	t := bytes.TrimSpace(b)
 	if len(t) == 0 {
@@ -793,7 +829,7 @@ func looksLikeOpenPGP(b []byte) bool {
 	if bytes.HasPrefix(bytes.ToUpper(t), []byte("-----BEGIN PGP")) {
 		return true
 	}
-	return t[0]&0x80 != 0
+	return rnp.EncryptedMessage(t)
 }
 
 func onlyDetachedSig(b []byte) bool {

@@ -768,6 +768,109 @@ func completePacketPrefix(raw []byte, limit int) []byte {
 	return raw[:end]
 }
 
+// EncryptedMessage reports whether data is framed as an OpenPGP encrypted
+// message. A PGP MESSAGE armor header is accepted only when the dearmored
+// prefix has the same shape. The check uses the bounded packet parser above.
+// It does not decrypt, and a high bit alone is not ciphertext.
+func EncryptedMessage(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	if armoredPrefix(data) {
+		if !armoredEncryptedHeader(data) {
+			return false
+		}
+		raw := dearmorPrefix(data, 64<<10)
+		if len(raw) == 0 {
+			return false
+		}
+		ok := encryptedPacketPrefix(raw)
+		wipe(raw)
+		return ok
+	}
+	return encryptedPacketPrefix(data)
+}
+
+func armoredEncryptedHeader(data []byte) bool {
+	i := 0
+	for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
+		i++
+		if i > 64 {
+			return false
+		}
+	}
+	const begin = "-----BEGIN PGP MESSAGE-----"
+	return i+len(begin) <= len(data) && string(data[i:i+len(begin)]) == begin
+}
+
+// encryptedPacketPrefix requires a session-key packet (PKESK or SKESK) and
+// then an encrypted-data packet, or a partial-length body after the session
+// key. Marker packets may precede the session key. Other tags, including a
+// JPEG, a public key, a literal, and a signature, are rejected.
+func encryptedPacketPrefix(raw []byte) bool {
+	const limit = 64 << 10
+	sawSession := false
+	end := 0
+	for n := 0; n < maxMailRecipients+2 && end < len(raw) && end < limit; n++ {
+		hdr, body, stop, ok := packetFrame(raw, end)
+		if !ok {
+			return false
+		}
+		tag := packetTag(raw[end])
+		if stop {
+			return sawSession && encryptedDataTag(tag)
+		}
+		if hdr <= 0 || end+hdr > len(raw) {
+			return false
+		}
+		if !sawSession && tag == 10 {
+			if !packetFits(raw, end, hdr, body, limit) {
+				return false
+			}
+			end += hdr + body
+			continue
+		}
+		if tag == 1 || tag == 3 {
+			if end+hdr >= len(raw) {
+				return false
+			}
+			ver := raw[end+hdr]
+			if ver != 3 && ver != 4 && ver != 6 {
+				return false
+			}
+			if !packetFits(raw, end, hdr, body, limit) {
+				return false
+			}
+			sawSession = true
+			end += hdr + body
+			continue
+		}
+		if sawSession && encryptedDataTag(tag) {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func packetFits(raw []byte, end, hdr, body, limit int) bool {
+	if body < 0 || hdr > len(raw)-end || body > len(raw)-end-hdr {
+		return false
+	}
+	return end+hdr+body <= limit
+}
+
+func packetTag(b0 byte) int {
+	if b0&0x40 != 0 {
+		return int(b0 & 0x3f)
+	}
+	return int((b0 & 0x3c) >> 2)
+}
+
+func encryptedDataTag(tag int) bool {
+	return tag == 9 || tag == 18 || tag == 20
+}
+
 func packetFrame(raw []byte, i int) (hdr, body int, stop, ok bool) {
 	if i >= len(raw) {
 		return 0, 0, false, false

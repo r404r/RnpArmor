@@ -77,7 +77,8 @@ type Request struct {
 	Path, Workspace, LibraryPath string
 	DefaultFingerprint           string
 	SelectedFingerprint          string
-	// limits is the job-wide decoded-byte budget for one Process call.
+	// limits is the job-wide budget for one Process call.
+	// Transport armor and presentable bytes are counted apart.
 	limits *jobLimit
 	Layer  []int
 }

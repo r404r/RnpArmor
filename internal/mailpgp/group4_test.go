@@ -270,21 +270,41 @@ func TestMSGEncryptedTwoParts(t *testing.T) {
 	}
 	version := msgPart{"application/pgp-encrypted", "version.txt", []byte("Version: 1\r\n")}
 	octet := msgPart{"application/octet-stream", "encrypted.pgp", cipher}
-	note := msgPart{"text/plain", "note.txt", []byte("ordinary-note")}
-	path := writeFile(t, "pair.msg", msgWithParts("pair-subject", "Conversion display placeholder.", []msgPart{version, octet, note}))
-	res, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	bare := writeFile(t, "bare.msg", msgWithParts("pair-subject", "Conversion display placeholder.", []msgPart{version, octet}))
+	res, err := Process(ctx, Request{Path: bare, Workspace: dir, LibraryPath: lib}, Callbacks{})
 	if err != nil || res.Protection != ProtectionEncrypted || !bytes.Contains(res.PlainText, []byte("two-part-secret")) || bytes.Contains(res.PlainText, []byte("placeholder")) {
-		t.Fatalf("pair %v prot %s body %q atts %v", err, res.Protection, res.PlainText, names(res))
-	}
-	if !hasAttText(res, "note.txt", "ordinary-note") {
-		t.Fatalf("pair atts %v", names(res))
+		t.Fatalf("bare %v prot %s body %q atts %v", err, res.Protection, res.PlainText, names(res))
 	}
 	for _, name := range names(res) {
 		if name == "version.txt" || name == "encrypted.pgp" {
-			t.Fatalf("pair kept a protocol part %v", names(res))
+			t.Fatalf("bare kept a protocol part %v", names(res))
 		}
 	}
 	res.Clear()
+
+	note := msgPart{"text/plain", "note.txt", []byte("ordinary-note")}
+	path := writeFile(t, "pair.msg", msgWithParts("pair-subject", "Conversion display placeholder.", []msgPart{version, octet, note}))
+	res, err = Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrChooseLayer) || len(res.Layers) != 2 {
+		t.Fatalf("pair choose %v layers %+v", err, res.Layers)
+	}
+	encLayer := layerByProtection(t, res.Layers, ProtectionEncrypted)
+	plainLayer := layerByProtection(t, res.Layers, ProtectionPlain)
+	inner, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: encLayer.Path}, Callbacks{})
+	if err != nil || inner.Protection != ProtectionEncrypted || !bytes.Contains(inner.PlainText, []byte("two-part-secret")) || bytes.Contains(inner.PlainText, []byte("placeholder")) || hasAttText(inner, "note.txt", "ordinary-note") {
+		t.Fatalf("pair inner %v prot %s body %q atts %v", err, inner.Protection, inner.PlainText, names(inner))
+	}
+	for _, name := range names(inner) {
+		if name == "version.txt" || name == "encrypted.pgp" || name == "note.txt" {
+			t.Fatalf("pair inner kept %s in %v", name, names(inner))
+		}
+	}
+	outer, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: plainLayer.Path}, Callbacks{})
+	if err != nil || outer.Protection != ProtectionPlain || len(outer.Signatures) != 0 || !hasAttText(outer, "note.txt", "ordinary-note") || bytes.Contains(outer.PlainText, []byte("two-part-secret")) || !bytes.Contains(outer.PlainText, []byte("placeholder")) {
+		t.Fatalf("pair outer %v prot %s sig %d body %q atts %v", err, outer.Protection, len(outer.Signatures), outer.PlainText, names(outer))
+	}
+	inner.Clear()
+	outer.Clear()
 
 	plainPath := writeFile(t, "control-only.msg", msgWithParts("pair-subject", "Conversion display placeholder.", []msgPart{
 		version, {"text/plain", "note.txt", []byte("ordinary-note")},
@@ -364,6 +384,17 @@ func TestOversizedSecretDoesNotBlockVerify(t *testing.T) {
 		t.Fatalf("public ring %v plain %d", err, len(pubRes.PlainText))
 	}
 	pubRes.Clear()
+}
+
+func layerByProtection(t *testing.T, layers []Layer, want Protection) Layer {
+	t.Helper()
+	for _, layer := range layers {
+		if layer.Protection == want {
+			return layer
+		}
+	}
+	t.Fatalf("no %s layer in %+v", want, layers)
+	return Layer{}
 }
 
 func splitLayers(t *testing.T, layers []Layer) (signed, plain Layer) {
