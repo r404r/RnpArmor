@@ -50,6 +50,23 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 	if err := json.Unmarshal(payload, &wr); err != nil {
 		return fail(ErrMalformed, "worker request cannot be read")
 	}
+	defer func() {
+		wipe(wr.File)
+		wipe(wr.Packets)
+	}()
+	switch wr.Op {
+	case "", "process":
+		return serveProcess(r, w, wr)
+	case "key-preview":
+		return serveKeyPreview(r, w, wr)
+	case "key-apply":
+		return serveKeyApply(r, w, wr)
+	default:
+		return writeWorkerCode(w, fail(ErrMalformed, "worker operation is unknown"))
+	}
+}
+
+func serveProcess(r io.Reader, w io.Writer, wr workerRequest) error {
 	res, err := Process(context.Background(), Request{
 		Path:                wr.Path,
 		Workspace:           wr.Workspace,
@@ -57,6 +74,8 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 		DefaultFingerprint:  wr.Default,
 		SelectedFingerprint: wr.Selected,
 		Layer:               wr.Layer,
+		SourceSHA:           wr.SourceSHA,
+		LayerSHA:            wr.LayerSHA,
 	}, Callbacks{
 		Progress: func(p Progress) {
 			b, merr := json.Marshal(p)
@@ -163,6 +182,7 @@ func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Resu
 	body, err := json.Marshal(workerRequest{
 		Path: req.Path, Workspace: req.Workspace, Library: req.LibraryPath,
 		Default: req.DefaultFingerprint, Selected: req.SelectedFingerprint, Layer: req.Layer,
+		SourceSHA: req.SourceSHA, LayerSHA: req.LayerSHA,
 	})
 	if err != nil {
 		return Result{}, err
@@ -286,12 +306,21 @@ func discardFrame(typ byte, payload []byte) {
 }
 
 type workerRequest struct {
-	Path      string `json:"path"`
-	Workspace string `json:"workspace"`
-	Library   string `json:"library"`
-	Default   string `json:"default_fingerprint"`
-	Selected  string `json:"selected_fingerprint"`
-	Layer     []int  `json:"layer,omitempty"`
+	Op        string      `json:"op,omitempty"`
+	Path      string      `json:"path"`
+	Workspace string      `json:"workspace"`
+	Library   string      `json:"library"`
+	Default   string      `json:"default_fingerprint"`
+	Selected  string      `json:"selected_fingerprint"`
+	Layer     []int       `json:"layer,omitempty"`
+	Origin    string      `json:"origin,omitempty"`
+	FilePath  string      `json:"file_path,omitempty"`
+	File      []byte      `json:"file,omitempty"`
+	Packets   []byte      `json:"packets,omitempty"`
+	Binding   *KeyBinding `json:"binding,omitempty"`
+	SourceSHA string      `json:"source_sha,omitempty"`
+	LayerSHA  string      `json:"layer_sha,omitempty"`
+	Chosen    string      `json:"chosen_key,omitempty"`
 }
 
 type workerError struct {
@@ -315,6 +344,8 @@ type wireResult struct {
 	Candidates  []Key       `json:"candidates,omitempty"`
 	UsedKey     *Key        `json:"used_key,omitempty"`
 	Layers      []Layer     `json:"layers"`
+	SourceSHA   string      `json:"source_sha,omitempty"`
+	LayerSHA    string      `json:"layer_sha,omitempty"`
 }
 
 type wireAtt struct {
@@ -329,6 +360,8 @@ func marshalResult(res Result) ([]byte, error) {
 		Recipients: res.Recipients, Candidates: res.Candidates, UsedKey: res.UsedKey, Layers: res.Layers,
 		PlainText: res.PlainText,
 		HTML:      res.HTML,
+		SourceSHA: res.SourceSHA,
+		LayerSHA:  res.LayerSHA,
 	}
 	if len(res.Attachments) > 0 {
 		w.Attachments = make([]wireAtt, len(res.Attachments))
@@ -349,6 +382,8 @@ func unmarshalResult(b []byte) (Result, error) {
 		Recipients: w.Recipients, Candidates: w.Candidates, UsedKey: w.UsedKey, Layers: w.Layers,
 		PlainText: w.PlainText,
 		HTML:      w.HTML,
+		SourceSHA: w.SourceSHA,
+		LayerSHA:  w.LayerSHA,
 	}
 	for _, at := range w.Attachments {
 		res.Attachments = append(res.Attachments, Attachment{Name: at.Name, MediaType: at.MediaType, Bytes: at.Bytes})
@@ -421,6 +456,7 @@ func publicCode(err error) ErrorCode {
 	for _, code := range []ErrorCode{
 		ErrFileType, ErrMalformed, ErrTooLarge, ErrLossyMSG,
 		ErrMissingSecret, ErrBadPassphrase, ErrDecrypt, ErrChooseLayer, ErrKeyring, ErrKeyringTooLarge,
+		ErrNoPublicKey, ErrKeyMaterial, ErrKeyStale, ErrSourceChanged,
 	} {
 		if errors.Is(err, code) {
 			return code

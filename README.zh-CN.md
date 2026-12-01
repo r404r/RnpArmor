@@ -12,7 +12,7 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
-在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。邮件指南说明了怎样查看验签结果和保存附件。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
 
 ## 界面截图
 
@@ -393,6 +393,7 @@ Windows 依赖准备支持两条路径：
 
 ## 仓库状态说明
 
+- `v0.1.5` 解码 Outlook MSG 的折行邮件头，分别显示解密与验签结果，并支持预览当前邮件层或本地文件中的匹配公钥，导入后就地复验。经典 Outlook 导出流程仍待原生复测。 [PR #48](https://github.com/r404r/RnpArmor/pull/48)
 - `v0.1.4` 在文件工作区加入 `.eml` 和 `.msg` 的离线 OpenPGP 解密与验签，支持选择密钥、取消处理、保存及拖出附件。Linux 实窗覆盖 Thunar 和 Dolphin。经典 Outlook、资源管理器和 Finder 的原生验收仍列在待办中。 [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [原生验收 TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
 
 - `v0.1.3`（[PR #43](https://github.com/r404r/RnpArmor/pull/43)）支持在签发用户名认证后导出带认证的公钥。持有人可预览新增认证和附带变化，再确认合并到工作区内已有的对应主钥。合并只更新当前工作区的公钥圈。

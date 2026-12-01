@@ -1736,6 +1736,107 @@ func (s *Session) saveTo(dir string) error {
 	return nil
 }
 
+// PublishLoaded writes this session's rings only when dir still matches the
+// digests captured for this operation. The check and the write share the
+// workspace merge lock. A mismatch leaves both ring files unchanged.
+// Locking only around SaveTo of an older snapshot is not this function.
+// A writer that ignores the lock is outside the guarantee.
+func (s *Session) PublishLoaded(ctx context.Context, dir, pubSHA, secSHA string, deleteEmpty bool) error {
+	if strings.TrimSpace(pubSHA) == "" || strings.TrimSpace(secSHA) == "" {
+		return errorsNew("workspace version is missing")
+	}
+	if !filepath.IsAbs(dir) {
+		return ErrRelative
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return WithMergeLock(dir, func() error {
+		gotPub, gotSec, err := WorkspaceRingDigest(dir)
+		if err != nil {
+			return err
+		}
+		if gotPub != pubSHA || gotSec != secSHA {
+			return ErrWorkspaceChanged
+		}
+		return s.Do(ctx, func(context.Context) error {
+			return s.writeLoadedRings(dir, deleteEmpty)
+		})
+	})
+}
+
+func (s *Session) writeLoadedRings(dir string, deleteEmpty bool) error {
+	var pubN, secN uintptr
+	if err := bound.check("count", bound.pubCount(s.ffi, &pubN)); err != nil {
+		return err
+	}
+	if err := bound.check("count", bound.secCount(s.ffi, &secN)); err != nil {
+		return err
+	}
+	pubPath := filepath.Join(dir, "pubring.gpg")
+	secPath := filepath.Join(dir, "secring.gpg")
+	if pubN == 0 && secN == 0 {
+		if !deleteEmpty {
+			return ErrNoKey
+		}
+		if err := removeRingFile(pubPath); err != nil {
+			return err
+		}
+		return removeRingFile(secPath)
+	}
+	var pub, sec []byte
+	var err error
+	if pubN > 0 {
+		pub, err = s.exportKeys(flagPublic)
+		if err != nil {
+			return err
+		}
+	}
+	if secN > 0 {
+		sec, err = s.exportKeys(flagSecret)
+		if err != nil {
+			wipe(pub)
+			return err
+		}
+	}
+	defer wipe(pub)
+	defer wipe(sec)
+	if pubN > 0 {
+		if err := putRingFile(pubPath, pub, 0o644); err != nil {
+			return err
+		}
+	} else if err := removeRingFile(pubPath); err != nil {
+		return err
+	}
+	if secN > 0 {
+		if err := putRingFile(secPath, sec, 0o600); err != nil {
+			return err
+		}
+	} else if err := removeRingFile(secPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+func putRingFile(path string, data []byte, mode os.FileMode) error {
+	_, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return CreateRegularFile(path, data, mode)
+		}
+		return err
+	}
+	return ReplaceRegularFile(path, data)
+}
+
+func removeRingFile(path string) error {
+	err := os.Remove(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func refuseExisting(path string) error {
 	_, err := os.Lstat(path)
 	if err == nil {

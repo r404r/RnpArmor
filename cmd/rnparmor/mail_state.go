@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/r404r/RnpArmor/internal/mailpgp"
 )
 
@@ -32,7 +34,9 @@ type mailWorkbench struct {
 	bodyMode     int
 	bodyPage     int
 	candidate    string
-	layer        string
+	layer        int
+	retryOpen    bool
+	scroll       ui.ScrollState
 	attachments  *mailAttachmentSet
 	checked      []bool
 	save         *mailSaveJob
@@ -42,6 +46,28 @@ type mailWorkbench struct {
 	afterWarning func()
 	dragProblem  string
 	dragArmed    int // index + 1, for the first drag after the warning
+
+	keyPreview func(context.Context, mailpgp.KeyInspect) (mailpgp.KeyPreview, error)
+	keyApply   func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error)
+	keyReload  func()
+	keyPick    func(func(string))
+	keyBusy    bool
+	keyHold    *mailKeyHold
+	keyNotice  string
+	keyKeep    bool
+	keyProblem string
+	keyCancel  context.CancelFunc
+}
+
+type mailKeyHold struct {
+	preview   mailpgp.KeyPreview
+	scroll    ui.ScrollState
+	epoch     uint64
+	path      string
+	layer     []int
+	workspace string
+	picked    int
+	pickedSet bool
 }
 
 type mailJob struct {
@@ -160,8 +186,16 @@ func (s *uiState) resetMail() {
 	}
 	m.result.Clear()
 	m.body.clear()
+	if m.keyCancel != nil {
+		m.keyCancel()
+	}
+	if m.keyHold != nil {
+		m.keyHold.preview.Clear()
+	}
 	*m = mailWorkbench{
 		processor: m.processor, platform: m.platform,
+		keyPreview: m.keyPreview, keyApply: m.keyApply,
+		keyReload: m.keyReload, keyPick: m.keyPick,
 		epoch: m.epoch + 1, warnAccepted: m.warnAccepted,
 	}
 }
@@ -211,7 +245,19 @@ func (s *uiState) startMail(req mailpgp.Request) {
 	if process == nil {
 		return
 	}
+	// A selected layer and its siblings belong to this file and workspace.
+	// Retain only the selector metadata while processing, never the old result.
+	var layers []mailpgp.Layer
+	if req.Layer != nil && req.Path == s.mail.req.Path && req.Workspace == s.mail.req.Workspace {
+		layers = s.mail.result.Layers
+	}
+	notice := ""
+	if s.mail.keyKeep && req.Path == s.mail.req.Path && req.Workspace == s.mail.req.Workspace && slices.Equal(req.Layer, s.mail.req.Layer) {
+		notice = s.mail.keyNotice
+	}
 	s.resetMail()
+	s.mail.result.Layers = layers
+	s.mail.keyNotice = notice
 	ctx, cancel := context.WithCancel(context.Background())
 	j := &mailJob{ctx: ctx, cancel: cancel, start: time.Now(), last: mailpgp.Progress{Stage: mailpgp.StageParse}}
 	s.mail.req, s.mail.job, s.mail.candidate = req, j, req.SelectedFingerprint
@@ -281,6 +327,15 @@ func (s *uiState) completeMail(j *mailJob, result *mailpgp.Result, body *mailBod
 		m.problem = "decrypt_retry"
 	}
 	m.resultReady = err == nil
+	if len(result.Layers) == 0 && (m.resultReady || mailCanRetry(m.problem)) && m.req.Layer != nil {
+		result.Layers = m.result.Layers
+		for i, layer := range result.Layers {
+			if slices.Equal(layer.Path, m.req.Layer) {
+				m.layer = i + 1
+				break
+			}
+		}
+	}
 	if m.resultReady {
 		m.attachments = newMailAttachmentSet(result.Attachments)
 		m.checked = make([]bool, len(result.Attachments))
@@ -298,6 +353,12 @@ func (s *uiState) completeMail(j *mailJob, result *mailpgp.Result, body *mailBod
 	clear(result.PlainText)
 	clear(result.HTML)
 	result.PlainText, result.HTML, result.Attachments = nil, nil, nil
+	if result.SourceSHA != "" {
+		m.req.SourceSHA = result.SourceSHA
+	}
+	if result.LayerSHA != "" {
+		m.req.LayerSHA = result.LayerSHA
+	}
 	m.result = *result
 	*result = mailpgp.Result{}
 	s.invalidateAll()
@@ -327,8 +388,44 @@ func mailProblem(err error) string {
 		return "decrypt_error"
 	case errors.Is(err, mailpgp.ErrChooseLayer):
 		return "choose_layer"
+	case errors.Is(err, mailpgp.ErrNoPublicKey):
+		return "key_no_key"
+	case errors.Is(err, mailpgp.ErrKeyMaterial):
+		return "key_rejected"
+	case errors.Is(err, mailpgp.ErrKeyStale):
+		return "key_stale"
+	case errors.Is(err, mailpgp.ErrSourceChanged):
+		return "key_reopen"
 	default:
 		return "process_error"
+	}
+}
+
+func (s *uiState) mailPassphraseCallback() func(context.Context, mailpgp.Key) ([]byte, error) {
+	return func(ctx context.Context, key mailpgp.Key) ([]byte, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		prompt := &mailPassphrase{key: key, done: make(chan struct{})}
+		s.mailOnMain(func() {
+			if ctx.Err() != nil {
+				prompt.answer(nil, context.Canceled)
+				return
+			}
+			s.closeMailPrompt(context.Canceled)
+			s.mail.prompt = prompt
+			if s.mail.job != nil {
+				s.mail.job.pause()
+			}
+			s.invalidateAll()
+		})
+		pass, err := prompt.wait(ctx)
+		s.mailOnMain(func() {
+			if s.mail.prompt == prompt {
+				s.closeMailPrompt(context.Canceled)
+				s.invalidateAll()
+			}
+		})
+		return pass, err
 	}
 }
 

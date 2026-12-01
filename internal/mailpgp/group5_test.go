@@ -52,13 +52,13 @@ func TestDecryptReentrySharesBudget(t *testing.T) {
 		"Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=EN\r\n\r\n" +
 		"--EN\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n" +
 		"--EN\r\nContent-Type: application/octet-stream\r\n\r\n" + string(cipher) + "\r\n--EN--\r\n")
-	okRes, err := processRaw(ctx, raw, Request{Workspace: dir, LibraryPath: lib}, Callbacks{}, lib, 0, false)
+	okRes, err := processRaw(ctx, raw, Request{Workspace: dir, LibraryPath: lib}, Callbacks{}, lib, 0, false, false)
 	if err != nil || !bytes.Contains(okRes.PlainText, []byte("inner-body")) {
 		t.Fatalf("fresh err %v body %q", err, okRes.PlainText)
 	}
 	okRes.Clear()
 	full := &jobLimit{decoded: maxMailBytes}
-	res, err := processRaw(ctx, raw, Request{Workspace: dir, LibraryPath: lib, limits: full}, Callbacks{}, lib, 0, false)
+	res, err := processRaw(ctx, raw, Request{Workspace: dir, LibraryPath: lib, limits: full}, Callbacks{}, lib, 0, false, false)
 	if !errors.Is(err, ErrTooLarge) || len(res.PlainText) != 0 {
 		t.Fatalf("shared err %v plain %d", err, len(res.PlainText))
 	}

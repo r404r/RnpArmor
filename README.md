@@ -12,7 +12,7 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 
 After a user ID certification is saved, a page you can close exports that target's whole public key without replacing an existing file. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. That merge is the only place these preview rules apply, and it does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
 
-In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The mail guide walks through verifying messages and saving attachments. Attachment drag-out has been tested on Linux with Thunar on X11 and Dolphin on Wayland. Native tests for Explorer, Finder, and classic Outlook remain pending. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
+In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The result separates decryption from signature verification, displays decoded mail headers, and identifies fields that were included in the signed data. When the signing public key is missing, preview a key carried by the message or open a local public key file. Confirm a matching key to save it in the current workspace and verify the message again. Attachment drag-out has been tested on Linux with Thunar on X11 and Dolphin on Wayland. Native tests for Explorer, Finder, and classic Outlook remain pending. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
 
 ## Screenshots
 
@@ -402,6 +402,7 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 
 ## Repository Status Notes
 
+- `v0.1.5` decodes folded Outlook MSG headers, separates decryption and verification results, and lets you preview, import and verify a matching public key from the current message layer or a local file. Classic Outlook export still needs native retesting. [PR #48](https://github.com/r404r/RnpArmor/pull/48)
 - `v0.1.4` adds offline OpenPGP mail decryption and verification for `.eml` and `.msg` in the File Workbench, with key selection, cancelable processing, and attachment saving and drag-out. Linux desktop testing covered Thunar and Dolphin. Native verification in classic Outlook, Explorer, and Finder remains on the backlog. [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [Native verification TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
 
 - `v0.1.3` ([PR #43](https://github.com/r404r/RnpArmor/pull/43)) lets the signer export the certified public key after signing a user ID. The holder can preview new certifications and accompanying changes, then merge them into an existing matching key. The merge updates only the workspace's public keyring.

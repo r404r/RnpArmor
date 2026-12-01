@@ -393,6 +393,22 @@ func main() {
 		}
 		return mailpgp.RunWorker(ctx, exe, request, callbacks)
 	}
+	st.mail.keyPreview = func(ctx context.Context, in mailpgp.KeyInspect) (mailpgp.KeyPreview, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return mailpgp.KeyPreview{}, err
+		}
+		in.Passphrase = st.mailPassphraseCallback()
+		return mailpgp.RunKeyPreview(ctx, exe, in)
+	}
+	st.mail.keyApply = func(ctx context.Context, in mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return mailpgp.KeyApplyResult{}, err
+		}
+		in.Passphrase = st.mailPassphraseCallback()
+		return mailpgp.RunKeyApply(ctx, exe, in)
+	}
 
 	mygo.App.WhenReady(func() {
 		mygo.App.OnBeforeQuit(st.handleBeforeQuit)
@@ -1082,6 +1098,10 @@ type actionInput struct {
 	skipRingLoad   bool
 	skipKeyRefresh bool
 	keepWritten    bool
+	// loadedPub and loadedSec are the ring digests this action read.
+	// Empty means this action did not take a snapshot and must not save.
+	loadedPub string
+	loadedSec string
 }
 
 func (in actionInput) tr(key string) string {
@@ -1679,9 +1699,24 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 	// pubring.gpg and no secring.gpg. An empty directory is not imported.
 	// Preview and merge skip this load so a bad secring.gpg cannot block
 	// a public-only review. The list refresh after a merge still loads it.
-	if ws != "" && hasKeyringFiles(ws) && !in.skipRingLoad {
-		if lerr := sess.LoadFrom(ctx, ws); lerr != nil {
-			return fail(actionResult{}, lerr)
+	if ws != "" && !in.skipRingLoad {
+		if hasKeyringFiles(ws) {
+			lerr := rnp.WithMergeLock(ws, func() error {
+				pubSHA, secSHA, derr := rnp.WorkspaceRingDigest(ws)
+				if derr != nil {
+					return derr
+				}
+				if err := sess.LoadFrom(ctx, ws); err != nil {
+					return err
+				}
+				in.loadedPub, in.loadedSec = pubSHA, secSHA
+				return nil
+			})
+			if lerr != nil {
+				return fail(actionResult{}, lerr)
+			}
+		} else {
+			in.loadedPub, in.loadedSec = rnp.RingAbsent, rnp.RingAbsent
 		}
 	}
 
@@ -1691,7 +1726,7 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 		return fail(res, err)
 	}
 	if ws != "" && res.persist != persistNone {
-		if perr := persistToWorkspace(sess, ctx, ws, res.persist == persistDelete); perr != nil {
+		if perr := persistToWorkspace(sess, ctx, ws, res.persist == persistDelete, in.loadedPub, in.loadedSec); perr != nil {
 			return fail(res, perr)
 		}
 		res.hasSessionLoaded = true
@@ -1847,7 +1882,7 @@ func (s *uiState) saveKeyring(sess *rnp.Session, ctx context.Context, in actionI
 	if strings.TrimSpace(in.workspace) == "" {
 		return actionResult{}, fmt.Errorf("%s", in.tr("err.workspace_empty"))
 	}
-	if err := commitKeyring(sess, ctx, in.workspace, false); err != nil {
+	if err := commitKeyring(sess, ctx, in.workspace, false, in.loadedPub, in.loadedSec); err != nil {
 		return actionResult{}, err
 	}
 	return actionResult{saved: true}, nil
@@ -2220,47 +2255,23 @@ func defaultSelectedKey(keys []rnp.KeySummary) string {
 	return ""
 }
 
-func persistToWorkspace(sess *rnp.Session, ctx context.Context, ws string, deleteEmpty bool) error {
+func persistToWorkspace(sess *rnp.Session, ctx context.Context, ws string, deleteEmpty bool, pubSHA, secSHA string) error {
 	if strings.TrimSpace(ws) == "" {
 		return nil
 	}
-	return commitKeyring(sess, ctx, ws, deleteEmpty)
+	return commitKeyring(sess, ctx, ws, deleteEmpty, pubSHA, secSHA)
 }
 
-// commitKeyring checks key counts before deleting pubring.gpg or secring.gpg.
-// deleteEmpty is the delete-key path: an empty session removes the files and
-// returns nil. An explicit save of an empty session returns ErrNoKey and
-// leaves existing files in place.
-func commitKeyring(sess *rnp.Session, ctx context.Context, ws string, deleteEmpty bool) error {
+// commitKeyring publishes the session only when the workspace rings still
+// match the digests read for this operation. The check and the write share
+// the workspace lock. deleteEmpty removes both rings when the session is empty.
+// An explicit save of an empty session returns ErrNoKey and leaves the files.
+func commitKeyring(sess *rnp.Session, ctx context.Context, ws string, deleteEmpty bool, pubSHA, secSHA string) error {
 	abs, err := normalizeWorkspace(ws)
 	if err != nil {
 		return err
 	}
-	pubN, secN, err := sess.Counts(ctx)
-	if err != nil {
-		return err
-	}
-	pubPath := filepath.Join(abs, "pubring.gpg")
-	secPath := filepath.Join(abs, "secring.gpg")
-	if pubN == 0 && secN == 0 {
-		if !deleteEmpty {
-			return rnp.ErrNoKey
-		}
-		if err := removeKeyringFile(pubPath); err != nil {
-			return err
-		}
-		return removeKeyringFile(secPath)
-	}
-	if err := os.MkdirAll(abs, 0o700); err != nil {
-		return err
-	}
-	if err := removeKeyringFile(pubPath); err != nil {
-		return err
-	}
-	if err := removeKeyringFile(secPath); err != nil {
-		return err
-	}
-	return sess.SaveTo(ctx, abs)
+	return sess.PublishLoaded(ctx, abs, pubSHA, secSHA, deleteEmpty)
 }
 
 func removeKeyringFile(path string) error {
