@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +50,95 @@ func TestMailKeyPreviewNarrowLanguages(t *testing.T) {
 			}
 			if tt.HasText(state.tr("btn.copy_fingerprint")) || tt.HasText(state.mailText("copy_primary_fingerprint")) {
 				t.Errorf("%s %d key preview added a fingerprint copy button", lang, width)
+			}
+		}
+	}
+}
+
+func TestMailKeyPreviewKeepsWrappedContentAndActionsReachable(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		for _, width := range []int{360, 680, 1120} {
+			for _, zoom := range []float32{1, 1.25, 1.5} {
+				t.Run(fmt.Sprintf("%s/%d/%g", lang, width, zoom), func(t *testing.T) {
+					const height = 780
+					state := newMailKeyState(t)
+					state.langIdx = LangIndex(lang)
+					hold := sampleMailKeyHold(state)
+					state.mail.keyHold = hold
+					first := &hold.preview.Candidates[0]
+					longUID := strings.Repeat("中文 日本語 Long user ID ", 4) + "<qa@example.test>"
+					first.UIDs = []string{longUID}
+					first.Clues[0].Text = strings.Repeat("unbroken", 16) + ".asc"
+					first.Subkeys = []string{strings.Repeat("EF", 32)}
+					for i := 0; i < 3; i++ {
+						hold.preview.Candidates = append(hold.preview.Candidates, *first)
+					}
+					tt := ui.NewTester(state.view, width, height)
+					tt.SetPreferences(ui.Preferences{TextScale: 1.15, HighContrast: zoom > 1})
+					tt.SetZoom(zoom)
+					find := func(label string) ui.Rect {
+						t.Helper()
+						r, ok := tt.Find(label)
+						if !ok || r.W <= 0 || r.H <= 0 || r.X < 0 || r.Y < 0 ||
+							r.X+r.W > float32(width) || r.Y+r.H > height {
+							t.Fatalf("%q outside window: %+v", label, r)
+						}
+						return r
+					}
+					title := state.mailText("key_preview_title")
+					titleAt := find(title)
+					cancel := state.tr("btn.cancel")
+					confirm := state.mailText("key_confirm")
+					cancelAt, confirmAt := find(cancel), find(confirm)
+					checkBody := func(label string) {
+						t.Helper()
+						r := find(label)
+						if r.X < titleAt.X-1 || r.X+r.W > titleAt.X+titleAt.W || r.Y+r.H > cancelAt.Y {
+							t.Fatalf("%q does not fit above the modal footer: %+v (footer %+v)", label, r, cancelAt)
+						}
+					}
+					checkBody(state.mailText("key_hint_not_trust"))
+					checkBody(state.mailText("key_clue") + ": " + first.Clues[0].Text)
+					if hold.scroll.MaxX != 0 || hold.scroll.MaxY <= 0 {
+						t.Fatalf("invalid scroll limits: %v, %v", hold.scroll.MaxX, hold.scroll.MaxY)
+					}
+					for i := 0; i < 5 && !tt.Focused(title); i++ {
+						tt.Key(0, ui.KeyTab)
+					}
+					if !tt.Focused(title) {
+						t.Fatal("candidate list is not reachable by keyboard")
+					}
+					tt.Key(0, ui.KeyPageDown)
+					if hold.scroll.Y <= 0 {
+						t.Fatal("Page Down did not scroll the candidate list")
+					}
+					tt.Key(0, ui.KeyEnd)
+					if hold.scroll.Y != hold.scroll.MaxY || find(cancel) != cancelAt || find(confirm) != confirmAt {
+						t.Fatal("keyboard could not reach the end with both actions pinned")
+					}
+					checkBody(state.mailText("key_packet_id") + ": " + hold.preview.Trials[0].PacketID)
+					for _, label := range []string{
+						state.mailText("key_uid") + ": " + longUID,
+						groupFingerprint(first.PrimaryFingerprint), groupFingerprint(first.Subkeys[0]),
+					} {
+						if !tt.HasText(label) {
+							t.Fatalf("truncated text: %q", label)
+						}
+					}
+					tt.Key(0, ui.KeyHome)
+					if hold.scroll.Y != 0 {
+						t.Fatal("Home did not return to the beginning")
+					}
+					for i := 0; i < 5 && !tt.Focused(confirm); i++ {
+						tt.Key(0, ui.KeyTab)
+					}
+					if !tt.Focused(confirm) {
+						t.Fatal("confirmation is not reachable by keyboard")
+					}
+					if err := tt.Click(cancel); err != nil || state.mail.keyHold != nil {
+						t.Fatalf("cancel was not reachable: %v", err)
+					}
+				})
 			}
 		}
 	}
@@ -185,6 +275,22 @@ func TestMailKeyFileAndStalePreview(t *testing.T) {
 	tt.Frame()
 	if state.mail.keyHold != nil || state.mail.keyNotice != "" || state.mail.keyProblem != "" {
 		t.Fatal("a preview finished onto a different workspace")
+	}
+}
+
+func TestMailKeyPreviewDoesNotOpenAfterLeavingMail(t *testing.T) {
+	state := newMailKeyState(t)
+	updates := make(chan func(), 1)
+	state.mailDispatch = func(fn func()) { updates <- fn }
+	preview := sampleMailKeyHold(state).preview
+	state.mail.keyPreview = func(context.Context, mailpgp.KeyInspect) (mailpgp.KeyPreview, error) {
+		return preview, nil
+	}
+	state.requestMailKeys("mail", "")
+	state.fileOp = studioOpVerify
+	awaitMailValue(t, updates)()
+	if state.mail.keyHold != nil || state.mail.keyBusy || state.mail.keyProblem != "" || state.mail.keyNotice != "" {
+		t.Fatal("a preview finished on a different File Workbench page")
 	}
 }
 

@@ -47,28 +47,37 @@ func mailKeyControlWidth(c *ui.Context) float32 {
 func (s *uiState) viewMailKeyDialog(c *ui.Context) {
 	m := &s.mail
 	hold := m.keyHold
-	if hold == nil {
+	if hold == nil || !s.mailKeyPageActive() {
 		return
 	}
 	open := true
-	width, _ := c.Size()
-	inner := mailKeyControlWidth(c)
+	width, height := c.Size()
+	// MyGo's modal takes ten spacing units for its outer margins and ten
+	// more for padding. Measure wrapping at the actual content width.
+	insets := c.Theme().Space(20)
+	contentWidth := max(1, min(520, width-insets))
 	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(520).MaxWidth(width - 32).MinWidth(0).Gap(8).Children(func() {
-			ui.Text(c, s.mailText("key_preview_title")).FontSize(18).Bold().FillWidth().MinWidth(0)
-			ui.Text(c, s.mailText("key_hint_not_trust")).FillWidth().MinWidth(0)
-			for i := range hold.preview.Candidates {
-				s.viewMailKeyCandidate(c, hold.preview.Candidates[i])
-			}
-			for _, trial := range hold.preview.Trials {
-				s.viewMailKeyTrial(c, trial)
-			}
+		ui.Column(c).Width(contentWidth).MaxHeight(max(1, height-insets)).Gap(8).Children(func() {
+			ui.Text(c, s.mailText("key_preview_title")).FontSize(18).Bold().FillWidth().MinWidth(0).Shrink(0)
+			ui.Scroll(c).Width(contentWidth).MinHeight(0).Clip().Focusable().
+				Label(s.mailText("key_preview_title")).TrackScroll(&hold.scroll).Children(func() {
+				// The scrollbar is painted over the viewport. Reserve room for it.
+				ui.Column(c).Width(max(1, contentWidth-12)).Gap(12).Children(func() {
+					ui.Text(c, s.mailText("key_hint_not_trust")).FillWidth().MinWidth(0)
+					for _, candidate := range hold.preview.Candidates {
+						ui.Column(c).FillWidth().Gap(6).Children(func() { s.viewMailKeyCandidate(c, candidate) })
+					}
+					for _, trial := range hold.preview.Trials {
+						ui.Column(c).FillWidth().Gap(6).Children(func() { s.viewMailKeyTrial(c, trial) })
+					}
+				})
+			})
 			can := s.mailKeyCurrent() && len(hold.preview.Candidates) > 0 && len(hold.preview.Packets) > 0 && !m.keyBusy
-			ui.Column(c).Width(inner).Gap(8).Children(func() {
-				if rnpWrapButton(c, s.tr("btn.cancel"), false).Width(inner).Clicked() {
+			ui.Column(c).Width(contentWidth).Gap(8).Shrink(0).Children(func() {
+				if rnpWrapButton(c, s.tr("btn.cancel"), false).FillWidth().Clicked() {
 					open = false
 				}
-				if rnpWrapButton(c, s.mailText("key_confirm"), true).Width(inner).Disabled(!can).Clicked() && can {
+				if rnpWrapButton(c, s.mailText("key_confirm"), true).FillWidth().Disabled(!can).Clicked() && can {
 					s.confirmMailKeys()
 					open = false
 				}
@@ -88,13 +97,13 @@ func (s *uiState) viewMailKeyCandidate(c *ui.Context, cand mailpgp.KeyCandidate)
 		if clue.Text == "" {
 			continue
 		}
-		ui.Text(c, s.mailText("key_clue")+": "+clue.Text).FillWidth().MinWidth(0)
+		ui.Text(c, s.mailText("key_clue")+": "+clue.Text).FillWidth().MinWidth(0).Selectable()
 	}
 	for _, uid := range cand.UIDs {
 		if uid == "" {
 			continue
 		}
-		ui.Text(c, s.mailText("key_uid")+": "+uid).FillWidth().MinWidth(0)
+		ui.Text(c, s.mailText("key_uid")+": "+uid).FillWidth().MinWidth(0).Selectable()
 	}
 	s.viewMailKeyFingerprint(c, "key_primary", cand.PrimaryFingerprint)
 	for _, sub := range cand.Subkeys {
@@ -116,7 +125,7 @@ func (s *uiState) viewMailKeyTrial(c *ui.Context, trial mailpgp.SigTrial) {
 	s.viewMailKeyFingerprint(c, "key_signing", trial.SigningFingerprint)
 	s.viewMailKeyFingerprint(c, "key_primary", trial.PrimaryFingerprint)
 	if trial.PacketID != "" {
-		ui.Text(c, s.mailText("key_packet_id")+": "+trial.PacketID).FillWidth().MinWidth(0)
+		ui.Text(c, s.mailText("key_packet_id")+": "+trial.PacketID).FillWidth().MinWidth(0).Selectable()
 	}
 }
 
@@ -186,6 +195,10 @@ func (s *uiState) requestMailKeys(origin, filePath string) {
 				return
 			}
 			s.mail.keyBusy = false
+			if !s.mailKeyPageActive() {
+				return
+			}
+			defer s.invalidateAll()
 			if err != nil {
 				s.mail.keyProblem = mailKeyProblem(err)
 				return
@@ -225,14 +238,20 @@ func (s *uiState) pickMailKeyFile() {
 	}
 	m.picking = true
 	epoch := m.epoch
+	path, workspace := m.req.Path, m.req.Workspace
+	layer := slices.Clone(m.req.Layer)
 	opts := mygo.OpenDialogOptions{Parent: s.mainWin, Title: s.mailText("import_key_file"), DefaultPath: s.workspace}
 	go func() {
 		paths, err := mygo.Dialog.Open(opts)
 		s.mailOnMain(func() {
-			if s.mail.epoch != epoch {
+			if !s.mailKeyGeneration(epoch, path, layer, workspace) {
 				return
 			}
 			s.mail.picking = false
+			if !s.mailKeyPageActive() {
+				return
+			}
+			defer s.invalidateAll()
 			if err != nil {
 				s.mail.keyProblem = "open_error"
 				return
@@ -286,6 +305,9 @@ func (s *uiState) confirmMailKeys() {
 				}
 				return
 			}
+			if s.mailKeyPageActive() {
+				defer s.invalidateAll()
+			}
 			s.mail.keyBusy = false
 			if err != nil || !result.Written {
 				if err == nil {
@@ -323,6 +345,10 @@ func (s *uiState) mailKeyCurrent() bool {
 		return false
 	}
 	return s.mailKeyGeneration(hold.epoch, hold.path, hold.layer, hold.workspace)
+}
+
+func (s *uiState) mailKeyPageActive() bool {
+	return s.tab == 2 && s.fileOp == studioOpMail
 }
 
 func (s *uiState) mailKeyGeneration(epoch uint64, path string, layer []int, workspace string) bool {

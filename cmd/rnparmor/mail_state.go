@@ -61,6 +61,7 @@ type mailWorkbench struct {
 
 type mailKeyHold struct {
 	preview   mailpgp.KeyPreview
+	scroll    ui.ScrollState
 	epoch     uint64
 	path      string
 	layer     []int
