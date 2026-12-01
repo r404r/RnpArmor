@@ -484,7 +484,7 @@ func TestRunWorkerSwitchCandidates(t *testing.T) {
 	for _, c := range res.Candidates {
 		fps[strings.ToUpper(c.PrimaryFingerprint)] = true
 	}
-	if !fps[strings.ToUpper(a.Fingerprint)] || !fps[strings.ToUpper(b.Fingerprint)] {
+	if len(res.Candidates) != 2 || !fps[strings.ToUpper(a.Fingerprint)] || !fps[strings.ToUpper(b.Fingerprint)] {
 		t.Fatalf("candidates %+v", res.Candidates)
 	}
 	other := a.Fingerprint

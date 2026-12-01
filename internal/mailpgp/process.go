@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -340,7 +341,7 @@ func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data
 		return out, fail(ErrMalformed, "OpenPGP signature could not be read")
 	}
 	defer outcome.Wipe()
-	keys, _ := ring.ListKeys(ctx)
+	keys, _ := listMailPrimaryKeys(ctx, ring)
 	for _, ms := range outcome.Sigs {
 		sigv := signatureFrom(ms)
 		fillKey(&sigv.Signer, keys)
@@ -364,7 +365,7 @@ func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, dat
 	if secretUnreadable {
 		return out, fail(ErrKeyring, "secret key ring cannot be read")
 	}
-	keys, err := ring.ListKeys(ctx)
+	keys, err := listMailPrimaryKeys(ctx, ring)
 	if err != nil {
 		return out, err
 	}
@@ -540,6 +541,13 @@ type candidate struct {
 	protected bool
 	key       Key
 	match     bool
+}
+
+func listMailPrimaryKeys(ctx context.Context, ring *rnp.Session) ([]rnp.KeySummary, error) {
+	keys, err := ring.ListKeys(ctx)
+	// Each primary summary already contains its subkeys. The flat entries
+	// from the iterator must not become separate decryption choices or identities.
+	return slices.DeleteFunc(keys, func(key rnp.KeySummary) bool { return key.IsSub }), err
 }
 
 func selectedSecret(keys []rnp.KeySummary, fp string) (candidate, bool) {
