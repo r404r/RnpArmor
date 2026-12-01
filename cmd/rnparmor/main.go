@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/assets/icons"
+	"github.com/r404r/RnpArmor/internal/mailpgp"
 	"github.com/r404r/RnpArmor/internal/rnp"
 )
 
@@ -295,6 +296,9 @@ type uiState struct {
 }
 
 func main() {
+	if mailWorkerIntegrated(os.Args) {
+		return
+	}
 	smoke := flag.Bool("smoke-test", false, "probe librnp and exit")
 	smokeOut := flag.String("smoke-out", "", "write smoke-test output to file")
 	langFlag := flag.String("lang", "", "ui language: en|zh|ja")
@@ -381,6 +385,13 @@ func main() {
 	}
 	if persistConfig {
 		st.applyUserConfig(loaded, langFlagSet)
+	}
+	st.mail.processor = func(ctx context.Context, request mailpgp.Request, callbacks mailpgp.Callbacks) (mailpgp.Result, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return mailpgp.Result{}, err
+		}
+		return mailpgp.RunWorker(ctx, exe, request, callbacks)
 	}
 
 	mygo.App.WhenReady(func() {

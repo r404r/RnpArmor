@@ -558,16 +558,10 @@ func TestMDCFailure(t *testing.T) {
 	}
 }
 
-func TestMainNotWired(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "cmd", "rnparmor", "main.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(b, []byte("mailWorkerIntegrated(")) {
-		t.Fatal("main.go calls the mail worker")
-	}
-	if WorkerArgs("/bin/app")[1] != "--rnparmor-mail-worker" || len(WorkerArgs("/bin/app")) != 2 {
-		t.Fatal(WorkerArgs("/bin/app"))
+func TestWorkerArgs(t *testing.T) {
+	args := WorkerArgs("/bin/app")
+	if len(args) != 2 || args[0] != "/bin/app" || args[1] != "--rnparmor-mail-worker" {
+		t.Fatal(args)
 	}
 }
 
