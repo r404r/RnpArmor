@@ -1,0 +1,141 @@
+// Package mailpgp defines the contract for processing locally saved OpenPGP
+// mail without giving the UI direct access to native cryptographic operations.
+package mailpgp
+
+import "context"
+
+type Stage string
+
+const (
+	StageParse       Stage = "parse"
+	StageMatch       Stage = "match"
+	StageDecrypt     Stage = "decrypt"
+	StageVerify      Stage = "verify"
+	StageAttachments Stage = "attachments"
+)
+
+type Protection string
+
+const (
+	ProtectionPlain           Protection = "plain"
+	ProtectionSigned          Protection = "signed"
+	ProtectionEncrypted       Protection = "encrypted"
+	ProtectionEncryptedSigned Protection = "encrypted-signed"
+)
+
+type SignatureStatus string
+
+const (
+	SignatureValid      SignatureStatus = "valid"
+	SignatureInvalid    SignatureStatus = "invalid"
+	SignatureMissingKey SignatureStatus = "missing-key"
+	SignatureExpiredKey SignatureStatus = "expired-key"
+	SignatureRevokedKey SignatureStatus = "revoked-key"
+	SignatureUnchecked  SignatureStatus = "unchecked"
+	// SignatureNotYetValid is a signature whose creation time is still in the future.
+	// It is not a valid signature and not a signature-expiry flag.
+	SignatureNotYetValid SignatureStatus = "not-yet-valid"
+)
+
+type Header struct {
+	From, To, Date, Subject string
+}
+
+type Key struct {
+	// PacketID may name an encryption or signing subkey.
+	PacketID           string
+	Fingerprint        string
+	PrimaryFingerprint string
+	PrimaryKeyID       string
+	UserID             string
+	Protected          bool
+}
+
+type Signature struct {
+	Status          SignatureStatus
+	Signer          Key
+	CreatedUnix     uint64
+	Algorithm       string
+	SignatureExpiry bool
+}
+
+type Attachment struct {
+	// Name is the filename parsed from the message, unchanged.
+	// Save-time rules belong to the UI: separators, controls, reserved names, length, collisions.
+	Name, MediaType string
+	// Bytes belongs to the result owner. It must not be persisted implicitly.
+	Bytes []byte
+}
+
+type Layer struct {
+	Path       []int
+	Subject    string
+	Protection Protection
+}
+
+type Request struct {
+	Path, Workspace, LibraryPath string
+	DefaultFingerprint           string
+	SelectedFingerprint          string
+	// limits is the job-wide budget for one Process call.
+	// Transport armor and presentable bytes are counted apart.
+	limits *jobLimit
+	Layer  []int
+}
+
+type Progress struct {
+	Stage       Stage
+	Done, Total int64 // Total is zero when the operation has no measurable units.
+}
+
+type Callbacks struct {
+	Progress func(Progress)
+	// Passphrase hands ownership of the returned bytes to the processor.
+	Passphrase func(context.Context, Key) ([]byte, error)
+}
+
+type Result struct {
+	Header                 Header
+	Protection             Protection
+	PlainText, HTML        []byte
+	Attachments            []Attachment
+	Signatures             []Signature
+	Recipients, Candidates []Key
+	UsedKey                *Key
+	Layers                 []Layer
+}
+
+// Processor may return structured recipient or layer information along with
+// an error. It runs off the UI thread and honors cancellation.
+type Processor func(context.Context, Request, Callbacks) (Result, error)
+
+type ErrorCode string
+
+const (
+	ErrFileType      ErrorCode = "file-type"
+	ErrMalformed     ErrorCode = "malformed"
+	ErrTooLarge      ErrorCode = "too-large"
+	ErrLossyMSG      ErrorCode = "lossy-msg"
+	ErrMissingSecret ErrorCode = "missing-secret"
+	ErrBadPassphrase ErrorCode = "bad-passphrase"
+	ErrDecrypt       ErrorCode = "decrypt"
+	ErrChooseLayer   ErrorCode = "choose-layer"
+	// ErrKeyring means a key ring file exists but cannot be read.
+	// An empty workspace is not this error.
+	ErrKeyring ErrorCode = "keyring"
+	// ErrKeyringTooLarge means a public or secret ring is over the ring size cap.
+	// It is not the mail message size limit.
+	ErrKeyringTooLarge ErrorCode = "keyring-too-large"
+)
+
+func (e ErrorCode) Error() string { return string(e) }
+
+// Clear releases owned body and attachment bytes on cancellation and replacement.
+func (r *Result) Clear() {
+	clear(r.PlainText)
+	clear(r.HTML)
+	for _, attachment := range r.Attachments {
+		clear(attachment.Bytes)
+	}
+	*r = Result{}
+}

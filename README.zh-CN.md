@@ -12,6 +12,8 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。邮件指南说明了怎样查看验签结果和保存附件。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
+
 ## 界面截图
 
 Linux 运行时主窗口实机截图（`1120×780`，融合式 `文件 / 工作区 / 语言 / 帮助` 菜单栏、浅色 Fluent 双层卡片与底部固定状态栏 `librnp 0.18.1`、`3 把密钥 · 就绪`），通过 [`.github/workflows/linux-screenshot.yml`](.github/workflows/linux-screenshot.yml)、`cmd/seeddemo`（仅截图 CI 使用，不打入发布产物，写入 `Alice Chen` 含 2 把子密钥、`Carol Smith` 与仅公钥 `Bob Tanaka` 3 把演示密钥）及 [`scripts/capture-linux-screenshots.sh`](scripts/capture-linux-screenshots.sh) 自动采集：
@@ -39,7 +41,7 @@ Linux 运行时主窗口实机截图（`1120×780`，融合式 `文件 / 工作�
 
 ![RnpArmor 文本工作区（简体中文，Linux 运行时）](docs/screenshots/rnparmor-linux-text-zh.png)
 
-**文件工作区**（`③ 文件加解密与签名`，展示四个任务标签与左右任务、摘要分栏）：
+**文件工作区**（`③ 文件加解密与签名`，展示四个文件任务标签与左右任务、摘要分栏；截图早于 OpenPGP 邮件标签）：
 
 ![RnpArmor 文件工作区（简体中文，Linux 运行时）](docs/screenshots/rnparmor-linux-file-zh.png)
 
@@ -390,6 +392,8 @@ Windows 依赖准备支持两条路径：
 - 当前阶段仍建议避免在测试环境使用真实生产密钥与口令。
 
 ## 仓库状态说明
+
+- `v0.1.4` 在文件工作区加入 `.eml` 和 `.msg` 的离线 OpenPGP 解密与验签，支持选择密钥、取消处理、保存及拖出附件。Linux 实窗覆盖 Thunar 和 Dolphin。经典 Outlook、资源管理器和 Finder 的原生验收仍列在待办中。 [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [原生验收 TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
 
 - `v0.1.3`（[PR #43](https://github.com/r404r/RnpArmor/pull/43)）支持在签发用户名认证后导出带认证的公钥。持有人可预览新增认证和附带变化，再确认合并到工作区内已有的对应主钥。合并只更新当前工作区的公钥圈。
 

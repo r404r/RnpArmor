@@ -10,6 +10,8 @@ RnpArmor 本身采用 Apache License, Version 2.0（详见仓库根目录 `LICEN
 | json-c | 0.19，tag `json-c-0.19-20260627`，tarball SHA-256 `37ad0249902e301bd9052bf712e511fcc6acff4ecaad4b5900aad9ce564e26de` | MIT。rnp v0.18.1 仍链接它；更晚的 rnp `main` 才把 JSON 放进库内，那不是这个 tag | `third_party/licenses/json-c-COPYING` |
 | MyGo | `v0.10.0`，提交 `ebde9399baf2734b3361856a53f4036859973d1d` | MIT，Copyright (c) 2026 MyGo contributors | `third_party/licenses/mygo-MIT.txt` |
 | purego | `v0.11.1`，提交 `15800b5b0a4f3febc099cf663d75ab558a6db8f2` | Apache-2.0 | `third_party/licenses/purego-Apache-2.0.txt` |
+| mscfb | `v1.0.4` | Apache-2.0 | `third_party/licenses/mscfb-LICENSE.txt` |
+| msoleps | `v1.0.1`（mscfb 的依赖）。上游仓库没有单独的 LICENSE 文件，许可声明在源文件头 | Apache-2.0 | `third_party/licenses/msoleps-Apache-2.0.txt` |
 | nlohmann/json | Windows 预编译包内的 vendored 头。Copyright 2013-2023 Niels Lohmann。不是单独的 DLL | MIT | 预编译包 `licenses/nlohmann-json-MIT.txt`，打进 Windows 分发包的 `licenses/`。仓库里不另存一份 |
 | MSVC VC143 CRT | `14.44.35112` x64 `Microsoft.VC143.CRT`：`MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | Visual Studio 再分发条款 | 预编译包 `licenses/msvc-runtime-license.txt` |
 
@@ -54,5 +56,7 @@ macOS `.dmg`（`RnpArmor.app`）中的 `RnpArmor.app/Contents/MacOS/librnp.dylib
 - `json-c-COPYING`
 - `mygo-MIT.txt`
 - `purego-Apache-2.0.txt`
+- `mscfb-LICENSE.txt`
+- `msoleps-Apache-2.0.txt`
 
 `scripts/build-librnp.sh` 会把 rnp、Botan、sexpp 的许可文件再复制到 `out/licenses/`。`out/` 不提交。

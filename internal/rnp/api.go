@@ -53,6 +53,7 @@ type api struct {
 	inMem          func(out *uintptr, buf *byte, n uintptr, copy bool) uint32
 	inDestroy      func(in uintptr) uint32
 	outMem         func(out *uintptr, max uintptr) uint32
+	outCallback    func(out *uintptr, writer, closer, app uintptr) uint32
 	outGet         func(out uintptr, buf *uintptr, n *uintptr, copy bool) uint32
 	outDestroy     func(out uintptr) uint32
 	encCreate      func(op *uintptr, ffi, in, out uintptr) uint32
@@ -79,6 +80,14 @@ type api struct {
 	verSigKey      func(sig uintptr, key *uintptr) uint32
 	verSigTimes    func(sig uintptr, created, expires *uint32) uint32
 	verDestroy     func(op uintptr) uint32
+	verSetFlags    func(op uintptr, flags uint32) uint32
+	verProtInfo    func(op uintptr, mode, cipher *uintptr, valid *bool) uint32
+	verRecipCount  func(op uintptr, n *uintptr) uint32
+	verRecipAt     func(op, idx uintptr, r *uintptr) uint32
+	verUsedRecip   func(op uintptr, r *uintptr) uint32
+	recipGetKeyID  func(r uintptr, out *uintptr) uint32
+	recipGetAlg    func(r uintptr, out *uintptr) uint32
+	verSigHandle   func(sig uintptr, h *uintptr) uint32
 	iterCreate     func(ffi uintptr, it *uintptr, typ string) uint32
 	iterNext       func(it uintptr, id *uintptr) uint32
 	iterDestroy    func(it uintptr) uint32
@@ -129,6 +138,7 @@ type api struct {
 	sigSign        func(sig uintptr) uint32
 	sigDestroy     func(sig uintptr) uint32
 	sigType        func(sig uintptr, typ *uintptr) uint32
+	sigAlg         func(sig uintptr, alg *uintptr) uint32
 	sigCreated     func(sig uintptr, ts *uint32) uint32
 	sigFprint      func(sig uintptr, fp *uintptr) uint32
 	sigKeyID       func(sig uintptr, id *uintptr) uint32
@@ -197,6 +207,7 @@ func bind(handle uintptr) error {
 		reg(&bound.inMem, "rnp_input_from_memory")
 		reg(&bound.inDestroy, "rnp_input_destroy")
 		reg(&bound.outMem, "rnp_output_to_memory")
+		reg(&bound.outCallback, "rnp_output_to_callback")
 		reg(&bound.outGet, "rnp_output_memory_get_buf")
 		reg(&bound.outDestroy, "rnp_output_destroy")
 		reg(&bound.encCreate, "rnp_op_encrypt_create")
@@ -223,6 +234,14 @@ func bind(handle uintptr) error {
 		reg(&bound.verSigKey, "rnp_op_verify_signature_get_key")
 		reg(&bound.verSigTimes, "rnp_op_verify_signature_get_times")
 		reg(&bound.verDestroy, "rnp_op_verify_destroy")
+		reg(&bound.verSetFlags, "rnp_op_verify_set_flags")
+		reg(&bound.verProtInfo, "rnp_op_verify_get_protection_info")
+		reg(&bound.verRecipCount, "rnp_op_verify_get_recipient_count")
+		reg(&bound.verRecipAt, "rnp_op_verify_get_recipient_at")
+		reg(&bound.verUsedRecip, "rnp_op_verify_get_used_recipient")
+		reg(&bound.recipGetKeyID, "rnp_recipient_get_keyid")
+		reg(&bound.recipGetAlg, "rnp_recipient_get_alg")
+		reg(&bound.verSigHandle, "rnp_op_verify_signature_get_handle")
 		reg(&bound.iterCreate, "rnp_identifier_iterator_create")
 		reg(&bound.iterNext, "rnp_identifier_iterator_next")
 		reg(&bound.iterDestroy, "rnp_identifier_iterator_destroy")
@@ -273,6 +292,7 @@ func bind(handle uintptr) error {
 		reg(&bound.sigSign, "rnp_key_signature_sign")
 		reg(&bound.sigDestroy, "rnp_signature_handle_destroy")
 		reg(&bound.sigType, "rnp_signature_get_type")
+		reg(&bound.sigAlg, "rnp_signature_get_alg")
 		reg(&bound.sigCreated, "rnp_signature_get_creation")
 		reg(&bound.sigFprint, "rnp_signature_get_key_fprint")
 		reg(&bound.sigKeyID, "rnp_signature_get_keyid")
@@ -294,6 +314,9 @@ func bind(handle uintptr) error {
 			// One process-lifetime trampoline. purego never releases it.
 			// Sessions release their slot, passphrase, and ffi handle.
 			passCB = purego.NewCallback(passCallback)
+		}
+		if mailOutCB == 0 {
+			mailOutCB = purego.NewCallback(mailOutWrite)
 		}
 	})
 	return bindErr

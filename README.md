@@ -12,6 +12,8 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 
 After a user ID certification is saved, a page you can close exports that target's whole public key without replacing an existing file. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. That merge is the only place these preview rules apply, and it does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
 
+In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The mail guide walks through verifying messages and saving attachments. Attachment drag-out has been tested on Linux with Thunar on X11 and Dolphin on Wayland. Native tests for Explorer, Finder, and classic Outlook remain pending. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
+
 ## Screenshots
 
 Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace / Language / Help` menu bar, light Fluent two-layer cards, pinned bottom status bar showing `librnp 0.18.1` and `3 keys · Ready`), seeded with a 3-key demo keyring (`Alice Chen` with 2 subkeys, `Carol Smith`, and `Bob Tanaka` public-only) via [`.github/workflows/linux-screenshot.yml`](.github/workflows/linux-screenshot.yml), `cmd/seeddemo` (screenshot-CI only, excluded from release builds), and [`scripts/capture-linux-screenshots.sh`](scripts/capture-linux-screenshots.sh):
@@ -39,7 +41,7 @@ Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace 
 
 ![RnpArmor Text Studio (English, Linux runtime)](docs/screenshots/rnparmor-linux-text-en.png)
 
-**File Workbench** (`③ File Workbench`, four task tabs and a split task/summary layout):
+**File Workbench** (`③ File Workbench`, four file task tabs and a split task/summary layout; the screenshot predates the OpenPGP Mail tab):
 
 ![RnpArmor File Workbench (English, Linux runtime)](docs/screenshots/rnparmor-linux-file-en.png)
 
@@ -399,6 +401,8 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 - Portable test guidance remains: do not use real production keys/passphrases in this stage.
 
 ## Repository Status Notes
+
+- `v0.1.4` adds offline OpenPGP mail decryption and verification for `.eml` and `.msg` in the File Workbench, with key selection, cancelable processing, and attachment saving and drag-out. Linux desktop testing covered Thunar and Dolphin. Native verification in classic Outlook, Explorer, and Finder remains on the backlog. [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [Native verification TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
 
 - `v0.1.3` ([PR #43](https://github.com/r404r/RnpArmor/pull/43)) lets the signer export the certified public key after signing a user ID. The holder can preview new certifications and accompanying changes, then merge them into an existing matching key. The merge updates only the workspace's public keyring.
 

@@ -1,0 +1,131 @@
+diff --git a/internal/darwin/surface.go b/internal/darwin/surface.go
+index b68ddab..b55ade7 100644
+--- a/internal/darwin/surface.go
++++ b/internal/darwin/surface.go
+@@ -190,6 +190,7 @@ type surface struct {
+ 	accessDead    bool
+ 	dataDrag      *macDataSource
+ 	dragOperation transfer.Operation
++	fileHover     fileHoverSnapshot
+ 	// placed are where the content shows the window's web views, under
+ 	// it (webview.go).
+ 	placed []platform.WebViewPlacement
+diff --git a/internal/darwin/surface_drag.go b/internal/darwin/surface_drag.go
+index 101c900..0a7c054 100644
+--- a/internal/darwin/surface_drag.go
++++ b/internal/darwin/surface_drag.go
+@@ -288,8 +288,74 @@ func (s *surface) CancelDataDrag() {
+ 	})
+ }
+
++type fileHoverSnapshot struct {
++	sequence int
++	paths    []string
++	known    bool
++	cached   bool
++}
++
++func (s *surface) hoveredFilePaths(info id, items []id) ([]string, bool) {
++	sequence := sendInt(info, "draggingSequenceNumber")
++	h := &s.fileHover
++	if !h.cached || h.sequence != sequence {
++		h.paths, h.known = filePathsFromHoverItems(items)
++		h.cached, h.sequence = true, sequence
++	}
++	return h.paths, h.known
++}
++
++func filePathsFromHoverItems(items []id) ([]string, bool) {
++	if len(items) == 0 || len(items) > 256 {
++		return nil, false
++	}
++	typ := nsString("public.file-url")
++	var paths []string
++	for _, item := range items {
++		if !slices.ContainsFunc(arrayItems(send(item, "types")), func(t id) bool {
++			return goString(t) == "public.file-url"
++		}) {
++			continue
++		}
++		// Ask only for advertised URL metadata, never a file promise or
++		// a different pasteboard type. Resolve Finder file reference URLs.
++		data := send(item, "dataForType:", uintptr(typ))
++		if data == 0 || sendInt(data, "length") > 16<<10 {
++			return nil, false
++		}
++		path, ok := filePathFromHoverURL(goBytes(data))
++		if !ok {
++			return nil, false
++		}
++		paths = append(paths, path)
++	}
++	return paths, len(paths) > 0
++}
++
++func filePathFromHoverURL(raw []byte) (string, bool) {
++	raw = bytes.TrimRight(raw, "\x00")
++	if bytes.IndexAny(raw, "\x00\r\n") >= 0 {
++		return "", false
++	}
++	raw = filePathURLBytes(raw)
++	if bytes.HasPrefix(raw, []byte("file:///.file/")) {
++		return "", false // Finder reference could not be resolved.
++	}
++	got, err := transfer.New(transfer.NewItem(transfer.Bytes(transfer.FileList, raw))).Files()
++	if err != nil || len(got) != 1 {
++		return "", false
++	}
++	return got[0], true
++}
++
+ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool {
+ 	s.dragOperation = transfer.None
++	if kind != platform.DataDragOver {
++		s.fileHover = fileHoverSnapshot{}
++	}
++	if kind == platform.DataDrop {
++		defer s.send(platform.SurfaceEvent{Kind: platform.FileDragLeave})
++	}
+ 	pb := send(info, "draggingPasteboard")
+ 	d := &platform.DataDragEvent{Offer: transfer.Offer{Operations: goOperations(uint(send(info, "draggingSourceOperationMask")))}}
+ 	d.Session = goString(send(pb, "stringForType:", uintptr(nsString(macType(platform.DragSessionFormat)))))
+@@ -311,6 +377,11 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool
+ 			}
+ 		}
+ 	}
++	if kind == platform.DataDragOver && d.HasFiles {
++		if paths, known := s.hoveredFilePaths(info, items); known {
++			d.FilePaths = paths
++		}
++	}
+ 	mods := eventMods(send(s.w.b.app, "currentEvent"))
+ 	if mods&platform.ModAlt != 0 {
+ 		d.Offer.Suggested = transfer.Copy
+diff --git a/internal/darwin/surface_file_hover_test.go b/internal/darwin/surface_file_hover_test.go
+new file mode 100644
+index 0000000..feb036c
+--- /dev/null
++++ b/internal/darwin/surface_file_hover_test.go
+@@ -0,0 +1,22 @@
++//go:build darwin && !ios
++
++package darwin
++
++import "testing"
++
++func TestFilePathFromHoverURL(t *testing.T) {
++	for _, tc := range []struct{ uri, want string }{
++		{"file:///tmp/%E5%90%88%E6%88%90.EML", "/tmp/合成.EML"},
++		{"file://localhost/tmp/sample.msg\x00", "/tmp/sample.msg"},
++		{"file:///tmp/readme.txt", "/tmp/readme.txt"},
++		{"file://remote/tmp/sample.eml", ""},
++		{"https://example.invalid/sample.eml", ""},
++		{"file:///tmp/%00sample.eml", ""},
++		{"file:///tmp/example.eml\nfile:///tmp/second.msg", ""},
++		{"", ""},
++	} {
++		if got, known := filePathFromHoverURL([]byte(tc.uri)); got != tc.want || known != (tc.want != "") {
++			t.Errorf("filePathFromHoverURL(%q) = %q, %t; want %q", tc.uri, got, known, tc.want)
++		}
++	}
++}

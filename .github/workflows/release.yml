@@ -79,6 +79,7 @@ jobs:
           cp third_party/licenses/json-c-COPYING out/dist/rnparmor-linux-amd64/licenses/
           cp third_party/licenses/mygo-MIT.txt out/dist/rnparmor-linux-amd64/licenses/
           cp third_party/licenses/purego-Apache-2.0.txt out/dist/rnparmor-linux-amd64/licenses/
+          cp third_party/licenses/mscfb-LICENSE.txt third_party/licenses/msoleps-Apache-2.0.txt out/dist/rnparmor-linux-amd64/licenses/
           smoke_out="$(./out/dist/rnparmor-linux-amd64/rnparmor --smoke-test)"
           echo "$smoke_out"
           echo "$smoke_out" | grep -Fx "app_version=${{ steps.tag.outputs.value }}"

@@ -1,8 +1,10 @@
 package rnp
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -44,12 +46,89 @@ func readLimited(path string) ([]byte, error) {
 // ReadRegularLimited opens path without following a symlink, checks that the
 // handle is a regular file, and stops at MaxInput+1 bytes.
 func ReadRegularLimited(path string) ([]byte, error) {
+	return ReadRegularLimit(context.Background(), path, MaxInput)
+}
+
+// ReadRegularLimit reads one regular file through the open handle.
+// It stops after limit+1 bytes so a growing file cannot pass the check
+// that was made on an earlier stat. A canceled ctx abandons the buffer.
+func ReadRegularLimit(ctx context.Context, path string, limit int64) ([]byte, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("%w: %s", ErrRelative, path)
+	}
+	if limit < 0 {
+		return nil, ErrTooLarge
+	}
 	f, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return readCap(f)
+	return readCapLimit(ctx, f, limit)
+}
+
+func readCapLimit(ctx context.Context, f *os.File, limit int64) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	buf := make([]byte, 0, 4096)
+	tmp := make([]byte, 32<<10)
+	defer wipe(tmp)
+	for {
+		if err := ctx.Err(); err != nil {
+			wipe(buf)
+			return nil, err
+		}
+		n, err := f.Read(tmp)
+		if n > 0 {
+			next, gerr := growAppend(buf, tmp[:n], int(limit))
+			if gerr != nil {
+				return nil, gerr
+			}
+			buf = next
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			wipe(buf)
+			return nil, err
+		}
+		if n == 0 {
+			break
+		}
+	}
+	if len(buf) == 0 {
+		return nil, ErrEmpty
+	}
+	return buf, nil
+}
+
+// growAppend appends src and wipes the previous block when the slice moves.
+// max is the largest length that may be kept. One byte past max is too large.
+func growAppend(dst, src []byte, max int) ([]byte, error) {
+	if len(src) == 0 {
+		return dst, nil
+	}
+	if max < 0 || len(dst) > max || len(src) > max-len(dst) {
+		wipe(dst)
+		return nil, ErrTooLarge
+	}
+	need := len(dst) + len(src)
+	if cap(dst) < need {
+		ncap := cap(dst) * 2
+		if ncap < need {
+			ncap = need
+		}
+		if ncap > max {
+			ncap = max
+		}
+		next := make([]byte, len(dst), ncap)
+		copy(next, dst)
+		wipe(dst)
+		dst = next
+	}
+	return append(dst, src...), nil
 }
 
 // commitNew writes data to a temporary file in the destination directory

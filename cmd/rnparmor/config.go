@@ -11,15 +11,16 @@ import (
 // userConfig is the on-disk preference file. It has no passphrase,
 // password, plaintext, ciphertext, or key material fields.
 type userConfig struct {
-	Workspace    string   `json:"workspace,omitempty"`
-	Lang         string   `json:"lang,omitempty"`
-	Tab          *int     `json:"tab,omitempty"`
-	KeySplitPct  *float32 `json:"keySplitPct,omitempty"`
-	TextSplitPct *float32 `json:"textSplitPct,omitempty"`
-	FileSplitPct *float32 `json:"fileSplitPct,omitempty"`
-	EncCipher    string   `json:"encCipher,omitempty"`
-	EncCompress  string   `json:"encCompress,omitempty"`
-	PacketAsJSON *bool    `json:"packetAsJSON,omitempty"`
+	Workspace              string   `json:"workspace,omitempty"`
+	Lang                   string   `json:"lang,omitempty"`
+	Tab                    *int     `json:"tab,omitempty"`
+	KeySplitPct            *float32 `json:"keySplitPct,omitempty"`
+	TextSplitPct           *float32 `json:"textSplitPct,omitempty"`
+	FileSplitPct           *float32 `json:"fileSplitPct,omitempty"`
+	EncCipher              string   `json:"encCipher,omitempty"`
+	EncCompress            string   `json:"encCompress,omitempty"`
+	PacketAsJSON           *bool    `json:"packetAsJSON,omitempty"`
+	MailDefaultFingerprint string   `json:"mailDefaultFingerprint,omitempty"`
 }
 
 func validSplitPct(v float32) bool {
@@ -218,6 +219,7 @@ func writeUserConfig(path string, cfg userConfig) error {
 // langFlagSet means --lang chose the language for this run; the file's lang
 // stays savedLang and is not marked dirty.
 func (s *uiState) applyUserConfig(cfg userConfig, langFlagSet bool) {
+	s.mailDefaultFP = mailFingerprint(cfg.MailDefaultFingerprint)
 	s.savedLang = cfg.Lang
 	s.langDirty = false
 	if !langFlagSet {
@@ -227,8 +229,11 @@ func (s *uiState) applyUserConfig(cfg userConfig, langFlagSet bool) {
 	}
 	if usableSavedWorkspace(cfg.Workspace) {
 		ws := strings.TrimSpace(cfg.Workspace)
-		if ws != s.workspace && len(s.keys) > 0 {
-			s.badgesSuspended = true
+		if ws != s.workspace {
+			s.mailKeys = nil
+			if len(s.keys) > 0 {
+				s.badgesSuspended = true
+			}
 		}
 		s.workspace = ws
 		s.savedWorkspace = ws
@@ -258,7 +263,7 @@ func (s *uiState) applyUserConfig(cfg userConfig, langFlagSet bool) {
 }
 
 func (s *uiState) snapshotUserConfig() userConfig {
-	cfg := userConfig{}
+	cfg := userConfig{MailDefaultFingerprint: mailFingerprint(s.mailDefaultFP)}
 	if s.keepWorkspace && usableSavedWorkspace(s.savedWorkspace) {
 		cfg.Workspace = strings.TrimSpace(s.savedWorkspace)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/assets/icons"
+	"github.com/r404r/RnpArmor/internal/mailpgp"
 	"github.com/r404r/RnpArmor/internal/rnp"
 )
 
@@ -62,6 +63,13 @@ type uiState struct {
 	encCipher       string
 	encCompress     string
 	encSign         bool
+
+	mail          mailWorkbench
+	mailDefaultFP string
+	mailDispatch  func(func())
+	// Mail receives keys only from a successful refresh of the current
+	// workspace generation. Other tabs may keep their last key list.
+	mailKeys []rnp.KeySummary
 
 	fileSrc      string
 	fileDst      string
@@ -288,6 +296,9 @@ type uiState struct {
 }
 
 func main() {
+	if mailWorkerIntegrated(os.Args) {
+		return
+	}
 	smoke := flag.Bool("smoke-test", false, "probe librnp and exit")
 	smokeOut := flag.String("smoke-out", "", "write smoke-test output to file")
 	langFlag := flag.String("lang", "", "ui language: en|zh|ja")
@@ -375,9 +386,17 @@ func main() {
 	if persistConfig {
 		st.applyUserConfig(loaded, langFlagSet)
 	}
+	st.mail.processor = func(ctx context.Context, request mailpgp.Request, callbacks mailpgp.Callbacks) (mailpgp.Result, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return mailpgp.Result{}, err
+		}
+		return mailpgp.RunWorker(ctx, exe, request, callbacks)
+	}
 
 	mygo.App.WhenReady(func() {
 		mygo.App.OnBeforeQuit(st.handleBeforeQuit)
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { st.resetMail() })
 		mygo.App.OnQuitCanceled(st.handleQuitCanceled)
 		if runtime.GOOS == "darwin" {
 			if err := mygo.App.Dock.SetIcon(icons.AppIconPNG); err != nil {
@@ -392,6 +411,7 @@ func main() {
 		}
 		w.OnClosed(func() {
 			st.mainClosed = true
+			st.resetMail()
 			st.closeAboutWindow()
 			st.closeNewKeyWindow()
 			st.closeImportWindow()
@@ -404,10 +424,14 @@ func main() {
 			st.closeMergeWindow()
 		})
 		st.mainWin = w
+		if st.mail.processor != nil {
+			st.mail.platform = newMailPlatform(w)
+		}
 		st.applyMainMenu()
 		st.autoLoadKeyring()
 	})
 	if err := mygo.App.Run(); err != nil {
+		st.resetMail()
 		fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(1)
 	}
@@ -857,7 +881,11 @@ func (s *uiState) view(c *ui.Context) {
 		}
 		return
 	}
-	ui.AlertDialog(c, &s.alertOpen, s.alertTitle, s.alertMsg, s.tr("btn.ok"))
+	if s.alertOpen {
+		ui.AlertDialog(c, &s.alertOpen, s.alertTitle, s.alertMsg, s.tr("btn.ok"))
+		return
+	}
+	s.viewMailDialogs(c)
 }
 
 func (s *uiState) statusLine() string {
@@ -1413,6 +1441,9 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		s.badgesSuspended = false
 		kept := s.selected
 		s.keys = out.keys
+		if s.wsGen == out.wsGen {
+			s.mailKeys = out.keys
+		}
 		if res.hasForceSelect {
 			s.selected = res.forceSelect
 		} else {
@@ -1437,6 +1468,9 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 	}
 	if sameWorkspace(s.workspace, out.workspace) && out.suspendBadges {
 		s.badgesSuspended = true
+		if s.wsGen == out.wsGen {
+			s.mailKeys = nil
+		}
 	}
 	if res.hasSessionLoaded {
 		s.sessionLoaded = res.sessionLoaded
@@ -1755,6 +1789,7 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	changed := s.workspace != dir
 	if changed {
 		s.workspace = dir
+		s.mailKeys = nil
 		s.badgesSuspended = true
 		s.wsGen++
 		s.pickEpoch++
@@ -1763,6 +1798,7 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	}
 	s.mu.Unlock()
 	if changed {
+		s.resetMail()
 		// Close after releasing the lock. The window's OnClosed takes it too.
 		s.dispatchPendingMergeClose()
 	}
