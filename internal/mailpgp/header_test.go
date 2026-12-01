@@ -200,8 +200,22 @@ func TestMSGOutlookFallback(t *testing.T) {
 		"0037/001F": utf16Prop("only-subject"),
 		"0039/0040": {1, 2, 3, 4, 5, 6, 7, 8},
 	})
-	if onlySender.From != "" || onlySender.Date != "" || onlySender.Subject != "only-subject" {
+	if onlySender.From != "QA Sender <sender@test.example>" || onlySender.Fields.From.Origin != HeaderOriginSender || onlySender.Fields.From.Covered {
+		t.Fatalf("sender source %+v", onlySender.Fields.From)
+	}
+	if onlySender.Date != "" || onlySender.Subject != "only-subject" || onlySender.Fields.Subject.Origin != HeaderOriginOutlook {
 		t.Fatalf("sender or filetime used %+v", onlySender)
+	}
+	nominal := headerFromProps(map[string][]byte{
+		"0042/001F": utf16Prop("Nominal"),
+		"0064/001F": utf16Prop("EX"),
+		"0065/001F": utf16Prop("/o=QA/ou=Lab/cn=Recipients/cn=Nominal"),
+		"5D02/001F": utf16Prop("nominal@example.test"),
+		"0C1A/001F": utf16Prop("Actual"),
+		"5D01/001F": utf16Prop("actual@example.test"),
+	})
+	if nominal.From != "Nominal <nominal@example.test>" || nominal.Fields.From.Origin != HeaderOriginOutlook || nominal.Fields.From.Covered || strings.Contains(nominal.From, "/o=") || strings.Contains(nominal.From, "actual@") {
+		t.Fatalf("nominal from %+v", nominal)
 	}
 	emailOnly := headerFromProps(map[string][]byte{"0065/001F": utf16Prop("alice@test.example")})
 	if emailOnly.From != "alice@test.example" {
@@ -233,7 +247,7 @@ func TestMSGOutlookFallback(t *testing.T) {
 	sj = append(sj, "\r\nFrom: a@b.c\r\n"...)
 	page := mustParseMSG(t, cfbBytes(t, func(tree *cfbTree) {
 		tree.add(0, "__substg1.0_007D001E", 2, sj)
-		tree.add(0, "__substg1.0_3FDE0003", 2, u32prop(932))
+		tree.add(0, "__substg1.0_3FFD0003", 2, u32prop(932))
 		tree.add(0, "__substg1.0_0037001F", 2, utf16Prop("回退"))
 	}))
 	if page.header.Subject != "日本語" || page.header.Fields.Subject.Origin != HeaderOriginMessage || page.header.From != "a@b.c" {
@@ -248,7 +262,7 @@ func TestMSGOutlookFallback(t *testing.T) {
 	}
 	unknown := headerFromProps(map[string][]byte{
 		"007D/001E": append([]byte(nil), sj...),
-		"3FDE/0003": u32prop(99999),
+		"3FFD/0003": u32prop(99999),
 		"0037/001F": utf16Prop("回退"),
 	})
 	if unknown.Subject != "回退" || strings.Contains(unknown.Subject, "日本語") {
@@ -256,14 +270,14 @@ func TestMSGOutlookFallback(t *testing.T) {
 	}
 	euro := headerFromProps(map[string][]byte{
 		"007D/001E": []byte("Subject: caf\x80\r\n"),
-		"3FDE/0003": u32prop(1252),
+		"3FFD/0003": u32prop(1252),
 	})
 	if euro.Subject != "caf€" || euro.Fields.Subject.Damaged {
 		t.Fatalf("cp1252 %q %+v", euro.Subject, euro.Fields.Subject)
 	}
 	asciiPage := headerFromProps(map[string][]byte{
 		"007D/001E": []byte("Subject: caf\x80\r\n"),
-		"3FDE/0003": u32prop(20127),
+		"3FFD/0003": u32prop(20127),
 		"0037/001F": utf16Prop("回退"),
 	})
 	if asciiPage.Subject != "回退" {
@@ -273,7 +287,7 @@ func TestMSGOutlookFallback(t *testing.T) {
 	prefer := headerFromProps(map[string][]byte{
 		"007D/001F": utf16Prop("Subject: Hello\r\n"),
 		"007D/001E": []byte("Subject: Other\r\n"),
-		"3FDE/0003": u32prop(65001),
+		"3FFD/0003": u32prop(65001),
 	})
 	if prefer.Subject != "Hello" {
 		t.Fatalf("001F lost %q", prefer.Subject)
@@ -281,7 +295,7 @@ func TestMSGOutlookFallback(t *testing.T) {
 	odd := headerFromProps(map[string][]byte{
 		"007D/001F": {0x48, 0x00, 0x69},
 		"007D/001E": []byte("Subject: Other\r\n"),
-		"3FDE/0003": u32prop(65001),
+		"3FFD/0003": u32prop(65001),
 		"0037/001F": utf16Prop("Fallback"),
 	})
 	if odd.Subject != "Fallback" || odd.Fields.Subject.Origin != HeaderOriginOutlook {
@@ -291,8 +305,16 @@ func TestMSGOutlookFallback(t *testing.T) {
 		"0037/001F": []byte{0x00, 0xD8, 0x00, 0x00},
 		"0C1A/001F": utf16Prop("QA Sender"),
 	})
-	if surrogate.Subject != "" || surrogate.From != "" {
+	if surrogate.Subject != "" || surrogate.From != "QA Sender" || surrogate.Fields.From.Origin != HeaderOriginSender || surrogate.Fields.From.Covered {
 		t.Fatalf("bad unicode accepted %+v", surrogate)
+	}
+	pageIgnored := headerFromProps(map[string][]byte{
+		"007D/001E": append([]byte(nil), sj...),
+		"3FDE/0003": u32prop(932),
+		"0037/001F": utf16Prop("回退"),
+	})
+	if pageIgnored.Subject != "回退" || strings.Contains(pageIgnored.Subject, "日本語") {
+		t.Fatalf("3FDE decoded a header %+v", pageIgnored)
 	}
 
 	huge := "Subject: " + strings.Repeat("A", maxTransportHeader+32) + "\r\n"

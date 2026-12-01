@@ -2,10 +2,14 @@ package mailpgp
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/mail"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -23,39 +27,46 @@ const (
 	maxHeaderLines     = 512
 	maxEncodedText     = 8192
 	maxHeaderField     = 64 << 10
+	// filetimeEpoch is 100-nanosecond ticks between 1601-01-01 and 1970-01-01.
+	filetimeEpoch = 11644473600
 )
 
 var errWord = errors.New("bad encoded-word")
 
+var headerWord = mime.WordDecoder{CharsetReader: headerCharset}
+
 // headerFromProps reads From, To, Date, and Subject from MAPI properties.
-// Transport headers are unfolded and decoded. Each missing or unusable field
-// falls back on its own to an explicit Unicode property. String8 is converted
-// only with the declared code page. Sender is never From.
+// A usable transport field wins. Each other field falls back on its own.
+// Unicode properties win over String8. String8 uses PidTagMessageCodepage
+// (0x3FFD) only. PidTagInternetCodepage (0x3FDE) is body and HTML, not headers.
 func headerFromProps(props map[string][]byte) Header {
-	if len(props) == 0 {
+	return headerFromMSG(props, nil)
+}
+
+func headerFromMSG(props map[string][]byte, recips []map[string][]byte) Header {
+	if len(props) == 0 && len(recips) == 0 {
 		return Header{}
 	}
 	var h Header
 	if raw, ok := transportHeaderText(props); ok {
 		h = parseTransport(raw)
 	}
-	return applyOutlook(h, props)
+	return applyOutlook(h, props, recips)
 }
 
 func transportHeaderText(props map[string][]byte) (string, bool) {
-	if b, ok := props["007D/001F"]; ok {
-		// A Unicode transport header is authoritative. String8 is not a second guess.
-		if len(b) > maxTransportHeader*2+2 {
+	if _, ok := props["007D/001F"]; ok {
+		// A Unicode transport header is authoritative, even when it cannot be decoded.
+		if b := props["007D/001F"]; len(b) > maxTransportHeader*2+2 {
 			return "", false
 		}
-		return utf16Header(b)
+		return utf16Header(props["007D/001F"])
 	}
 	b, ok := props["007D/001E"]
 	if !ok || len(b) > maxTransportHeader+8 {
 		return "", false
 	}
-	b = bytes.TrimRight(b, "\x00")
-	cp, ok := propLong(props, "3FDE")
+	cp, ok := propLong(props, "3FFD")
 	if !ok {
 		return "", false
 	}
@@ -68,6 +79,28 @@ func propLong(props map[string][]byte, id string) (uint32, bool) {
 		return 0, false
 	}
 	return binary.LittleEndian.Uint32(b[:4]), true
+}
+
+// mergeFixedProps copies fixed PT_LONG and PT_SYSTIME values out of one
+// __properties_version1.0 stream. header is 32 for the root message,
+// 24 for an embedded message, and 8 for an attachment or recipient.
+// Variable-length properties stay in their __substg1.0 streams.
+func mergeFixedProps(dst map[string][]byte, b []byte, header int) {
+	if dst == nil || header < 0 || len(b) < header {
+		return
+	}
+	rest := b[header:]
+	for len(rest) >= 16 {
+		typ := binary.LittleEndian.Uint16(rest[0:2])
+		id := binary.LittleEndian.Uint16(rest[2:4])
+		switch typ {
+		case 0x0003:
+			dst[fmt.Sprintf("%04X/0003", id)] = append([]byte(nil), rest[8:12]...)
+		case 0x0040:
+			dst[fmt.Sprintf("%04X/0040", id)] = append([]byte(nil), rest[8:16]...)
+		}
+		rest = rest[16:]
+	}
 }
 
 // utf16Header rejects odd lengths, a big-endian BOM, and unpaired surrogates.
@@ -113,6 +146,32 @@ func utf16Header(b []byte) (string, bool) {
 	return string(utf16.Decode(u)), true
 }
 
+func propText(props map[string][]byte, id string) (string, bool) {
+	cp, ok := propLong(props, "3FFD")
+	return propTextCP(props, id, cp, ok)
+}
+
+func propTextCP(props map[string][]byte, id string, cp uint32, cpOK bool) (string, bool) {
+	id = strings.ToUpper(id)
+	if _, exists := props[id+"/001F"]; exists {
+		s, ok := unicodeProp(props, id)
+		return s, ok
+	}
+	b, ok := props[id+"/001E"]
+	if !ok || !cpOK {
+		return "", false
+	}
+	s, ok := decodeCodePage(cp, b)
+	if !ok {
+		return "", false
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || !utf8.ValidString(s) {
+		return "", false
+	}
+	return s, true
+}
+
 func unicodeProp(props map[string][]byte, id string) (string, bool) {
 	b, ok := props[strings.ToUpper(id)+"/001F"]
 	if !ok {
@@ -129,63 +188,228 @@ func unicodeProp(props map[string][]byte, id string) (string, bool) {
 	return s, true
 }
 
-func applyOutlook(h Header, props map[string][]byte) Header {
-	if needsFallback(h.Fields.Subject, false) {
-		if s, ok := unicodeProp(props, "0037"); ok {
+func applyOutlook(h Header, props map[string][]byte, recips []map[string][]byte) Header {
+	if needsFallback(h.Fields.Subject, "subject") {
+		if s, ok := propText(props, "0037"); ok {
 			h.Subject = s
 			h.Fields.Subject = HeaderField{Value: s, Origin: HeaderOriginOutlook}
 		}
 	}
-	if needsFallback(h.Fields.From, true) {
-		if s, ok := outlookFrom(props); ok {
+	if needsFallback(h.Fields.From, "from") {
+		if s, origin, ok := outlookFrom(props); ok {
 			h.From = s
-			h.Fields.From = HeaderField{Value: s, Origin: HeaderOriginOutlook}
+			h.Fields.From = HeaderField{Value: s, Origin: origin}
+		} else {
+			h.From = ""
+			h.Fields.From = HeaderField{}
 		}
 	}
-	if needsFallback(h.Fields.To, true) {
-		if s, ok := unicodeProp(props, "0E04"); ok {
+	if needsFallback(h.Fields.To, "to") {
+		if s, ok := formatRecipients(recips, props); ok {
 			h.To = s
 			h.Fields.To = HeaderField{Value: s, Origin: HeaderOriginOutlook}
+		} else if s, ok := propText(props, "0E04"); ok {
+			h.To = s
+			h.Fields.To = HeaderField{Value: s, Origin: HeaderOriginOutlook}
+		} else {
+			h.To = ""
+			h.Fields.To = HeaderField{}
+		}
+	}
+	if needsFallback(h.Fields.Date, "date") {
+		if s, ok := formatSubmitTime(props); ok {
+			h.Date = s
+			h.Fields.Date = HeaderField{Value: s, Origin: HeaderOriginOutlook}
+		} else {
+			h.Date = ""
+			h.Fields.Date = HeaderField{}
 		}
 	}
 	return h
 }
 
-// outlookFrom uses sent-representing name and address. PidTagSenderName is not From.
-func outlookFrom(props map[string][]byte) (string, bool) {
-	name, _ := unicodeProp(props, "0042")
-	email, _ := unicodeProp(props, "0065")
+// outlookFrom prefers the nominal sender (sent-representing). The actual
+// sender is a separate source and must not be presented as that From.
+// An Exchange DN is never an SMTP address.
+func outlookFrom(props map[string][]byte) (string, HeaderOrigin, bool) {
+	if s, ok := mailboxOf(props, "0042", "0064", "0065", "5D02"); ok {
+		return s, HeaderOriginOutlook, true
+	}
+	if s, ok := mailboxOf(props, "0C1A", "0C1E", "0C1F", "5D01"); ok {
+		return s, HeaderOriginSender, true
+	}
+	return "", "", false
+}
+
+func mailboxOf(props map[string][]byte, nameID, typeID, emailID, smtpID string) (string, bool) {
+	name, _ := propText(props, nameID)
+	addrType, _ := propText(props, typeID)
+	email, _ := propText(props, emailID)
+	smtp, _ := propText(props, smtpID)
+	return formatPerson(name, smtpAddress(addrType, email, smtp))
+}
+
+func formatRecipients(recips []map[string][]byte, msg map[string][]byte) (string, bool) {
+	if len(recips) == 0 {
+		return "", false
+	}
+	cp, cpOK := propLong(msg, "3FFD")
+	var parts []string
+	for _, r := range recips {
+		typ, ok := propLong(r, "0C15")
+		if !ok || typ != 1 {
+			continue
+		}
+		name, _ := propTextCP(r, "3001", cp, cpOK)
+		addrType, _ := propTextCP(r, "3002", cp, cpOK)
+		email, _ := propTextCP(r, "3003", cp, cpOK)
+		smtp, _ := propTextCP(r, "39FE", cp, cpOK)
+		s, ok := formatPerson(name, smtpAddress(addrType, email, smtp))
+		if !ok {
+			continue
+		}
+		parts = append(parts, s)
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, ", "), true
+}
+
+func formatPerson(name, email string) (string, bool) {
 	name = strings.TrimSpace(name)
 	email = strings.TrimSpace(email)
-	switch {
-	case name != "" && email != "":
-		if strings.Contains(name, "<") && strings.Contains(name, ">") {
-			return name, true
-		}
-		if strings.Contains(email, "<") {
-			return strings.TrimSpace(name + " " + email), true
-		}
-		return name + " <" + email + ">", true
-	case email != "":
-		return email, true
-	case name != "":
-		return name, true
-	default:
+	if name == "" && email == "" {
 		return "", false
+	}
+	return formatMailbox(name, email, false), true
+}
+
+func smtpAddress(addrType, email, smtp string) string {
+	smtp = strings.TrimSpace(smtp)
+	email = strings.TrimSpace(email)
+	if isExchange(addrType) {
+		if validSMTP(smtp) {
+			return smtp
+		}
+		return ""
+	}
+	if validSMTP(smtp) {
+		return smtp
+	}
+	if validSMTP(email) {
+		return email
+	}
+	return ""
+}
+
+func isExchange(addrType string) bool {
+	return strings.EqualFold(strings.TrimSpace(addrType), "EX")
+}
+
+func validSMTP(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s, " \t/\\") || !strings.Contains(s, "@") {
+		return false
+	}
+	a, err := mail.ParseAddress(s)
+	if err != nil || a.Name != "" || a.Address != s {
+		return false
+	}
+	return true
+}
+
+func formatMailbox(name, email string, keepQuotes bool) string {
+	if email == "" {
+		return name
+	}
+	if name == "" {
+		return email
+	}
+	if keepQuotes || needsQuote(name) {
+		return quoteMailbox(name) + " <" + email + ">"
+	}
+	return name + " <" + email + ">"
+}
+
+func needsQuote(name string) bool {
+	return strings.ContainsAny(name, "()<>[]:;@\\,\"")
+}
+
+func quoteMailbox(name string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range name {
+		if r == '\\' || r == '"' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func formatSubmitTime(props map[string][]byte) (string, bool) {
+	b, ok := props["0039/0040"]
+	if !ok || len(b) < 8 {
+		return "", false
+	}
+	ticks := binary.LittleEndian.Uint64(b[:8])
+	if ticks == 0 {
+		return "", false
+	}
+	const ticksPerSec = 10000000
+	sec := ticks / ticksPerSec
+	if sec > 1<<63-1 {
+		return "", false
+	}
+	frac := ticks % ticksPerSec
+	t := time.Unix(int64(sec)-filetimeEpoch, int64(frac)*100).UTC()
+	if t.Year() < 1980 || t.Year() > 2200 {
+		return "", false
+	}
+	if t.Second() == 0 && t.Nanosecond() == 0 {
+		return t.Format("2006-01-02 15:04 UTC"), true
+	}
+	return t.Format("2006-01-02 15:04:05 UTC"), true
+}
+
+func needsFallback(f HeaderField, kind string) bool {
+	switch kind {
+	case "date":
+		if strings.TrimSpace(f.Value) == "" {
+			return true
+		}
+		_, err := mail.ParseDate(f.Value)
+		return err != nil
+	case "from", "to":
+		return !validAddressList(f.Value)
+	default:
+		if strings.TrimSpace(f.Value) == "" {
+			return true
+		}
+		if !f.Damaged {
+			return false
+		}
+		return !hasReadable(f.Value)
 	}
 }
 
-func needsFallback(f HeaderField, keepAddress bool) bool {
-	if strings.TrimSpace(f.Value) == "" {
-		return true
-	}
-	if !f.Damaged {
+func validAddressList(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
 		return false
 	}
-	if keepAddress && strings.Contains(f.Value, "<") && strings.Contains(f.Value, ">") {
+	list, err := mail.ParseAddressList(s)
+	if err != nil || len(list) == 0 {
 		return false
 	}
-	return !hasReadable(f.Value)
+	for _, a := range list {
+		if !validSMTP(a.Address) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasReadable(s string) bool {
@@ -226,7 +450,7 @@ func parseTransport(raw string) Header {
 	n := 0
 	for _, line := range lines {
 		if line == "" {
-			continue
+			break
 		}
 		n++
 		if n > maxHeaderLines {
@@ -247,7 +471,7 @@ func parseTransport(raw string) Header {
 	for _, line := range lines {
 		if line == "" {
 			flush()
-			continue
+			break
 		}
 		if (line[0] == ' ' || line[0] == '\t') && have {
 			curV += line
@@ -306,6 +530,11 @@ func decodeField(v, kind string) HeaderField {
 	switch kind {
 	case "from", "to":
 		out, damaged = decodeAddressList(v)
+	case "date":
+		out, damaged = decodeWords(v)
+		if _, err := mail.ParseDate(strings.TrimSpace(out)); err != nil {
+			damaged = true
+		}
 	default:
 		if strings.Contains(v, "=?") {
 			out, damaged = decodeWords(v)
@@ -325,6 +554,23 @@ func decodeField(v, kind string) HeaderField {
 }
 
 func decodeAddressList(s string) (string, bool) {
+	decoded, damaged := decodeOutsideAngles(s)
+	list, err := mail.ParseAddressList(decoded)
+	if err != nil || len(list) == 0 {
+		return decoded, true
+	}
+	parts := make([]string, 0, len(list))
+	for _, a := range list {
+		if !validSMTP(a.Address) {
+			return decoded, true
+		}
+		keep := a.Name != "" && strings.Contains(decoded, `"`+a.Name+`"`)
+		parts = append(parts, formatMailbox(a.Name, a.Address, keep))
+	}
+	return strings.Join(parts, ", "), damaged
+}
+
+func decodeOutsideAngles(s string) (string, bool) {
 	var b strings.Builder
 	var outside strings.Builder
 	damaged := false
@@ -506,133 +752,97 @@ func onlyWSP(s string) bool {
 }
 
 func decodeOne(word string) (string, error) {
-	if len(word) < 8 || !strings.HasPrefix(word, "=?") || !strings.HasSuffix(word, "?=") {
+	cs, text, ok := splitEncoded(word)
+	if !ok || len(text) > maxEncodedText {
 		return "", errWord
+	}
+	s, err := headerWord.Decode(word)
+	if err != nil || !utf8.ValidString(s) {
+		return "", errWord
+	}
+	if (strings.EqualFold(cs, "us-ascii") || strings.EqualFold(cs, "ascii")) && strings.ContainsRune(s, '\uFFFD') {
+		return "", errWord
+	}
+	return s, nil
+}
+
+func splitEncoded(word string) (charset, text string, ok bool) {
+	if len(word) < 8 || !strings.HasPrefix(word, "=?") || !strings.HasSuffix(word, "?=") {
+		return "", "", false
 	}
 	inner := word[2 : len(word)-2]
 	charset, rest, ok := strings.Cut(inner, "?")
 	if !ok || charset == "" {
-		return "", errWord
+		return "", "", false
 	}
 	enc, text, ok := strings.Cut(rest, "?")
 	if !ok || len(enc) != 1 {
-		return "", errWord
+		return "", "", false
 	}
-	var raw []byte
-	var err error
 	switch enc[0] {
-	case 'B', 'b':
-		raw, err = decodeB(text)
-	case 'Q', 'q':
-		raw, err = decodeQ(text)
+	case 'B', 'b', 'Q', 'q':
 	default:
-		return "", errWord
+		return "", "", false
 	}
-	if err != nil {
-		return "", err
-	}
-	return convertCharset(charset, raw)
+	return charset, text, true
 }
 
-func decodeB(s string) ([]byte, error) {
-	if s == "" {
-		return []byte{}, nil
-	}
-	switch len(s) % 4 {
-	case 1:
-		return nil, errWord
-	case 2:
-		s += "=="
-	case 3:
-		s += "="
-	}
-	out, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
+func headerCharset(charset string, input io.Reader) (io.Reader, error) {
+	raw, err := io.ReadAll(io.LimitReader(input, maxEncodedText+1))
+	if err != nil || len(raw) > maxEncodedText {
 		return nil, errWord
 	}
-	return out, nil
-}
-
-func decodeQ(s string) ([]byte, error) {
-	dec := make([]byte, len(s))
-	n := 0
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '_':
-			dec[n] = ' '
-		case c == '=':
-			if i+2 >= len(s) {
-				return nil, errWord
-			}
-			hi, ok1 := fromHex(s[i+1])
-			lo, ok2 := fromHex(s[i+2])
-			if !ok1 || !ok2 {
-				return nil, errWord
-			}
-			dec[n] = hi<<4 | lo
-			i += 2
-		case c >= ' ' && c <= '~':
-			dec[n] = c
-		default:
+	switch strings.ToLower(charset) {
+	case "utf-8", "utf8":
+		if !utf8.Valid(raw) {
 			return nil, errWord
 		}
-		n++
-	}
-	return dec[:n], nil
-}
-
-func fromHex(b byte) (byte, bool) {
-	switch {
-	case b >= '0' && b <= '9':
-		return b - '0', true
-	case b >= 'A' && b <= 'F':
-		return b - 'A' + 10, true
-	case b >= 'a' && b <= 'f':
-		return b - 'a' + 10, true
-	default:
-		return 0, false
-	}
-}
-
-func convertCharset(charset string, content []byte) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(charset)) {
-	case "utf-8", "utf8":
-		if !utf8.Valid(content) {
-			return "", errWord
-		}
-		return string(content), nil
+		return bytes.NewReader(raw), nil
 	case "us-ascii", "ascii":
-		for _, c := range content {
+		for _, c := range raw {
 			if c >= 0x80 {
-				return "", errWord
+				return nil, errWord
 			}
 		}
-		return string(content), nil
+		return bytes.NewReader(raw), nil
 	case "iso-8859-1", "latin1", "latin-1":
 		var b strings.Builder
-		for _, c := range content {
+		for _, c := range raw {
 			b.WriteRune(rune(c))
 		}
-		return b.String(), nil
+		return strings.NewReader(b.String()), nil
+	}
+	enc, ok := charsetEnc(charset)
+	if !ok {
+		return nil, errWord
+	}
+	s, err := decodeEnc(enc, raw)
+	if err != nil {
+		return nil, err
+	}
+	return strings.NewReader(s), nil
+}
+
+func charsetEnc(charset string) (encoding.Encoding, bool) {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
 	case "windows-1252", "cp1252":
-		return decodeEnc(charmap.Windows1252, content)
+		return charmap.Windows1252, true
 	case "iso-2022-jp":
-		return decodeEnc(japanese.ISO2022JP, content)
+		return japanese.ISO2022JP, true
 	case "euc-jp":
-		return decodeEnc(japanese.EUCJP, content)
+		return japanese.EUCJP, true
 	case "shift_jis", "shift-jis":
-		return decodeEnc(japanese.ShiftJIS, content)
+		return japanese.ShiftJIS, true
 	case "gb2312", "gbk":
-		// gb2312 has no separate decoder here. GBK is the explicit superset table.
-		return decodeEnc(simplifiedchinese.GBK, content)
+		return simplifiedchinese.GBK, true
 	case "gb18030":
-		return decodeEnc(simplifiedchinese.GB18030, content)
+		return simplifiedchinese.GB18030, true
 	case "big5":
-		return decodeEnc(traditionalchinese.Big5, content)
+		return traditionalchinese.Big5, true
 	case "euc-kr":
-		return decodeEnc(korean.EUCKR, content)
+		return korean.EUCKR, true
 	default:
-		return "", errWord
+		return nil, false
 	}
 }
 
@@ -701,8 +911,10 @@ func codePageEnc(cp uint32) (encoding.Encoding, bool) {
 }
 
 // mergeHeader fills empty destination fields from src.
-// fromSigned marks an undamaged message field covered only when src was parsed
-// from this layer's signed entity. Outlook and outer values stay uncovered.
+// A sender-only value does not block a real header from the signed or
+// transport layer. fromSigned marks an undamaged message field covered
+// only when src was parsed from this layer's signed entity.
+// Outlook, sender, and outer values stay uncovered.
 func mergeHeader(dst, src Header, fromSigned bool) Header {
 	dst.From, dst.Fields.From = mergeOne(dst.From, dst.Fields.From, src.From, src.Fields.From, fromSigned)
 	dst.To, dst.Fields.To = mergeOne(dst.To, dst.Fields.To, src.To, src.Fields.To, fromSigned)
@@ -712,7 +924,7 @@ func mergeHeader(dst, src Header, fromSigned bool) Header {
 }
 
 func mergeOne(dstV string, dstF HeaderField, srcV string, srcF HeaderField, fromSigned bool) (string, HeaderField) {
-	if strings.TrimSpace(dstV) != "" {
+	if strings.TrimSpace(dstV) != "" && dstF.Origin != HeaderOriginSender {
 		if dstF.Value == "" {
 			dstF.Value = dstV
 			if dstF.Origin == "" {
@@ -722,13 +934,13 @@ func mergeOne(dstV string, dstF HeaderField, srcV string, srcF HeaderField, from
 		return dstV, dstF
 	}
 	if strings.TrimSpace(srcV) == "" {
-		return "", HeaderField{}
+		return dstV, dstF
 	}
 	f := srcF
 	if f.Value == "" {
 		f.Value = srcV
 	}
-	if fromSigned && f.Origin != HeaderOriginOuter && f.Origin != HeaderOriginOutlook && !f.Damaged {
+	if fromSigned && f.Origin != HeaderOriginOuter && f.Origin != HeaderOriginOutlook && f.Origin != HeaderOriginSender && !f.Damaged {
 		f.Covered = true
 		if f.Origin == "" {
 			f.Origin = HeaderOriginMessage

@@ -46,13 +46,16 @@ type Header struct {
 // HeaderOrigin is the source of one displayed field.
 // message is this layer's own header block.
 // outer is a fillHeader copy from an enclosing message.
-// outlook is a Unicode MAPI property used when the transport field is missing or unusable.
+// outlook is a nominal MAPI property (sent-representing, recipient, subject, or submit time)
+// used when the transport field is missing or unusable.
+// sender is only the actual sending agent. It is not a known From.
 type HeaderOrigin string
 
 const (
 	HeaderOriginMessage HeaderOrigin = "message"
 	HeaderOriginOuter   HeaderOrigin = "outer"
 	HeaderOriginOutlook HeaderOrigin = "outlook"
+	HeaderOriginSender  HeaderOrigin = "sender"
 )
 
 // HeaderField is one displayed header value.

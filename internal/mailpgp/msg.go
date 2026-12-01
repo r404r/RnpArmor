@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"sort"
 	"strings"
 	"unicode/utf16"
 
@@ -54,6 +55,9 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		return doc, ErrTooLarge
 	}
 	props := map[string][]byte{}
+	var rootFixed []byte
+	recips := map[string]*msgRecip{}
+	var recipOrder []string
 	groups := map[string]*msgAttach{}
 	var order []string
 	embedded := map[string]*embeddedMSG{}
@@ -72,8 +76,9 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		name := f.Name
 		root := len(f.Path) == 0
 		group := directAttach(f.Path)
-		msgKey, attachKey, embKind, embOK := embeddedSite(f.Path)
-		if !neededMSGStream(name, root, group != "") && !embOK {
+		recip := directRecipient(f.Path)
+		msgKey, childKey, embKind, embOK := embeddedSite(f.Path)
+		if !neededMSGStream(name, root, group != "", recip != "") && !embOK {
 			continue
 		}
 		if f.Size > int64(maxMailBytes) {
@@ -93,11 +98,15 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		if embOK {
 			ed := embedded[msgKey]
 			if ed == nil {
-				ed = &embeddedMSG{props: map[string][]byte{}, groups: map[string]*msgAttach{}}
+				ed = &embeddedMSG{props: map[string][]byte{}, groups: map[string]*msgAttach{}, recips: map[string]*msgRecip{}}
 				embedded[msgKey] = ed
 				embOrder = append(embOrder, msgKey)
 			}
 			if embKind == "prop" {
+				if strings.EqualFold(name, "__properties_version1.0") {
+					ed.fixed = buf
+					continue
+				}
 				if id, typ, ok := propName(name); ok {
 					up := strings.ToUpper(id)
 					if headerPropID(up) || up == "1000" || up == "1013" {
@@ -106,13 +115,31 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 				}
 				continue
 			}
-			at := ed.groups[attachKey]
+			if embKind == "recip" {
+				fillRecip(ed.recip(childKey), name, buf)
+				continue
+			}
+			at := ed.groups[childKey]
 			if at == nil {
 				at = &msgAttach{}
-				ed.groups[attachKey] = at
-				ed.order = append(ed.order, attachKey)
+				ed.groups[childKey] = at
+				ed.order = append(ed.order, childKey)
 			}
 			fillAttachStream(at, name, buf)
+			continue
+		}
+		if strings.EqualFold(name, "__properties_version1.0") && root {
+			rootFixed = buf
+			continue
+		}
+		if recip != "" {
+			r := recips[recip]
+			if r == nil {
+				r = &msgRecip{props: map[string][]byte{}}
+				recips[recip] = r
+				recipOrder = append(recipOrder, recip)
+			}
+			fillRecip(r, name, buf)
 			continue
 		}
 		if strings.EqualFold(name, "__properties_version1.0") && group != "" {
@@ -168,7 +195,10 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 			order = append(order, key)
 		}
 	}
-	doc.header = headerFromProps(props)
+	if len(rootFixed) > 0 {
+		mergeFixedProps(props, rootFixed, 32)
+	}
+	doc.header = headerFromMSG(props, recipSlice(recips, recipOrder))
 	var atts []msgAttach
 	for _, key := range order {
 		at := groups[key]
@@ -189,19 +219,47 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 	}
 	for _, key := range embOrder {
 		ed := embedded[key]
+		if ed != nil && len(ed.fixed) > 0 {
+			mergeFixedProps(ed.props, ed.fixed, 24)
+		}
 		raw := mimeFromEmbedded(ed)
 		if len(raw) == 0 {
 			continue
 		}
-		doc.nested = append(doc.nested, nestedMsg{raw: raw, subject: headerFromProps(ed.props).Subject})
+		doc.nested = append(doc.nested, nestedMsg{raw: raw, subject: headerFromMSG(ed.props, ed.recipientSlice()).Subject})
 	}
 	return doc, nil
 }
 
 type embeddedMSG struct {
-	props  map[string][]byte
-	groups map[string]*msgAttach
-	order  []string
+	props      map[string][]byte
+	fixed      []byte
+	groups     map[string]*msgAttach
+	order      []string
+	recips     map[string]*msgRecip
+	recipOrder []string
+}
+
+func (ed *embeddedMSG) recip(name string) *msgRecip {
+	r := ed.recips[name]
+	if r == nil {
+		r = &msgRecip{props: map[string][]byte{}}
+		ed.recips[name] = r
+		ed.recipOrder = append(ed.recipOrder, name)
+	}
+	return r
+}
+
+func (ed *embeddedMSG) recipientSlice() []map[string][]byte {
+	if ed == nil {
+		return nil
+	}
+	return recipSlice(ed.recips, ed.recipOrder)
+}
+
+type msgRecip struct {
+	props      map[string][]byte
+	propStream []byte
 }
 
 func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach, job *jobLimit) (parsed, error) {
@@ -429,12 +487,12 @@ func foldBase64(data []byte) []byte {
 	return out
 }
 
-func neededMSGStream(name string, root, attach bool) bool {
+func neededMSGStream(name string, root, attach, recip bool) bool {
 	if strings.EqualFold(name, gpgOLOriginal) || strings.EqualFold(name, gpgOLMIME) || strings.Contains(strings.ToLower(name), "gpgol") {
 		return root || attach
 	}
 	if strings.EqualFold(name, "__properties_version1.0") {
-		return attach
+		return root || attach || recip
 	}
 	id, _, ok := propName(name)
 	if !ok {
@@ -446,6 +504,8 @@ func neededMSGStream(name string, root, attach bool) bool {
 		return attach
 	case "1000", "1013":
 		return root
+	case "3001", "3002", "3003", "39FE", "0C15":
+		return recip
 	default:
 		return root && headerPropID(up)
 	}
@@ -453,7 +513,17 @@ func neededMSGStream(name string, root, attach bool) bool {
 
 func headerPropID(id string) bool {
 	switch id {
-	case "007D", "0037", "0042", "0065", "0E04", "3FDE":
+	case "007D", "0037", "0039", "0042", "0064", "0065", "0E04", "3FFD",
+		"0C1A", "0C1E", "0C1F", "5D01", "5D02":
+		return true
+	default:
+		return false
+	}
+}
+
+func recipientPropID(id string) bool {
+	switch id {
+	case "3001", "3002", "3003", "39FE", "0C15":
 		return true
 	default:
 		return false
@@ -530,6 +600,50 @@ func methodFromPropertyStream(b []byte) (uint32, bool) {
 	return 0, false
 }
 
+func directRecipient(path []string) string {
+	if len(path) != 1 {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(path[0]), "__recip_version1.0_") {
+		return path[0]
+	}
+	return ""
+}
+
+func fillRecip(r *msgRecip, name string, buf []byte) {
+	if r == nil {
+		return
+	}
+	if strings.EqualFold(name, "__properties_version1.0") {
+		r.propStream = buf
+		return
+	}
+	id, typ, ok := propName(name)
+	if !ok || !recipientPropID(strings.ToUpper(id)) {
+		return
+	}
+	r.props[strings.ToUpper(id)+"/"+strings.ToUpper(typ)] = buf
+}
+
+func recipSlice(m map[string]*msgRecip, order []string) []map[string][]byte {
+	names := append([]string(nil), order...)
+	sort.Strings(names)
+	out := make([]map[string][]byte, 0, len(names))
+	for _, name := range names {
+		r := m[name]
+		if r == nil {
+			continue
+		}
+		if len(r.propStream) > 0 {
+			mergeFixedProps(r.props, r.propStream, 8)
+		}
+		if len(r.props) > 0 {
+			out = append(out, r.props)
+		}
+	}
+	return out
+}
+
 // directAttach is the attachment storage that immediately owns this stream.
 // The key is the full parent path. Recipient, embedded-message, and root
 // property streams are not attachments. mscfb Path is the parent storages
@@ -547,8 +661,8 @@ func directAttach(path []string) string {
 }
 
 // embeddedSite reports a stream that belongs to one embedded message (PidTag 0x3701000D).
-// A second embedded level is ignored. kind is "prop" or "attach".
-func embeddedSite(path []string) (msgKey, attachKey, kind string, ok bool) {
+// A second embedded level is ignored. kind is "prop", "attach", or "recip".
+func embeddedSite(path []string) (msgKey, childKey, kind string, ok bool) {
 	at := -1
 	hits := 0
 	for i, p := range path {
@@ -561,13 +675,17 @@ func embeddedSite(path []string) (msgKey, attachKey, kind string, ok bool) {
 		return "", "", "", false
 	}
 	msgKey = strings.Join(path[:at+1], "/")
-	if at == len(path)-1 {
+	rest := path[at+1:]
+	switch {
+	case len(rest) == 0:
 		return msgKey, "", "prop", true
+	case len(rest) == 1 && strings.Contains(rest[0], "__attach_version1.0_"):
+		return msgKey, rest[0], "attach", true
+	case len(rest) == 1 && strings.Contains(strings.ToLower(rest[0]), "__recip_version1.0_"):
+		return msgKey, rest[0], "recip", true
+	default:
+		return "", "", "", false
 	}
-	if at == len(path)-2 && strings.Contains(path[len(path)-1], "__attach_version1.0_") {
-		return msgKey, path[len(path)-1], "attach", true
-	}
-	return "", "", "", false
 }
 
 func fillAttachStream(at *msgAttach, name string, buf []byte) {
@@ -620,7 +738,7 @@ func mimeFromEmbedded(ed *embeddedMSG) []byte {
 		}
 		atts = append(atts, *at)
 	}
-	header := headerFromProps(ed.props)
+	header := headerFromMSG(ed.props, ed.recipientSlice())
 	body := propBytes(ed.props, "1000")
 	html := propBytes(ed.props, "1013")
 	if len(body) == 0 && len(html) == 0 && len(atts) == 0 {
