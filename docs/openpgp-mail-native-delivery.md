@@ -12,6 +12,8 @@ MyGo v0.10.0 binds its existing incoming Windows and macOS targets to the native
 
 MyGo's proposed passive `FileDragHover` method reports a Boolean. The mail drop zone needs local paths when the source offers them, so it can flag unsupported extensions before release. Use a temporary Go module file with an isolated copy of MyGo v0.10.0 to test the metadata extension. For a platform package built with that extension, run the build and adapter tests with the same module file. Record the Explorer or Finder behavior separately. [MyGo passive hover proposal](https://github.com/egoist/mygo/pull/2607)
 
+The [Windows metadata patch](../third_party/patches/mygo-v0.10.0-file-drag-paths.patch) reads a bounded list of `CF_HDROP` names during `DragEnter`. The drop zone uses the snapshot only for its hover message. Leaving clears it, and dropping still reads the delivered names. The Windows package script applies the patch to a build-local copy of the pinned module and uses the same temporary module file for build and tests. An unpatched MyGo build can still validate the files delivered by the drop and asks the user to wait for validation during hover.
+
 ## Wayland and KDE KIO
 
 KIO already has a destination-directory protocol for file promises from Ark. Its `DropJob` detects the two formats `application/x-kde-ark-dndextract-service` and `application/x-kde-ark-dndextract-path`, then calls `org.kde.ark.DndExtract.extractSelectedFilesTo` over the local session bus with the drop location. It sends a directory and waits for the method reply. [KIO DropJob source](https://github.com/KDE/kio/blob/be4883bd816fa5737ee8cf5153936a771e8c8270/src/widgets/dropjob.cpp)

@@ -112,13 +112,19 @@ func (s *uiState) viewMailInput(c *ui.Context) {
 		if zone.FileDragOver() {
 			title, hint = s.mailText("drop_unknown"), s.mailText("formats")
 			border := t.Accent
-			if m.platform != nil {
-				if paths, known := m.platform.HoverFiles(zone); known {
-					if validMailSelection(paths) {
-						title = s.mailText("drop_ready")
-					} else {
-						title, border = s.mailText("drop_invalid"), t.Danger
-					}
+			var paths []string
+			var known bool
+			if hover, ok := any(zone).(interface{ FileDragPaths() ([]string, bool) }); ok {
+				paths, known = hover.FileDragPaths()
+			}
+			if !known && m.platform != nil {
+				paths, known = m.platform.HoverFiles(zone)
+			}
+			if known {
+				if validMailSelection(paths) {
+					title = s.mailText("drop_ready")
+				} else {
+					title, border = s.mailText("drop_invalid"), t.Danger
 				}
 			}
 			zone.Border(2, border)

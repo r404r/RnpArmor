@@ -1,0 +1,360 @@
+diff --git a/content.go b/content.go
+index 741ea27..44232dc 100644
+--- a/content.go
++++ b/content.go
+@@ -256,6 +256,9 @@ func (h *windowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
+ 		return false
+ 	}
+ 	if c.Event(ev) {
++		if ev.Kind == platform.DataDragOver {
++			c.Event(platform.SurfaceEvent{Kind: platform.FileDragLeave})
++		}
+ 		return true
+ 	}
+ 	if d := ev.Drag; d != nil {
+@@ -266,9 +269,10 @@ func (h *windowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
+ 			if d.HasFiles || slices.Contains(d.Offer.Formats, transfer.FileList) {
+ 				d.Operation = transfer.Negotiate(d.Offer.Operations, transfer.Copy, d.Offer.Suggested)
+ 				if d.Operation == transfer.None {
++					c.Event(platform.SurfaceEvent{Kind: platform.FileDragLeave})
+ 					return false
+ 				}
+-				fileEvent := platform.SurfaceEvent{Kind: platform.FileDragOver, X: ev.X, Y: ev.Y}
++				fileEvent := platform.SurfaceEvent{Kind: platform.FileDragOver, X: ev.X, Y: ev.Y, Files: d.FilePaths}
+ 				if ev.Kind == platform.DataDrop {
+ 					fileEvent.Kind = platform.FileDrop
+ 					paths := ev.Files
+diff --git a/drag_test.go b/drag_test.go
+index fd5bbd6..84f75f0 100644
+--- a/drag_test.go
++++ b/drag_test.go
+@@ -127,10 +127,11 @@ func TestDataDragEndReasonAndPoint(t *testing.T) {
+ }
+ 
+ func TestDataDragPreservesFileDropFallback(t *testing.T) {
+-	var received []string
++	var hovering, received []string
+ 	var listener *FileDropEvent
+ 	w, _, s := contentWindow(t, func(c *ui.Context) {
+ 		e := ui.Box(c).Size(100, 100)
++		hovering, _ = e.FileDragPaths()
+ 		if files := e.DroppedFiles(); files != nil {
+ 			received = append(received, files...)
+ 		}
+@@ -138,14 +139,22 @@ func TestDataDragPreservesFileDropFallback(t *testing.T) {
+ 	paths := []string{filepath.Join(t.TempDir(), "a.txt")}
+ 	data, _ := transfer.FileData(paths...)
+ 	onMain(func() {
+-		d := &platform.DataDragEvent{Offer: transfer.Offer{Formats: data.Formats(), Operations: transfer.Copy | transfer.Move}, Data: data}
++		names := []string{filepath.Join(t.TempDir(), "approaching.eml")}
++		d := &platform.DataDragEvent{Offer: transfer.Offer{Formats: data.Formats(), Operations: transfer.Copy | transfer.Move}, Data: data, FilePaths: names}
+ 		if !s.Send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 20, Drag: d}) || d.Operation != transfer.Copy {
+ 			t.Error("legacy target did not negotiate copy")
+ 		}
++		s.Frame()
++		if !slices.Equal(hovering, names) {
++			t.Errorf("routed hover paths = %q, want %q", hovering, names)
++		}
+ 		if !s.Send(platform.SurfaceEvent{Kind: platform.DataDrop, X: 20, Y: 20, Drag: d}) {
+ 			t.Error("legacy target rejected files")
+ 		}
+ 		s.Frame()
++		if hovering != nil {
++			t.Errorf("hover paths remained after the drop: %q", hovering)
++		}
+ 	})
+ 	if !slices.Equal(received, paths) {
+ 		t.Fatalf("files %q", received)
+diff --git a/internal/platform/drag.go b/internal/platform/drag.go
+index fd806ca..17f3b40 100644
+--- a/internal/platform/drag.go
++++ b/internal/platform/drag.go
+@@ -31,5 +31,8 @@ type DataDragEvent struct {
+ 	Operation transfer.Operation
+ 	Formats   []transfer.Format
+ 	HasFiles  bool
++	// FilePaths is a snapshot of native drag metadata, nil when unavailable.
++	// Derive the paths used for delivery from the Drop event.
++	FilePaths []string
+ 	Resolved  bool // the core substituted its process-local data
+ }
+diff --git a/internal/platform/surface.go b/internal/platform/surface.go
+index 58947cd..5328522 100644
+--- a/internal/platform/surface.go
++++ b/internal/platform/surface.go
+@@ -628,8 +628,8 @@ type SurfaceEvent struct {
+ 	// selection.
+ 	Replace  bool
+ 	From, To int
+-	// Files are the paths of FileDrop's files, or original native paths
+-	// for DataDrop's legacy file-listener fallback.
++	// Files contains paths delivered by FileDrop, original paths for
++	// DataDrop's legacy listener, or path metadata during FileDragOver.
+ 	Files []string
+ 	Drag  *DataDragEvent
+ 	// ID and Action are AccessAction's; ID is also the finger of
+diff --git a/internal/windows/surface_drop.go b/internal/windows/surface_drop.go
+index ab2db6f..0843da3 100644
+--- a/internal/windows/surface_drop.go
++++ b/internal/windows/surface_drop.go
+@@ -154,6 +154,7 @@ func initDropTarget() {
+ 				t.leavePage()
+ 				t.over(keys, pt, effect)
+ 				t.drop(data, pt, effect)
++				t.s.send(platform.SurfaceEvent{Kind: platform.FileDragLeave})
+ 			}
+ 			if t.helper != 0 {
+ 				p := point{int32(uint32(pt)), int32(uint32(pt >> 32))}
+@@ -252,7 +253,7 @@ func (t *dropTarget) over(keys, pt, effect uintptr) {
+ 	}
+ 	if x, y := t.s.screenDIP(pt); t.s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
+ 		*(*uint32)(native(effect)) = uint32(d.Operation)
+-	} else if d.HasFiles && allowed&dropEffectLink != 0 && allowed&(dropEffectCopy|dropEffectMove) == 0 && t.s.fileDragOver(x, y) {
++	} else if d.HasFiles && allowed&dropEffectLink != 0 && allowed&(dropEffectCopy|dropEffectMove) == 0 && t.s.fileDragOver(x, y, d.FilePaths) {
+ 		// Preserve the pre-existing file-only link fallback. Serialized
+ 		// destinations and new sources continue to negotiate copy/move.
+ 		t.legacyLink = true
+@@ -265,6 +266,10 @@ func (t *dropTarget) enter(data uintptr, allowed uint32, keys uintptr) {
+ 	addRef(data)
+ 	t.data = data
+ 	t.drag, t.formats = oleOffer(data, allowed, keys)
++	if t.formats[transfer.FileList] == cfHDrop {
++		// Read only the local filenames, once per drag. Drop reads anew.
++		t.drag.FilePaths = limitedDroppedPaths(data, 64)
++	}
+ }
+ func (t *dropTarget) leave() {
+ 	data := t.data
+@@ -369,8 +374,8 @@ func (s *surface) screenDIP(pt uintptr) (float64, float64) {
+ }
+ 
+ // fileDragOver reports whether the content takes files dragged to (x, y).
+-func (s *surface) fileDragOver(x, y float64) bool {
+-	return s.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: x, Y: y})
++func (s *surface) fileDragOver(x, y float64, paths []string) bool {
++	return s.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: x, Y: y, Files: paths})
+ }
+ 
+ // dropFiles drops files at (x, y), and reports whether the content took
+@@ -381,22 +386,42 @@ func (s *surface) dropFiles(x, y float64, paths []string) bool {
+ 
+ // droppedPaths returns the paths of the files of a data object.
+ func droppedPaths(data uintptr) []string {
++	return limitedDroppedPaths(data, 0)
++}
++
++func limitedDroppedPaths(data uintptr, limit uintptr) []string {
+ 	format := hdropFormat
+ 	var m stgMedium
+ 	if comCall(data, dataGetData, uintptr(unsafe.Pointer(&format)), uintptr(unsafe.Pointer(&m))) != sOK {
+ 		return nil
+ 	}
+ 	defer procReleaseStgMedium.Call(uintptr(unsafe.Pointer(&m)))
+-	return droppedHDropPaths(m.Handle)
++	if m.Tymed != tymedHGlobal || m.Handle == 0 {
++		return nil
++	}
++	return hDropPaths(m.Handle, limit)
+ }
+ 
+ func droppedHDropPaths(handle uintptr) []string {
++	return hDropPaths(handle, 0)
++}
++
++func hDropPaths(handle, limit uintptr) []string {
+ 	n, _, _ := procDragQueryFileW.Call(handle, 0xFFFFFFFF, 0, 0)
++	if limit > 0 && n > limit {
++		return nil
++	}
+ 	var paths []string
+ 	for i := range n {
+ 		size, _, _ := procDragQueryFileW.Call(handle, i, 0, 0)
++		if limit > 0 && (size == 0 || size > 32767) {
++			return nil
++		}
+ 		buf := make([]uint16, size+1)
+-		procDragQueryFileW.Call(handle, i, uintptr(unsafe.Pointer(&buf[0])), size+1)
++		read, _, _ := procDragQueryFileW.Call(handle, i, uintptr(unsafe.Pointer(&buf[0])), size+1)
++		if limit > 0 && read != size {
++			return nil
++		}
+ 		if p := syscall.UTF16ToString(buf); p != "" {
+ 			paths = append(paths, p)
+ 		}
+diff --git a/ui/api_gen.go b/ui/api_gen.go
+index 7ec11ec..4e5e222 100644
+--- a/ui/api_gen.go
++++ b/ui/api_gen.go
+@@ -5183,6 +5183,18 @@ func (_handle Element) FileDragOver() bool {
+ 	return _node.FileDragOver()
+ }
+ 
++// FileDragPaths returns a copy of the local paths hovering over an accepting
++// element when the backend exposes them. Drop handlers still read DroppedFiles.
++func (_handle Element) FileDragPaths() ([]string, bool) {
++	_node := _handle.node()
++	if _node == nil {
++		return nil, false
++	}
++	_ctx := _node.c
++	_ = _ctx
++	return _node.FileDragPaths()
++}
++
+ // Fill makes the element as large as its parent's content.
+ func (_handle Element) Fill() Element {
+ 	_node := _handle.node()
+diff --git a/ui/drop.go b/ui/drop.go
+index f5a99b0..079a3e9 100644
+--- a/ui/drop.go
++++ b/ui/drop.go
+@@ -1,5 +1,7 @@
+ package ui
+ 
++import "slices"
++
+ // Files dragged from other apps, such as Finder or Explorer, drop on the
+ // elements that ask for them with DroppedFiles. The window takes them only
+ // over such an element, or anywhere when the window has OnFileDrop
+@@ -23,6 +25,15 @@ func (e *node) FileDragOver() bool {
+ 	return e.c.rt.dropOver == e.id
+ }
+ 
++// FileDragPaths returns a copy of the local paths hovering over an accepting
++// element when the backend exposes them. Drop handlers still read DroppedFiles.
++func (e *node) FileDragPaths() ([]string, bool) {
++	if e.c.rt.dropOver != e.id || e.c.rt.fileDragPaths == nil {
++		return nil, false
++	}
++	return slices.Clone(e.c.rt.fileDragPaths), true
++}
++
+ // dropTarget returns the innermost element at (x, y) that takes files.
+ func (rt *engine) dropTarget(x, y float32) *state {
+ 	for _, id := range rt.hitChain(x, y) {
+@@ -35,15 +46,19 @@ func (rt *engine) dropTarget(x, y float32) *state {
+ 
+ // fileDrag follows files dragged over (x, y), or out of the window for
+ // negative coordinates, and reports whether an element takes them there.
+-func (rt *engine) fileDrag(x, y float32) bool {
++func (rt *engine) fileDrag(x, y float32, paths []string) bool {
+ 	var over uint64
+ 	if x >= 0 && y >= 0 {
+ 		if s := rt.dropTarget(x, y); s != nil {
+ 			over = s.id
+ 		}
+ 	}
+-	if over != rt.dropOver {
++	if over == 0 {
++		paths = nil
++	}
++	if over != rt.dropOver || (paths == nil) != (rt.fileDragPaths == nil) || !slices.Equal(paths, rt.fileDragPaths) {
+ 		rt.dropOver = over
++		rt.fileDragPaths = slices.Clone(paths)
+ 		rt.requestFrame()
+ 	}
+ 	return over != 0
+@@ -51,7 +66,7 @@ func (rt *engine) fileDrag(x, y float32) bool {
+ 
+ // fileDrop drops files at (x, y), and reports whether an element took them.
+ func (rt *engine) fileDrop(x, y float32, files []string) bool {
+-	rt.fileDrag(-1, -1)
++	rt.fileDrag(-1, -1, nil)
+ 	s := rt.dropTarget(x, y)
+ 	if s == nil || len(files) == 0 {
+ 		return false
+diff --git a/ui/drop_test.go b/ui/drop_test.go
+index 775aab0..d02659e 100644
+--- a/ui/drop_test.go
++++ b/ui/drop_test.go
+@@ -45,6 +45,48 @@ func TestFileDrops(t *testing.T) {
+ 	}
+ }
+ 
++func TestFileDragPaths(t *testing.T) {
++	var hover, dropped []string
++	var known bool
++	tt := NewTester(func(c *Context) {
++		Column(c).Fill().Children(func() {
++			zone := Box(c).Size(200, 100)
++			zone.FileDragOver()
++			hover, known = zone.FileDragPaths()
++			if files := zone.DroppedFiles(); files != nil {
++				dropped = append(dropped, files...)
++			}
++			Box(c).Size(200, 100)
++		})
++	}, 300, 300)
++	send := func(kind platform.SurfaceEventKind, y float64, paths ...string) bool {
++		return tt.send2(platform.SurfaceEvent{Kind: kind, X: 50, Y: y, Files: paths})
++	}
++	if !send(platform.FileDragOver, 50) || known || hover != nil {
++		t.Fatal("formats-only hover was treated as paths")
++	}
++	if !send(platform.FileDragOver, 50, "C:/probe.txt") || !known || !slices.Equal(hover, []string{"C:/probe.txt"}) {
++		t.Fatal("hover path did not reach the same target")
++	}
++	hover[0] = "changed caller copy"
++	tt.Frame()
++	if !slices.Equal(hover, []string{"C:/probe.txt"}) {
++		t.Fatal("hover path snapshot could be mutated by the caller")
++	}
++	if send(platform.FileDragOver, 150, "C:/probe.txt") || known || hover != nil {
++		t.Fatal("hover paths were retained outside the target")
++	}
++	send(platform.FileDragOver, 50, "C:/probe.EML")
++	send(platform.FileDragLeave, 0)
++	if known || hover != nil {
++		t.Fatal("the paths survived DragLeave")
++	}
++	send(platform.FileDragOver, 50, "C:/shown.eml")
++	if !send(platform.FileDrop, 50, "C:/actual.MSG") || !slices.Equal(dropped, []string{"C:/actual.MSG"}) || known || hover != nil {
++		t.Fatal("drop used hover paths or left the hover active")
++	}
++}
++
+ // send2 sends an event, settles the frames, and returns what the content
+ // answered.
+ func (t *Tester) send2(ev platform.SurfaceEvent) bool {
+diff --git a/ui/input.go b/ui/input.go
+index 4f21e4f..bd4c4ce 100644
+--- a/ui/input.go
++++ b/ui/input.go
+@@ -183,9 +183,9 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
+ 		}
+ 		rt.focusChanged()
+ 	case platform.FileDragOver:
+-		taken = rt.fileDrag(x, y)
++		taken = rt.fileDrag(x, y, ev.Files)
+ 	case platform.FileDragLeave:
+-		rt.fileDrag(-1, -1)
++		rt.fileDrag(-1, -1, nil)
+ 	case platform.FileDrop:
+ 		taken = rt.fileDrop(x, y, ev.Files)
+ 	case platform.DataDragOver:
+diff --git a/ui/runtime.go b/ui/runtime.go
+index 3dc7ae6..2f72745 100644
+--- a/ui/runtime.go
++++ b/ui/runtime.go
+@@ -579,13 +579,14 @@ type engine struct {
+ 	// dropOver is the element files are dragged over; access is true once
+ 	// assistive technology asked for the content, and accessNodes is how
+ 	// many nodes the last frame's tree had.
+-	dropOver    uint64
+-	access      bool
+-	accessNodes int
+-	blinkStart  time.Time
+-	inFrame     bool
+-	dark        bool
+-	darkKnown   bool
++	dropOver      uint64
++	fileDragPaths []string
++	access        bool
++	accessNodes   int
++	blinkStart    time.Time
++	inFrame       bool
++	dark          bool
++	darkKnown     bool
+ 	// prefs are the desktop's preferences, read once until they change.
+ 	prefs      Preferences
+ 	prefsKnown bool
