@@ -163,6 +163,12 @@ func (s *uiState) noteActionFeedback(title string, out actionOutcome, silent boo
 	if out.err != nil && !s.actionErrorVisible(title, out) {
 		return
 	}
+	if out.err == nil && strings.TrimSpace(out.res.importNote) != "" {
+		msg := s.safeNotice(out.res.importNote)
+		s.lastErr = msg
+		s.showAlert(s.tr("dlg.import_file"), msg)
+		return
+	}
 	switch feedbackRoute(title, out.err != nil, silent, s.childOwnsError(title)) {
 	case "none", "inline":
 		return
