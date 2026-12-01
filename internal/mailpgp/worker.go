@@ -90,7 +90,7 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 			return pass, nil
 		},
 	})
-	if err != nil && !errors.Is(err, ErrMissingSecret) && !errors.Is(err, ErrChooseLayer) {
+	if err != nil && !keepStructured(err) {
 		defer res.Clear()
 		code := string(publicCode(err))
 		b, _ := json.Marshal(workerError{Code: code})
@@ -253,7 +253,7 @@ func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Resu
 				res.Clear()
 				return Result{}, ctx.Err()
 			}
-			if code == string(ErrMissingSecret) || code == string(ErrChooseLayer) {
+			if keepStructuredCode(code) {
 				return res, ErrorCode(code)
 			}
 			res.Clear()
@@ -403,6 +403,14 @@ func readFrame(r io.Reader) (byte, []byte, error) {
 		return 0, nil, err
 	}
 	return hdr[4], buf, nil
+}
+
+func keepStructured(err error) bool {
+	return errors.Is(err, ErrMissingSecret) || errors.Is(err, ErrChooseLayer) || errors.Is(err, ErrDecrypt)
+}
+
+func keepStructuredCode(code string) bool {
+	return code == string(ErrMissingSecret) || code == string(ErrChooseLayer) || code == string(ErrDecrypt)
 }
 
 func publicCode(err error) ErrorCode {

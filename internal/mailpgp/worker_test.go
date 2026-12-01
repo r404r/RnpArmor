@@ -583,8 +583,17 @@ func TestRunWorkerHiddenRecipient(t *testing.T) {
 	res, err = RunWorker(ctx, os.Args[0], Request{
 		Path: path, Workspace: dir, LibraryPath: lib, SelectedFingerprint: wrong.Fingerprint,
 	}, Callbacks{})
-	if err == nil || bytes.Contains(res.PlainText, []byte("hidden-body-marker")) {
-		t.Fatalf("wrong key err %v body %q", err, res.PlainText)
+	if !errors.Is(err, ErrDecrypt) || len(res.PlainText) != 0 || res.UsedKey != nil || bytes.Contains(res.PlainText, []byte("hidden-body-marker")) {
+		t.Fatalf("wrong key err %v used %+v body %q", err, res.UsedKey, res.PlainText)
+	}
+	seen = false
+	for _, c := range res.Candidates {
+		if strings.EqualFold(c.PrimaryFingerprint, right.Fingerprint) {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("wrong key dropped candidates %+v", res.Candidates)
 	}
 	res.Clear()
 }
