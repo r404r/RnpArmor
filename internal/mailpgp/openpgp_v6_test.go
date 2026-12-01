@@ -103,6 +103,23 @@ func TestRunWorkerOpenPGPV6(t *testing.T) {
 		})
 	}
 
+	t.Run("v6 signed MIME attachment", func(t *testing.T) {
+		// Generated from synthetic MIME with the same public upstream test key;
+		// the v6 recipient's optional fingerprint was omitted for anonymity.
+		path, err := filepath.Abs("testdata/v6-anon-signed-attachment.eml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := run(t, path, ecdhSubkeyID)
+		defer res.Clear()
+		if err != nil || res.Protection != ProtectionEncryptedSigned ||
+			!sigStatus(res, SignatureValid) ||
+			!bytes.Contains(res.PlainText, []byte("v6 attachment message body")) ||
+			!hasAttText(res, "proof.txt", "v6 attachment bytes") {
+			t.Fatalf("signed MIME attachment did not decrypt and verify: %v", err)
+		}
+	})
+
 	t.Run("wrong key and tampered v6 ciphertext", func(t *testing.T) {
 		packet := read("dc-anon-v6/msg-one-anon.pgp")
 		checkRejected := func(t *testing.T, packet []byte, fp string) {
