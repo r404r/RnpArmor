@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -283,7 +284,7 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 	for _, p := range parts {
 		child, cerr := parseEMLDepth(p, depth+1, tree, false)
 		if cerr != nil {
-			if partDeclaresStructure(p) {
+			if errors.Is(cerr, ErrTooLarge) || partDeclaresStructure(p) {
 				return doc, cerr
 			}
 			payload, mediaType, perr := partPayload(p)

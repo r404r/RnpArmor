@@ -60,7 +60,10 @@ func processRaw(ctx context.Context, raw []byte, req Request, cb Callbacks, lib 
 		return Result{}, fail(ErrLossyMSG, doc.lossy)
 	}
 	if !single {
-		layers := layersOf(doc, raw)
+		layers, lerr := layersOf(doc, raw, req.limits)
+		if lerr != nil {
+			return Result{}, lerr
+		}
 		if req.Layer == nil && len(layers) > 1 {
 			res := Result{Header: doc.header, Layers: make([]Layer, len(layers))}
 			for i, layer := range layers {
@@ -101,7 +104,7 @@ type layerBlob struct {
 	prot    Protection
 }
 
-func layersOf(doc parsed, raw []byte) []layerBlob {
+func layersOf(doc parsed, raw []byte, job *jobLimit) ([]layerBlob, error) {
 	var out []layerBlob
 	if doc.cipher != nil || doc.signedEntity != nil || doc.inlineSign != nil {
 		prot := ProtectionPlain
@@ -116,8 +119,11 @@ func layersOf(doc parsed, raw []byte) []layerBlob {
 		out = append(out, layerBlob{path: []int{0}, raw: raw, subject: doc.header.Subject, prot: prot})
 	}
 	for i, n := range doc.nested {
-		inner, err := parseEML(n.raw)
+		inner, err := parseEMLDepth(n.raw, 0, &mimeTree{job: job}, true)
 		if err != nil {
+			if errors.Is(err, ErrTooLarge) {
+				return nil, err
+			}
 			continue
 		}
 		if inner.lossy != "" || inner.cipher != nil || inner.signedEntity != nil || inner.inlineSign != nil || len(inner.attachments) > 0 {
@@ -152,9 +158,9 @@ func layersOf(doc parsed, raw []byte) []layerBlob {
 		}}, out...)
 	}
 	if len(out) == 1 && out[0].path != nil && len(doc.nested) == 0 {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, nil
 }
 
 func samePath(a, b []int) bool {
@@ -220,7 +226,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 			// including a selected path, belong to that document.
 			next := req
 			next.Path = ""
-			next.limits = &jobLimit{}
+			next.limits = req.limits
 			inner, ierr := processRaw(ctx, dec.plain, next, cb, lib, depth+1, false)
 			wipe(dec.plain)
 			dec.plain = nil
