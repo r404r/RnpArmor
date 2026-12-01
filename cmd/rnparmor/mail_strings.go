@@ -109,7 +109,7 @@ func init() {
 		"decrypt_unchecked":        {"Decryption not performed", "尚未解密", "復号は行われていません"},
 		"verify_pending":           {"Signature not checked", "尚未检查签名", "署名は未確認です"},
 		"verify_missing":           {"Signer's public key missing", "缺少签名者的公钥", "署名者の公開鍵がありません"},
-		"verify_missing_hint":      {"Use the signer's public key from a source you trust, then reopen this mail.", "请从可信来源获取并导入签名者的公钥，再重新打开此邮件。", "信頼できる入手先から署名者の公開鍵を取り込み、メールを開き直してください。"},
+		"verify_missing_hint":      {"Before importing a public key, check its full fingerprint with the signer.", "导入公钥前，请向签名者核对完整指纹。", "公開鍵を取り込む前に、完全な指紋を署名者に確認してください。"},
 		"verify_failed":            {"Signature verification failed", "签名验证失败", "署名の検証に失敗しました"},
 		"verify_warning":           {"Signature needs attention", "签名存在警告", "署名に関する警告があります"},
 		"verify_unchecked":         {"Could not verify the signature", "未能验证签名", "署名を検証できませんでした"},
