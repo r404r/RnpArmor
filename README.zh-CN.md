@@ -394,6 +394,7 @@ Windows 依赖准备支持两条路径：
 
 ## 仓库状态说明
 
+- `v0.1.6` 支持在原生导入对话框中一次选择多个 OpenPGP 密钥文件。通过检查的文件一起保存，空文件或无效密钥文件会被跳过并点名。取消或文件读取失败时钥匙圈保持原样。Linux 原生选择和导入流程已通过独立验收。 [PR #50](https://github.com/r404r/RnpArmor/pull/50)
 - `v0.1.5` 解码 Outlook MSG 的折行邮件头，分别显示解密与验签结果，并支持预览当前邮件层或本地文件中的匹配公钥，导入后就地复验。经典 Outlook 导出流程仍待原生复测。 [PR #48](https://github.com/r404r/RnpArmor/pull/48)
 - `v0.1.4` 在文件工作区加入 `.eml` 和 `.msg` 的离线 OpenPGP 解密与验签，支持选择密钥、取消处理、保存及拖出附件。Linux 实窗覆盖 Thunar 和 Dolphin。经典 Outlook、资源管理器和 Finder 的原生验收仍列在待办中。 [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [原生验收 TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
 
