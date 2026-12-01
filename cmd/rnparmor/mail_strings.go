@@ -30,7 +30,7 @@ func init() {
 		"malformed":           {"Could not parse the file as mail. The headers or body format may be damaged.", "无法将文件解析为邮件。邮件头或正文结构可能已损坏。", "メールとして解析できません。ヘッダーまたは本文の形式が壊れている可能性があります。"},
 		"keyring_error":       {"Could not read the current workspace's keyring. Check the keyring or select another workspace.", "无法读取当前工作区的钥匙圈。请检查钥匙圈或选择其他工作区。", "現在のワークスペースの鍵リングを読み込めません。鍵リングを確認するか、別のワークスペースを選んでください。"},
 		"too_large":           {"The mail exceeds the supported size or nesting limit.", "邮件超过支持的大小或嵌套层数限制。", "メールのサイズまたは入れ子の深さが上限を超えています。"},
-		"lossy_msg":           {"This MSG does not preserve the original OpenPGP data. Save the message as EML and try again.", "此 MSG 未保留原始 OpenPGP 数据。请将邮件另存为 EML 后重试。", "この MSG には元の OpenPGP データが保持されていません。EML として保存し直してから再試行してください。"},
+		"lossy_msg":           {"The file is missing original OpenPGP data needed to process it. Open the original message or save it again as EML.", "此文件缺少处理所需的原始 OpenPGP 数据。请打开原始邮件，或将原始邮件另存为 EML 后重试。", "処理に必要な元の OpenPGP データがファイルにありません。元のメールを開くか、元のメールを EML として保存し直してください。"},
 		"missing_secret":      {"No matching private key. Import a key for the listed recipient or choose a local key to retry.", "未找到匹配的私钥。请导入所列收件人的私钥，或选择本地密钥重试。", "対応する秘密鍵が見つかりません。表示された宛先の秘密鍵を取り込むか、ローカル鍵を選んで再試行してください。"},
 		"bad_passphrase":      {"The passphrase did not unlock the private key. You can retry.", "口令未能解锁私钥，可以重试。", "パスフレーズで秘密鍵を解除できませんでした。再試行できます。"},
 		"decrypt_error":       {"Decryption failed. The encrypted data may be damaged or incomplete.", "解密失败。密文可能已损坏或不完整。", "復号に失敗しました。暗号化データが破損しているか、不完全な可能性があります。"},
