@@ -41,7 +41,7 @@ func TestRunWorkerOpenPGPV6(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := sess.ListKeys(ctx)
+	keys, err := listMailPrimaryKeys(ctx, sess)
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("fixture key count %d: %v", len(keys), err)
 	}
