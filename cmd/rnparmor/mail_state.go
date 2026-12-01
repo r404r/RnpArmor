@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/r404r/RnpArmor/internal/mailpgp"
 )
 
@@ -32,7 +34,9 @@ type mailWorkbench struct {
 	bodyMode     int
 	bodyPage     int
 	candidate    string
-	layer        string
+	layer        int
+	retryOpen    bool
+	scroll       ui.ScrollState
 	attachments  *mailAttachmentSet
 	checked      []bool
 	save         *mailSaveJob
@@ -211,7 +215,14 @@ func (s *uiState) startMail(req mailpgp.Request) {
 	if process == nil {
 		return
 	}
+	// A selected layer and its siblings belong to this file and workspace.
+	// Retain only the selector metadata while processing, never the old result.
+	var layers []mailpgp.Layer
+	if req.Layer != nil && req.Path == s.mail.req.Path && req.Workspace == s.mail.req.Workspace {
+		layers = s.mail.result.Layers
+	}
 	s.resetMail()
+	s.mail.result.Layers = layers
 	ctx, cancel := context.WithCancel(context.Background())
 	j := &mailJob{ctx: ctx, cancel: cancel, start: time.Now(), last: mailpgp.Progress{Stage: mailpgp.StageParse}}
 	s.mail.req, s.mail.job, s.mail.candidate = req, j, req.SelectedFingerprint
@@ -281,6 +292,15 @@ func (s *uiState) completeMail(j *mailJob, result *mailpgp.Result, body *mailBod
 		m.problem = "decrypt_retry"
 	}
 	m.resultReady = err == nil
+	if len(result.Layers) == 0 && (m.resultReady || mailCanRetry(m.problem)) && m.req.Layer != nil {
+		result.Layers = m.result.Layers
+		for i, layer := range result.Layers {
+			if slices.Equal(layer.Path, m.req.Layer) {
+				m.layer = i + 1
+				break
+			}
+		}
+	}
 	if m.resultReady {
 		m.attachments = newMailAttachmentSet(result.Attachments)
 		m.checked = make([]bool, len(result.Attachments))

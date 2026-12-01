@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +42,7 @@ func (s *uiState) pickMailPath(directory bool, apply func(string)) {
 				if directory {
 					s.mail.saveReport = &mailSaveReport{entries: []mailSaveEntry{{problem: "save_directory"}}}
 				} else {
+					s.resetMail()
 					s.mail.problem = "open_error"
 				}
 			case len(paths) > 0 && paths[0] != "":
@@ -55,8 +55,8 @@ func (s *uiState) pickMailPath(directory bool, apply func(string)) {
 
 func (s *uiState) viewMailWorkbench(c *ui.Context) {
 	m := &s.mail
-	ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Gap(12).Padding(0, 0, 6, 0).Children(func() {
+	ui.Scroll(c).Grow(1).MinHeight(0).Clip().TrackScroll(&m.scroll).Children(func() {
+		ui.Column(c).Gap(12).Padding(4, 4, 8, 4).Children(func() {
 			rnpCard(c).Padding(14).Gap(9).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, s.mailText("heading")).FontSize(20).Bold().Grow(1)
@@ -80,7 +80,7 @@ func (s *uiState) viewMailWorkbench(c *ui.Context) {
 				}
 				s.viewMailProgress(c)
 			})
-			if m.problem != "" || m.resultReady || len(m.result.Layers) > 0 {
+			if m.job == nil && (m.problem != "" || m.resultReady) {
 				s.viewMailResult(c)
 			}
 			if m.attachments != nil && len(m.attachments.items) > 0 {
@@ -212,71 +212,6 @@ func (s *uiState) viewMailProgress(c *ui.Context) {
 	ui.Progress(c, value).FillWidth().Label(stage)
 }
 
-func (s *uiState) viewMailResult(c *ui.Context) {
-	m := &s.mail
-	r := &m.result
-	rnpCard(c).Padding(14).Gap(8).Children(func() {
-		if m.problem != "" {
-			color := c.Theme().Danger
-			if m.problem == "choose_layer" {
-				color = c.Theme().Text
-			}
-			ui.Text(c, s.mailText(m.problem)).Bold().TextColor(color)
-		}
-		for _, key := range r.Recipients {
-			if m.problem == "missing_secret" {
-				s.mailDetail(c, "recipient", mailRecipientLabel(key))
-			}
-		}
-		if r.UsedKey != nil {
-			s.mailDetail(c, "used_key", mailKeyLabel(r.UsedKey.UserID, mailKeyFingerprint(*r.UsedKey)))
-		}
-		s.viewMailLayerChoice(c)
-		hasChoices := s.viewMailCandidateChoice(c)
-		if m.problem == "bad_passphrase" && !hasChoices {
-			if rnpButton(c, s.mailText("retry")).Clicked() {
-				req := m.req
-				req.DefaultFingerprint = s.mailDefaultFP
-				s.startMail(req)
-			}
-		}
-		if !m.resultReady {
-			return
-		}
-		width, _ := c.Size()
-		if width >= 900 {
-			ui.Row(c).Gap(14).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() { s.viewMailSignatures(c) })
-				ui.Column(c).WidthPercent(43).Gap(5).Children(func() { s.viewMailHeaders(c, r.Header) })
-			})
-		} else {
-			s.viewMailSignatures(c)
-			ui.Divider(c)
-			s.viewMailHeaders(c, r.Header)
-		}
-		ui.Divider(c)
-		s.viewMailBody(c)
-	})
-}
-
-func (s *uiState) viewMailHeaders(c *ui.Context, header mailpgp.Header) {
-	ui.Text(c, s.mailText("details")).FontSize(16).Bold()
-	s.mailDetail(c, "subject", header.Subject)
-	s.mailDetail(c, "from", header.From)
-	s.mailDetail(c, "to", header.To)
-	s.mailDetail(c, "date", header.Date)
-}
-
-func (s *uiState) mailDetail(c *ui.Context, key, value string) {
-	if value == "" {
-		value = s.mailText("unknown")
-	}
-	ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-		ui.Text(c, s.mailText(key)).MinWidth(100).Bold()
-		ui.Text(c, value).Grow(1).MinWidth(0).Selectable()
-	})
-}
-
 func mailKeyLabel(uid, fp string) string {
 	uid = strings.Join(strings.Fields(uid), " ")
 	if uid == "" {
@@ -294,151 +229,6 @@ func mailRecipientLabel(key mailpgp.Key) string {
 		return key.PacketID
 	}
 	return key.PacketID + " / " + key.PrimaryKeyID
-}
-
-func (s *uiState) viewMailCandidateChoice(c *ui.Context) bool {
-	m := &s.mail
-	if !m.resultReady && m.problem != "missing_secret" && m.problem != "bad_passphrase" && m.problem != "decrypt_retry" {
-		return false
-	}
-	labels := []string{s.mailText("auto")}
-	values := []string{""}
-	selected := labels[0]
-	seen := map[string]bool{}
-	for _, key := range m.result.Candidates {
-		fp := mailKeyFingerprint(key)
-		if fp == "" || seen[fp] {
-			continue
-		}
-		seen[fp] = true
-		label := mailKeyLabel(key.UserID, fp)
-		labels, values = append(labels, label), append(values, fp)
-		if fp == m.candidate {
-			selected = label
-		}
-	}
-	if len(values) == 1 {
-		return false
-	}
-	ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-		ui.Text(c, s.mailText("candidate")).Bold()
-		ui.Select(c, &selected, labels).Grow(1).MinWidth(180)
-		disabled := m.save != nil || m.picking || m.warnOpen
-		if rnpButton(c, s.mailText("retry")).Disabled(disabled).Clicked() && !disabled {
-			req := m.req
-			req.DefaultFingerprint = s.mailDefaultFP
-			for i, label := range labels {
-				if label == selected {
-					req.SelectedFingerprint = values[i]
-					break
-				}
-			}
-			s.startMail(req)
-			return
-		}
-		for i, label := range labels {
-			if label == selected {
-				m.candidate = values[i]
-				break
-			}
-		}
-	})
-	return true
-}
-
-func (s *uiState) viewMailLayerChoice(c *ui.Context) {
-	m := &s.mail
-	layers := m.result.Layers
-	if len(layers) == 0 {
-		return
-	}
-	labels := []string{s.mailText("layer_choose")}
-	paths := [][]int{nil}
-	selected := labels[0]
-	for i, layer := range layers {
-		subject := trimMailUTF8(strings.Join(strings.Fields(layer.Subject), " "), 180)
-		if subject == "" {
-			subject = s.mailText("unknown")
-		}
-		label := fmt.Sprintf("%d. %s", i+1, subject)
-		labels, paths = append(labels, label), append(paths, layer.Path)
-		if m.layer == strconv.Itoa(i+1) {
-			selected = label
-		}
-	}
-	ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-		ui.Text(c, s.mailText("layer")).Bold()
-		ui.Select(c, &selected, labels).Grow(1).MinWidth(180)
-		index := 0
-		for i, label := range labels {
-			if selected == label {
-				index = i
-				break
-			}
-		}
-		m.layer = strconv.Itoa(index)
-		disabled := index == 0 || m.save != nil || m.picking || m.warnOpen
-		if rnpButton(c, s.mailText("layer_open")).Disabled(disabled).Clicked() && !disabled {
-			req := m.req
-			req.Layer = append([]int{}, paths[index]...)
-			req.DefaultFingerprint = s.mailDefaultFP
-			req.SelectedFingerprint = ""
-			s.startMail(req)
-		}
-	})
-}
-
-func (s *uiState) viewMailSignatures(c *ui.Context) {
-	r := &s.mail.result
-	t := c.Theme()
-	ui.Text(c, s.mailText("signature")).FontSize(16).Bold()
-	if r.Protection == mailpgp.ProtectionPlain && len(r.Signatures) == 0 {
-		ui.Text(c, s.mailText("plain_mail")).Bold()
-		return
-	}
-	if len(r.Signatures) == 0 {
-		msg := "no_signature"
-		if mailSignatureWarning(*r) {
-			msg = "sig.unchecked"
-		}
-		ui.Text(c, s.mailText(msg)).Bold()
-		return
-	}
-	for _, sig := range r.Signatures {
-		color := t.Text
-		prefix := "✓ "
-		key := "sig." + string(sig.Status)
-		switch sig.Status {
-		case mailpgp.SignatureValid:
-			if sig.SignatureExpiry {
-				key, prefix, color = "sig.expired", "⚠ ", t.Warning
-			}
-		case mailpgp.SignatureInvalid:
-			prefix, color = "✕ ", t.Danger
-		case mailpgp.SignatureMissingKey, mailpgp.SignatureExpiredKey, mailpgp.SignatureRevokedKey, mailpgp.SignatureNotYetValid:
-			prefix, color = "⚠ ", t.Warning
-		default:
-			key, prefix, color = "sig.unchecked", "⚠ ", t.Warning
-		}
-		ui.Column(c).Gap(3).Padding(8).Radius(6).Border(1, t.Border).Children(func() {
-			ui.Text(c, prefix+s.mailText(key)).Bold().TextColor(color)
-			s.mailDetail(c, "signer", sig.Signer.UserID)
-			fp := sig.Signer.Fingerprint
-			if fp == "" {
-				fp = sig.Signer.PrimaryFingerprint
-			}
-			s.mailDetail(c, "fingerprint", fp)
-			if sig.Signer.PacketID != "" && fp == "" {
-				s.mailDetail(c, "key_id", sig.Signer.PacketID)
-			}
-			created := ""
-			if sig.CreatedUnix > 0 && sig.CreatedUnix <= 253402300799 {
-				created = time.Unix(int64(sig.CreatedUnix), 0).UTC().Format("2006-01-02 15:04:05 UTC")
-			}
-			s.mailDetail(c, "signed_at", created)
-			s.mailDetail(c, "algorithm", sig.Algorithm)
-		})
-	}
 }
 
 func (s *uiState) viewMailBody(c *ui.Context) {
