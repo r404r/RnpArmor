@@ -393,6 +393,7 @@ Windows 依赖准备支持两条路径：
 
 ## 仓库状态说明
 
+- `v0.1.5` 解码 Outlook MSG 的折行邮件头，分别显示解密与验签结果，并支持预览当前邮件层或本地文件中的匹配公钥，导入后就地复验。经典 Outlook 导出流程仍待原生复测。 [PR #48](https://github.com/r404r/RnpArmor/pull/48)
 - `v0.1.4` 在文件工作区加入 `.eml` 和 `.msg` 的离线 OpenPGP 解密与验签，支持选择密钥、取消处理、保存及拖出附件。Linux 实窗覆盖 Thunar 和 Dolphin。经典 Outlook、资源管理器和 Finder 的原生验收仍列在待办中。 [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [原生验收 TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)
 
 - `v0.1.3`（[PR #43](https://github.com/r404r/RnpArmor/pull/43)）支持在签发用户名认证后导出带认证的公钥。持有人可预览新增认证和附带变化，再确认合并到工作区内已有的对应主钥。合并只更新当前工作区的公钥圈。
