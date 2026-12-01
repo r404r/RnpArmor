@@ -2,6 +2,7 @@ package mailpgp
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"io"
 	"strings"
@@ -53,6 +54,8 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 	props := map[string][]byte{}
 	groups := map[string]*msgAttach{}
 	var order []string
+	embedded := map[string]*embeddedMSG{}
+	var embOrder []string
 	for {
 		f, err := reader.Next()
 		if err == io.EOF {
@@ -67,7 +70,8 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		name := f.Name
 		root := len(f.Path) == 0
 		group := directAttach(f.Path)
-		if !neededMSGStream(name, root, group != "") {
+		msgKey, attachKey, embKind, embOK := embeddedSite(f.Path)
+		if !neededMSGStream(name, root, group != "") && !embOK {
 			continue
 		}
 		if f.Size > int64(maxMailBytes) {
@@ -83,6 +87,31 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		if _, rerr := io.ReadFull(f, buf); rerr != nil {
 			wipe(buf)
 			return doc, fail(ErrMalformed, "MSG stream cannot be read")
+		}
+		if embOK {
+			ed := embedded[msgKey]
+			if ed == nil {
+				ed = &embeddedMSG{props: map[string][]byte{}, groups: map[string]*msgAttach{}}
+				embedded[msgKey] = ed
+				embOrder = append(embOrder, msgKey)
+			}
+			if embKind == "prop" {
+				if id, typ, ok := propName(name); ok {
+					switch strings.ToUpper(id) {
+					case "007D", "0037", "1000", "1013":
+						ed.props[strings.ToUpper(id)+"/"+strings.ToUpper(typ)] = buf
+					}
+				}
+				continue
+			}
+			at := ed.groups[attachKey]
+			if at == nil {
+				at = &msgAttach{}
+				ed.groups[attachKey] = at
+				ed.order = append(ed.order, attachKey)
+			}
+			fillAttachStream(at, name, buf)
+			continue
 		}
 		if strings.EqualFold(name, "__properties_version1.0") && group != "" {
 			at := groups[group]
@@ -152,7 +181,22 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 		}
 		atts = append(atts, *at)
 	}
-	return applyMSGAttachments(doc, props, atts), nil
+	doc = applyMSGAttachments(doc, props, atts)
+	for _, key := range embOrder {
+		ed := embedded[key]
+		raw := mimeFromEmbedded(ed)
+		if len(raw) == 0 {
+			continue
+		}
+		doc.nested = append(doc.nested, nestedMsg{raw: raw, subject: headerFromProps(ed.props).Subject})
+	}
+	return doc, nil
+}
+
+type embeddedMSG struct {
+	props  map[string][]byte
+	groups map[string]*msgAttach
+	order  []string
 }
 
 func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) parsed {
@@ -214,7 +258,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 		doc.cipher = cipher
 		return doc
 	}
-	if signed != nil && len(display) == 0 && len(html) == 0 && doc.inlineSign == nil {
+	if signed != nil && len(display) == 0 && len(html) == 0 && doc.inlineSign == nil && len(rest) == 0 {
 		inner, err := parseEML(signed)
 		if err != nil {
 			doc.lossy = "signed MSG attachment is not a readable MIME entity"
@@ -367,14 +411,147 @@ func methodFromPropertyStream(b []byte) (uint32, bool) {
 // property streams are not attachments. mscfb Path is the parent storages
 // and does not include this stream.
 func directAttach(path []string) string {
-	if len(path) == 0 {
+	// Only a storage that is a direct child of the current message. An attachment
+	// inside an embedded message has a longer parent path and stays on that message.
+	if len(path) != 1 {
 		return ""
 	}
-	parent := path[len(path)-1]
-	if strings.Contains(parent, "__attach_version1.0_") {
-		return strings.Join(path, "/")
+	if strings.Contains(path[0], "__attach_version1.0_") {
+		return path[0]
 	}
 	return ""
+}
+
+// embeddedSite reports a stream that belongs to one embedded message (PidTag 0x3701000D).
+// A second embedded level is ignored. kind is "prop" or "attach".
+func embeddedSite(path []string) (msgKey, attachKey, kind string, ok bool) {
+	at := -1
+	hits := 0
+	for i, p := range path {
+		if strings.Contains(strings.ToLower(p), "3701000d") {
+			hits++
+			at = i
+		}
+	}
+	if hits != 1 {
+		return "", "", "", false
+	}
+	msgKey = strings.Join(path[:at+1], "/")
+	if at == len(path)-1 {
+		return msgKey, "", "prop", true
+	}
+	if at == len(path)-2 && strings.Contains(path[len(path)-1], "__attach_version1.0_") {
+		return msgKey, path[len(path)-1], "attach", true
+	}
+	return "", "", "", false
+}
+
+func fillAttachStream(at *msgAttach, name string, buf []byte) {
+	if strings.EqualFold(name, "__properties_version1.0") {
+		at.propStream = buf
+		return
+	}
+	id, typ, ok := propName(name)
+	if !ok {
+		return
+	}
+	switch strings.ToUpper(id) {
+	case "3701":
+		if strings.EqualFold(typ, "0102") {
+			at.data = buf
+			at.known = true
+		}
+	case "3704", "3707":
+		if at.name == "" || strings.ToUpper(id) == "3707" {
+			at.name = propString(typ, buf)
+		}
+	case "3705":
+		if strings.EqualFold(typ, "0003") && len(buf) >= 4 {
+			at.method = binary.LittleEndian.Uint32(buf[:4])
+			at.sawStream = true
+		}
+	case "370E":
+		at.mime = propString(typ, buf)
+	}
+}
+
+func mimeFromEmbedded(ed *embeddedMSG) []byte {
+	if ed == nil {
+		return nil
+	}
+	var atts []msgAttach
+	for _, key := range ed.order {
+		at := ed.groups[key]
+		if at == nil || !at.known || len(at.data) == 0 {
+			continue
+		}
+		if m, ok := methodFromPropertyStream(at.propStream); ok {
+			at.method = m
+			at.methodKnown = true
+		} else if at.sawStream {
+			at.methodKnown = true
+		}
+		if !at.methodKnown || at.method != 1 {
+			continue
+		}
+		atts = append(atts, *at)
+	}
+	header := headerFromProps(ed.props)
+	body := propBytes(ed.props, "1000")
+	html := propBytes(ed.props, "1013")
+	if len(body) == 0 && len(html) == 0 && len(atts) == 0 {
+		return nil
+	}
+	var b bytes.Buffer
+	write := func(k, v string) {
+		if v == "" {
+			return
+		}
+		b.WriteString(k)
+		b.WriteString(": ")
+		b.WriteString(v)
+		b.WriteString("\r\n")
+	}
+	write("From", header.From)
+	write("To", header.To)
+	write("Date", header.Date)
+	write("Subject", header.Subject)
+	b.WriteString("MIME-Version: 1.0\r\n")
+	if len(atts) == 0 && len(html) == 0 {
+		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
+		b.Write(body)
+		return b.Bytes()
+	}
+	b.WriteString("Content-Type: multipart/mixed; boundary=EMB7c1e\r\n\r\n")
+	if len(body) > 0 {
+		b.WriteString("--EMB7c1e\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n")
+		b.Write(body)
+		b.WriteString("\r\n")
+	}
+	if len(html) > 0 {
+		b.WriteString("--EMB7c1e\r\nContent-Type: text/html; charset=utf-8\r\n\r\n")
+		b.Write(html)
+		b.WriteString("\r\n")
+	}
+	for _, at := range atts {
+		name := at.name
+		if name == "" {
+			name = "attachment"
+		}
+		media := at.mime
+		if media == "" {
+			media = "application/octet-stream"
+		}
+		b.WriteString("--EMB7c1e\r\nContent-Type: ")
+		b.WriteString(media)
+		b.WriteString("\r\nContent-Disposition: attachment; filename=\"")
+		b.WriteString(name)
+		b.WriteString("\"\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+		b.WriteString(base64.StdEncoding.EncodeToString(at.data))
+		b.WriteString("\r\n")
+	}
+	b.WriteString("--EMB7c1e--\r\n")
+	return b.Bytes()
 }
 
 func propName(name string) (id, typ string, ok bool) {

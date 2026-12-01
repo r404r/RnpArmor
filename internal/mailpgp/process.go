@@ -120,10 +120,13 @@ func layersOf(doc parsed, raw []byte) []layerBlob {
 		if err != nil {
 			continue
 		}
-		if inner.lossy != "" || inner.cipher != nil || inner.signedEntity != nil || inner.inlineSign != nil {
-			prot := ProtectionSigned
-			if inner.cipher != nil {
+		if inner.lossy != "" || inner.cipher != nil || inner.signedEntity != nil || inner.inlineSign != nil || len(inner.attachments) > 0 {
+			prot := ProtectionPlain
+			switch {
+			case inner.cipher != nil:
 				prot = ProtectionEncrypted
+			case inner.lossy != "" || inner.signedEntity != nil || inner.inlineSign != nil:
+				prot = ProtectionSigned
 			}
 			subj := n.subject
 			if subj == "" {

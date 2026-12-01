@@ -167,6 +167,86 @@ func TestEmbeddedMSGKeepsOuterText(t *testing.T) {
 	res.Clear()
 }
 
+func TestMSGSignedKeepsSiblingAttachment(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	key, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Letter <letter@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := []byte("Content-Type: text/plain; charset=utf-8\r\n\r\nletter-body")
+	sig, err := sess.SignText(ctx, string(part), key.Fingerprint, rnp.SignModeDetached, "SHA256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	letter := []byte("From: L <l@test.example>\r\nTo: L <l@test.example>\r\nSubject: letter\r\nMIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=SG\r\n\r\n" +
+		"--SG\r\n" + string(part) + "\r\n" +
+		"--SG\r\nContent-Type: application/pgp-signature\r\n\r\n" + sig + "\r\n--SG--\r\n")
+	dir := t.TempDir()
+	if err := sess.SaveTo(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := writeFile(t, "letter.msg", msgSignedAndInvoice(letter))
+	res, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrChooseLayer) || len(res.Layers) < 2 {
+		t.Fatalf("choose %v layers %+v", err, res.Layers)
+	}
+	signed, plain := splitLayers(t, res.Layers)
+	signedRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: signed.Path}, Callbacks{})
+	if err != nil || !bytes.Contains(signedRes.PlainText, []byte("letter-body")) || hasAttText(signedRes, "invoice.txt", "invoice-body") {
+		t.Fatalf("signed %v body %q atts %v sig %+v", err, signedRes.PlainText, names(signedRes), signedRes.Signatures)
+	}
+	if len(signedRes.Signatures) == 0 {
+		t.Fatal("signed layer has no signature")
+	}
+	plainRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: plain.Path}, Callbacks{})
+	if err != nil || len(plainRes.Signatures) != 0 || !hasAttText(plainRes, "invoice.txt", "invoice-body") {
+		t.Fatalf("plain %v sig %+v atts %v", err, plainRes.Signatures, names(plainRes))
+	}
+	signedRes.Clear()
+	plainRes.Clear()
+}
+
+func TestEmbeddedMSGAttachmentStaysInside(t *testing.T) {
+	lib := libPath(t)
+	path := writeFile(t, "emb.msg", msgEmbeddedWithFile())
+	res, err := Process(context.Background(), Request{Path: path, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrChooseLayer) || len(res.Layers) < 2 {
+		t.Fatalf("choose %v layers %+v", err, res.Layers)
+	}
+	var outerPath, innerPath []int
+	for _, layer := range res.Layers {
+		switch layer.Subject {
+		case "outer-subject":
+			outerPath = append([]int(nil), layer.Path...)
+		case "inner-subject":
+			innerPath = append([]int(nil), layer.Path...)
+		}
+	}
+	if outerPath == nil || innerPath == nil {
+		t.Fatalf("layers %+v", res.Layers)
+	}
+	outerRes, err := Process(context.Background(), Request{Path: path, LibraryPath: lib, Layer: outerPath}, Callbacks{})
+	if err != nil || outerRes.Header.Subject != "outer-subject" || !bytes.Contains(outerRes.PlainText, []byte("outer-body")) || bytes.Contains(outerRes.PlainText, []byte("inner-body")) {
+		t.Fatalf("outer %v header %+v body %q", err, outerRes.Header, outerRes.PlainText)
+	}
+	if !hasAttText(outerRes, "note.txt", "outer-note") || hasAttText(outerRes, "inner-only.txt", "inner-only-bytes") {
+		t.Fatalf("outer atts %v", names(outerRes))
+	}
+	innerRes, err := Process(context.Background(), Request{Path: path, LibraryPath: lib, Layer: innerPath}, Callbacks{})
+	if err != nil || !bytes.Contains(innerRes.PlainText, []byte("inner-body")) || !hasAttText(innerRes, "inner-only.txt", "inner-only-bytes") || hasAttText(innerRes, "note.txt", "outer-note") {
+		t.Fatalf("inner %v body %q atts %v", err, innerRes.PlainText, names(innerRes))
+	}
+	outerRes.Clear()
+	innerRes.Clear()
+}
+
 func TestOversizedSecretDoesNotBlockVerify(t *testing.T) {
 	lib := libPath(t)
 	ctx := context.Background()
@@ -237,6 +317,47 @@ func msgClearAndHTML(clear, html string) []byte {
 	t.add(0, "__substg1.0_0037001F", 2, utf16Prop("clear-subject"))
 	t.add(0, "__substg1.0_1000001F", 2, utf16Prop(clear))
 	t.add(0, "__substg1.0_1013001F", 2, utf16Prop(html))
+	b, err := encodeCFB(t.ents)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func msgSignedAndInvoice(eml []byte) []byte {
+	t := newCFB()
+	a0 := t.add(0, "__attach_version1.0_#00000000", 1, nil)
+	t.add(a0, "__substg1.0_37010102", 2, eml)
+	t.add(a0, "__substg1.0_3707001F", 2, utf16Prop("letter.eml"))
+	t.add(a0, "__substg1.0_37050003", 2, u32prop(1))
+	a1 := t.add(0, "__attach_version1.0_#00000001", 1, nil)
+	t.add(a1, "__substg1.0_37010102", 2, []byte("invoice-body"))
+	t.add(a1, "__substg1.0_3707001F", 2, utf16Prop("invoice.txt"))
+	t.add(a1, "__substg1.0_37050003", 2, u32prop(1))
+	b, err := encodeCFB(t.ents)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func msgEmbeddedWithFile() []byte {
+	t := newCFB()
+	t.add(0, "__substg1.0_0037001F", 2, utf16Prop("outer-subject"))
+	t.add(0, "__substg1.0_1000001F", 2, utf16Prop("outer-body"))
+	note := t.add(0, "__attach_version1.0_#00000001", 1, nil)
+	t.add(note, "__substg1.0_37010102", 2, []byte("outer-note"))
+	t.add(note, "__substg1.0_3707001F", 2, utf16Prop("note.txt"))
+	t.add(note, "__substg1.0_37050003", 2, u32prop(1))
+	st := t.add(0, "__attach_version1.0_#00000000", 1, nil)
+	t.add(st, "__substg1.0_37050003", 2, u32prop(5))
+	emb := t.add(st, "__substg1.0_3701000D", 1, nil)
+	t.add(emb, "__substg1.0_0037001F", 2, utf16Prop("inner-subject"))
+	t.add(emb, "__substg1.0_1000001F", 2, utf16Prop("inner-body"))
+	inner := t.add(emb, "__attach_version1.0_#00000000", 1, nil)
+	t.add(inner, "__substg1.0_37010102", 2, []byte("inner-only-bytes"))
+	t.add(inner, "__substg1.0_3707001F", 2, utf16Prop("inner-only.txt"))
+	t.add(inner, "__substg1.0_37050003", 2, u32prop(1))
 	b, err := encodeCFB(t.ents)
 	if err != nil {
 		panic(err)
