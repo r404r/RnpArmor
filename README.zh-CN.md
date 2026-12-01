@@ -4,7 +4,7 @@
 
 <p><img src="assets/icons/rnparmor-256.png" alt="RnpArmor 图标" width="88" height="88" /></p>
 
-RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux（`amd64`）便携构建与测试链路。
+RnpArmor 是基于 MyGo 原生窗口与 librnp 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux（`amd64`）便携构建与测试链路。
 
 > **用户指南**：安装部署、校验方法、五大工作区图文步骤与故障排查请见 [用户指南（`docs/USER_GUIDE.zh-CN.md`）](docs/USER_GUIDE.zh-CN.md)。
 >
@@ -12,7 +12,7 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
-在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。macOS 构建支持 RFC 9580 加密的 PGP/MIME，包括使用传统 Curve25519 ECDH 的 v6 匿名收件人。遇到匿名收件人时，请在 OpenPGP 邮件页选择解密密钥。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
 
 ## 界面截图
 
@@ -147,7 +147,7 @@ Linux 运行时主窗口实机截图（`1120×780`，融合式 `文件 / 工作�
   - `ops.go`：密钥管理（`GenerateKeyWithSpec` 改用 `librnp` `rnp_op_generate_*` 操作接口直接写入 `ExpirationSec`，避免 `librnp 0.18.1` 中 `rnp_generate_key_json` 忽略 `"expiration"` 并默认回落 2 年，从而让 `0` 永不过期与 `1`/`2`/`5` 年同时作用于主密钥与加密子密钥；并包含主密钥内嵌子密钥摘要、`UsageAllowsAlg`、`AddSubkey`、`SetKeyExpiration`、`RevokeKey`、带防误删主密钥保护的 `DeleteSubkey`、RFC 4880 无口令保护私钥与子密钥生成、仅公钥 `SaveTo`/`LoadFrom`、吊销证书导出）、文本/文件加解密签名验签、Packet/特性接口。
   - `session_test.go`：兼容测试 + 扩展测试（含 `TestSubkeyLifecycle`、`TestEmptyPassphraseKeyLifecycle`、`TestGenerateKeyExpiration` 实测 `Never`/指定年限对主密钥与子密钥的生效校验及仅公钥钥匙圈测试）。
 - `scripts/build-windows.ps1`：Windows 构建脚本，CI 默认运行 `-Stage prebuilt-rnp`（读取 `deps/pins.json` 复用并 SHA-256 校验 `r404r/rnp@v0.18.1-win.2` 预编译包，将 `rnp.dll` 与必需同级运行时 DLL 及许可证写入 `out/lib` 与 `out/prebuilt-rnp`），同时保留原有 `fetch-deps`/`botan`/`small-deps`/`deps`/`rnp`/`all` 源码自编译阶段作为可选回退能力；打包阶段调用 `cmd/genwinres` 嵌入临时 `.syso` 图标、编译 `-H=windowsgui` 便携包与 Inno Setup 6 安装包（`rnparmor-windows-amd64-setup.exe`）、生成覆盖全包文件的 `SHA256SUMS`、校验 PE 子系统/`.rsrc` 节及 `rnparmor.exe` 与全部同级 DLL 的递归 PE 导入表，并运行测试、`--smoke-out` 冒烟与 GUI 探针。
-- `scripts/build-macos.sh`：macOS Apple Silicon（`arm64`）构建脚本，编译静态依赖（`Botan 3.10.0` + `json-c 0.19`）与 `librnp.dylib`，组装 `RnpArmor.app`（写入 `Contents/Resources/RnpArmor.icns` 与 `Info.plist` 的 `CFBundleIconFile`），执行 ad-hoc `codesign --verify --deep --strict`、`go test`、`--smoke-test`，最终打包 `rnparmor-macos-arm64.dmg`。
+- `scripts/build-macos.sh`：macOS Apple Silicon（`arm64`）构建脚本，编译静态 `Botan 3.10.0` 与固定提交的 `librnp.dylib`，组装 `RnpArmor.app`（写入 `Contents/Resources/RnpArmor.icns` 与 `Info.plist` 的 `CFBundleIconFile`），执行 ad-hoc `codesign --verify --deep --strict`、`go test`、`--smoke-test`，最终打包 `rnparmor-macos-arm64.dmg`。
 - `scripts/capture-linux-screenshots.sh`：通过 `--seeder` 初始化演示钥匙圈后，在无头 X11（`Xvfb` + `openbox`）下结合 `--lang en|zh|ja` 与 `RNPARMOR_DEMO_SCENE` 依次截取并校验全部 11 张聚焦窗口 PNG（分辨率与非空白像素方差）。
 - `packaging/windows/rnparmor.iss`：Windows 安装程序（`rnparmor-windows-amd64-setup.exe`）的 Inno Setup 6 脚本（含 `SetupIconFile`，并显式打包 `rnparmor.exe`、`*.dll`、`SHA256SUMS`、`LICENSE`、`PORTABLE.txt`、`DEPENDENCIES.txt` 与 `licenses\*`）。
 - `docs/`
@@ -286,9 +286,9 @@ bash scripts/build-macos.sh --stage package --version v0.0.1
 
 `scripts/build-macos.sh` 面向 Apple Silicon（`arm64`），最低系统要求 `MACOSX_DEPLOYMENT_TARGET=13.0`（`LSMinimumSystemVersion=13.0`）：
 
-- `deps`：按 `scripts/windows/botan3-modules.txt` 的 57 个模块清单编译静态 `Botan 3.10.0`（写入 `.modules-sha256` 校验印记）与静态 `json-c 0.19` 到 `out/deps`。
-- `rnp`：构建 `librnp.dylib`（install name 为 `@loader_path/librnp.dylib`），静态链接 Botan 与 `json-c`，动态链接 macOS 系统自带 `/usr/lib/libz` 与 `/usr/lib/libbz2` 以及 `-framework Security`（通过 `otool -L` 校验无外部 Homebrew 等非系统路径依赖）。
-- `package`：构建 `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64` 的 `rnparmor`，组装 `out/dist/RnpArmor.app`（`Contents/MacOS/rnparmor`、`Contents/MacOS/librnp.dylib`、`Contents/Resources/RnpArmor.icns`、`Contents/Resources/LICENSE`、`Contents/Resources/SHA256SUMS` 与 `Contents/Resources/licenses/`，并在 `Info.plist` 写入 `CFBundleIconFile`），在严格签名校验前检查图标完备性，执行 ad-hoc 签名与 `codesign --verify --deep --strict`，运行 `go test` 与 `--smoke-test`，最终通过 `hdiutil create` 生成 `out/rnparmor-macos-arm64.dmg`。
+- `deps`：编译静态 `Botan 3.10.0` 到 `out/deps`，使用 `scripts/windows/botan3-modules.txt` 的共用模块清单，并加入 librnp 启用 RFC 9580 所需的 `argon2`、`ed448`、`hkdf` 和 `x448` 模块。
+- `rnp`：编译 `deps/pins.json` 中的 macOS 固定提交，启用 RFC 9580 和认证加密。构建使用随源码提供的 nlohmann/json、静态 Botan 与 macOS 系统库，并通过 `otool -L` 校验动态依赖。 [上游兼容修复](https://github.com/rnpgp/rnp/pull/2520)
+- `package`：构建 `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64` 的 `rnparmor`，组装 `out/dist/RnpArmor.app`（`Contents/MacOS/rnparmor`、`Contents/MacOS/librnp.dylib`、`Contents/Resources/RnpArmor.icns`、`Contents/Resources/LICENSE`、`Contents/Resources/SHA256SUMS` 与 `Contents/Resources/licenses/`，并在 `Info.plist` 写入 `CFBundleIconFile`），在严格签名校验前检查图标完备性，执行 ad-hoc 签名与 `codesign --verify --deep --strict`，使用已打包的库运行测试套件（含固定上游提交的 v6 邮件样本）和 `--smoke-test`，最终通过 `hdiutil create` 生成 `out/rnparmor-macos-arm64.dmg`。
 
 > macOS Gatekeeper 提示：`RnpArmor.app` 仅作 ad-hoc 签名且**未经过 Apple 公证**。首次在访达中打开可能触发 Gatekeeper 安全提示（如遇提示，可通过右键 → 打开或在「系统设置 → 隐私与安全性」中放行）。
 

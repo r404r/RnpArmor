@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 <p><img src="assets/icons/rnparmor-256.png" alt="RnpArmor icon" width="88" height="88" /></p>
 
-RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Windows 10/11 portable & installer builds (`rnparmor.exe` + `rnp.dll`), macOS Apple Silicon (`arm64`) `.app`/`.dmg` bundles, and Linux (`amd64`) portable builds/tests.
+RnpArmor is a MyGo-native OpenPGP GUI powered by librnp, delivering Windows 10/11 portable & installer builds (`rnparmor.exe` + `rnp.dll`), macOS Apple Silicon (`arm64`) `.app`/`.dmg` bundles, and Linux (`amd64`) portable builds/tests.
 
 > **User Guide**: See [User Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md) for installation, checksum verification, step-by-step usage of all 5 workspaces, and troubleshooting.
 >
@@ -12,7 +12,7 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 
 After a user ID certification is saved, a page you can close exports that target's whole public key without replacing an existing file. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. That merge is the only place these preview rules apply, and it does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
 
-In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The result separates decryption from signature verification, displays decoded mail headers, and identifies fields that were included in the signed data. When the signing public key is missing, preview a key carried by the message or open a local public key file. Confirm a matching key to save it in the current workspace and verify the message again. Attachment drag-out has been tested on Linux with Thunar on X11 and Dolphin on Wayland. Native tests for Explorer, Finder, and classic Outlook remain pending. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
+In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The result separates decryption from signature verification, displays decoded mail headers, and identifies fields that were included in the signed data. When the signing public key is missing, preview a key carried by the message or open a local public key file. Confirm a matching key to save it in the current workspace and verify the message again. Attachment drag-out has been tested on Linux with Thunar on X11 and Dolphin on Wayland. Native tests for Explorer, Finder, and classic Outlook remain pending. The macOS build supports RFC 9580 encrypted PGP/MIME, including anonymous v6 recipients using legacy Curve25519 ECDH. For anonymous recipients, select the decryption key in OpenPGP Mail. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
 
 ## Screenshots
 
@@ -151,7 +151,7 @@ Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace 
 - `scripts/build-windows.ps1`
   - defaults CI to `-Stage prebuilt-rnp` (downloading & SHA-256-verifying the pinned `r404r/rnp@v0.18.1-win.2` portable zip from `deps/pins.json` and staging `rnp.dll` plus required sibling runtime DLLs and licenses into `out/lib` / `out/prebuilt-rnp`) while keeping source-build stages (`fetch-deps`/`botan`/`small-deps`/`deps`/`rnp`/`all`) as an optional fallback; embeds temporary `.syso` icon via `cmd/genwinres`, builds `-H=windowsgui` portable output and Inno Setup 6 installer (`rnparmor-windows-amd64-setup.exe`), writes `SHA256SUMS` covering all packaged files, verifies PE subsystem, `.rsrc` section, and recursive DLL imports across `rnparmor.exe` and all sibling DLLs, and runs tests + `--smoke-out` + GUI probe.
 - `scripts/build-macos.sh`
-  - builds pinned static deps (`Botan 3.10.0` + `json-c 0.19`), `librnp.dylib`, and `RnpArmor.app` (with `Contents/Resources/RnpArmor.icns` and `CFBundleIconFile` in `Info.plist`), runs ad-hoc `codesign --verify --deep --strict`, `go test`, and `--smoke-test`, and packages `rnparmor-macos-arm64.dmg`.
+  - builds static `Botan 3.10.0`, the pinned `librnp.dylib`, and `RnpArmor.app` (with `Contents/Resources/RnpArmor.icns` and `CFBundleIconFile` in `Info.plist`), runs ad-hoc `codesign --verify --deep --strict`, `go test`, and `--smoke-test`, and packages `rnparmor-macos-arm64.dmg`.
 - `scripts/capture-linux-screenshots.sh`
   - seeds the demo keyring via `--seeder`, launches `rnparmor` under headless X11 (`Xvfb` + `openbox`) across `--lang en|zh|ja` and `RNPARMOR_DEMO_SCENE`, captures all 11 focused PNGs via `scrot`, and verifies dimensions and non-blank pixel variance.
 - `packaging/windows/rnparmor.iss`
@@ -295,9 +295,9 @@ bash scripts/build-macos.sh --stage package --version v0.0.1
 
 `scripts/build-macos.sh` targets `MACOSX_DEPLOYMENT_TARGET=13.0` (`LSMinimumSystemVersion=13.0`) on Apple Silicon (`arm64`):
 
-- `deps`: builds static `Botan 3.10.0` (using the same 57-module list in `scripts/windows/botan3-modules.txt`, stamped with `.modules-sha256`) and static `json-c 0.19` into `out/deps`.
-- `rnp`: builds `librnp.dylib` (`@loader_path/librnp.dylib`) linked statically against Botan and `json-c`, and dynamically against macOS system `/usr/lib/libz` and `/usr/lib/libbz2` plus `-framework Security` (verified via `otool -L` to avoid external Homebrew paths).
-- `package`: builds `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64` `rnparmor`, assembles `out/dist/RnpArmor.app` (`Contents/MacOS/rnparmor`, `Contents/MacOS/librnp.dylib`, `Contents/Resources/RnpArmor.icns`, `Contents/Resources/LICENSE`, `Contents/Resources/SHA256SUMS`, `Contents/Resources/licenses/`, with `CFBundleIconFile` in `Info.plist`), verifies icon presence before applying ad-hoc signatures and `codesign --verify --deep --strict`, executes `go test` and `--smoke-test`, and packages `out/rnparmor-macos-arm64.dmg` via `hdiutil create`.
+- `deps`: builds static `Botan 3.10.0` in `out/deps` using the shared list in `scripts/windows/botan3-modules.txt` plus the RFC 9580 modules required by librnp (`argon2`, `ed448`, `hkdf`, and `x448`).
+- `rnp`: builds the macOS commit from `deps/pins.json` with RFC 9580 and authenticated encryption enabled. The library uses bundled nlohmann/json, static Botan, and macOS system libraries. The build checks its dynamic dependencies with `otool -L`. [Upstream interoperability fix](https://github.com/rnpgp/rnp/pull/2520)
+- `package`: builds `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64` `rnparmor`, assembles `out/dist/RnpArmor.app` (`Contents/MacOS/rnparmor`, `Contents/MacOS/librnp.dylib`, `Contents/Resources/RnpArmor.icns`, `Contents/Resources/LICENSE`, `Contents/Resources/SHA256SUMS`, `Contents/Resources/licenses/`, with `CFBundleIconFile` in `Info.plist`), verifies icon presence before applying ad-hoc signatures and `codesign --verify --deep --strict`, runs the test suite against the packaged library, including the pinned upstream v6 mail fixtures, runs `--smoke-test`, and packages `out/rnparmor-macos-arm64.dmg` via `hdiutil create`.
 
 > macOS Gatekeeper note: `RnpArmor.app` is ad-hoc signed and **not Apple-notarized**. Opening it for the first time from Finder may trigger a Gatekeeper warning (use Control-click → Open or System Settings → Privacy & Security if prompted).
 
