@@ -260,22 +260,18 @@ func TestRecipientSurvivesLargeArmor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sess.SetPassphrase([]byte("pw-decoy")); err != nil {
+	pass := []byte(rand.Text())
+	err = sess.SetPassphrase(pass)
+	wipe(pass)
+	if err != nil {
 		t.Fatal(err)
 	}
-	var decoy rnp.KeySummary
-	for i := 0; i < 64; i++ {
-		k, gerr := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Decoy <decoy@test.example>"})
-		if gerr != nil {
-			t.Fatal(gerr)
-		}
-		if k.Fingerprint < recip.Fingerprint {
-			decoy = k
-			break
-		}
+	decoy, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Decoy <decoy@test.example>"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if decoy.Fingerprint == "" || !(decoy.Fingerprint < recip.Fingerprint) {
-		t.Fatalf("no protected key sorts first recip %s", recip.Fingerprint)
+	if !decoy.IsProtected {
+		t.Fatal("decoy must require a passphrase")
 	}
 	encID := encryptionKeyID(recip)
 	small, err := sess.MailEncrypt(ctx, []byte("pad-marker"), rnp.EncryptOptions{
@@ -308,8 +304,11 @@ func TestRecipientSurvivesLargeArmor(t *testing.T) {
 	if err := sess.SaveTo(ctx, dir); err != nil {
 		t.Fatal(err)
 	}
+	// A default key takes priority only if it matches a packet recipient.
+	// A falsely matched decoy would request a passphrase before the real key.
 	res, err := Process(ctx, Request{
 		Path: writeFile(t, "wide.eml", clearEML(string(cipher))), Workspace: dir, LibraryPath: lib,
+		DefaultFingerprint: decoy.Fingerprint,
 	}, Callbacks{})
 	if err != nil || len(res.PlainText) != 128<<10 || res.PlainText[0] != 0x51 || res.PlainText[len(res.PlainText)-1] != 0x52 {
 		t.Fatalf("large err %v len %d recip %s decoy %s", err, len(res.PlainText), recip.Fingerprint, decoy.Fingerprint)
