@@ -76,3 +76,10 @@
 - **已验证**：启用徽章前核对真实私钥、校验结果、认证期限、主钥期限及撤回状态。Linux 实窗覆盖中英日、窄窗、GTK 高对比、混合状态、到期自动消绿和工作区切换。高对比模式使用文字、勾号和粗描边。
 - **后续候选**：如需在滚动前看到认证摘要，可调研详情顶部的中性色计数「由我的钥匙签发：N 条」及定位到认证区的操作。
 - **来源**：[现有认证状态实现](https://github.com/r404r/RnpArmor/blob/v0.0.15/cmd/rnparmor/certify_ui.go#L160-L183)、[W3C 色彩使用](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)、[W3C 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)。
+
+### 邮件文件拖放解密与验签 v4
+
+- **状态**：实现中。**实现版本**：待定。
+- **范围**：第一期同时支持 `.eml` 和经典 Outlook 的 `.msg`，包括离线解密与验签、按密钥匹配和重试、可取消的后台进度，以及系统级附件拖出和单个、所选、全部保存。
+- **方案**：保留签名覆盖的 MIME 字节，MSG 通过 CFB/MAPI 提取可无损取得的内容。密码学沿用固定 librnp，附件明文只在用户主动保存或完成外部拖放时写出。参见[实现方案](openpgp-mail-v4-design.md)。
+- **验收**：按原版样本 README 的预期运行 8 封邮件，补充异常与跨平台交互用例，逐条记录 v4 全部 14 项的预期、实际和结果。
