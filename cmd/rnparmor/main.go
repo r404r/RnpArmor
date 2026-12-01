@@ -63,6 +63,10 @@ type uiState struct {
 	encCompress     string
 	encSign         bool
 
+	mail          mailWorkbench
+	mailDefaultFP string
+	mailDispatch  func(func())
+
 	fileSrc      string
 	fileDst      string
 	fileSig      string
@@ -392,6 +396,7 @@ func main() {
 		}
 		w.OnClosed(func() {
 			st.mainClosed = true
+			st.resetMail()
 			st.closeAboutWindow()
 			st.closeNewKeyWindow()
 			st.closeImportWindow()
@@ -404,6 +409,9 @@ func main() {
 			st.closeMergeWindow()
 		})
 		st.mainWin = w
+		if st.mail.processor != nil {
+			st.mail.platform = newMailPlatform(w)
+		}
 		st.applyMainMenu()
 		st.autoLoadKeyring()
 	})
@@ -857,7 +865,11 @@ func (s *uiState) view(c *ui.Context) {
 		}
 		return
 	}
-	ui.AlertDialog(c, &s.alertOpen, s.alertTitle, s.alertMsg, s.tr("btn.ok"))
+	if s.alertOpen {
+		ui.AlertDialog(c, &s.alertOpen, s.alertTitle, s.alertMsg, s.tr("btn.ok"))
+		return
+	}
+	s.viewMailDialogs(c)
 }
 
 func (s *uiState) statusLine() string {
@@ -1763,6 +1775,7 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	}
 	s.mu.Unlock()
 	if changed {
+		s.resetMail()
 		// Close after releasing the lock. The window's OnClosed takes it too.
 		s.dispatchPendingMergeClose()
 	}

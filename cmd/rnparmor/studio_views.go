@@ -32,15 +32,21 @@ func (s *uiState) viewTextStudio(c *ui.Context) {
 	}).Grow(1).MinHeight(0)
 }
 
+const studioOpMail = studioOpVerify + 1
+
 func (s *uiState) viewFileWorkbench(c *ui.Context) {
 	s.ensureStudioSplit()
-	if s.fileOp < studioOpEncrypt || s.fileOp > studioOpVerify {
+	if s.fileOp < studioOpEncrypt || s.fileOp > studioOpMail {
 		s.fileOp = studioOpEncrypt
 	}
 	if ui.Segmented(c, &s.fileOp,
-		s.tr("op.encrypt"), s.tr("op.decrypt"), s.tr("op.sign"), s.tr("op.verify"),
+		s.tr("op.encrypt"), s.tr("op.decrypt"), s.tr("op.sign"), s.tr("op.verify"), s.mailText("tab"),
 	).FillEqually().Changed() {
 		s.noteFileOpChanged()
+	}
+	if s.fileOp == studioOpMail {
+		s.viewMailWorkbench(c)
+		return
 	}
 	ui.SplitPercent(c, &s.fileSplitPct, func() {
 		ui.Scroll(c).Fill().Children(func() {
