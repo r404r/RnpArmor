@@ -2,8 +2,14 @@ package rnp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
+	"path/filepath"
 )
+
+// RingAbsent is the digest of a missing pubring.gpg or secring.gpg.
+const RingAbsent = "absent"
 
 // ImportPublicOnly loads ring and file as public key material.
 // A secret key in either input is an error. Nothing is written.
@@ -37,4 +43,38 @@ func ReplaceRegularFile(dst string, data []byte) error {
 // CreateRegularFile creates dst only when that name is absent.
 func CreateRegularFile(dst string, data []byte, mode os.FileMode) error {
 	return PublishExclusive(dst, data, mode)
+}
+
+// WorkspaceRingDigest hashes pubring.gpg and secring.gpg. A missing file is
+// RingAbsent. The caller wipes nothing; the digests are hex, not key material.
+func WorkspaceRingDigest(dir string) (pub, sec string, err error) {
+	pub, err = ringFileDigest(filepath.Join(dir, "pubring.gpg"))
+	if err != nil {
+		return "", "", err
+	}
+	sec, err = ringFileDigest(filepath.Join(dir, "secring.gpg"))
+	return pub, sec, err
+}
+
+func ringFileDigest(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return RingAbsent, nil
+		}
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", ErrCertRing
+	}
+	if info.Size() > MaxInput {
+		return "", ErrTooLarge
+	}
+	b, err := ReadRegularLimited(path)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(b)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }

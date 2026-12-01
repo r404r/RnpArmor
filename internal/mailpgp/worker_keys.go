@@ -3,17 +3,22 @@ package mailpgp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
+
+	"github.com/r404r/RnpArmor/internal/rnp"
 )
 
-func serveKeyPreview(w io.Writer, wr workerRequest) error {
+func serveKeyPreview(r io.Reader, w io.Writer, wr workerRequest) error {
 	prev, err := PreviewMailKeys(context.Background(), KeyInspect{
 		Request: Request{
 			Path: wr.Path, Workspace: wr.Workspace, LibraryPath: wr.Library, Layer: wr.Layer,
+			SelectedFingerprint: wr.Selected, SourceSHA: wr.SourceSHA, LayerSHA: wr.LayerSHA,
 		},
 		Origin: wr.Origin, FilePath: wr.FilePath, File: wr.File,
+		Passphrase: workerPassphrase(r, w),
 	})
 	if err != nil {
 		prev.Clear()
@@ -29,28 +34,71 @@ func serveKeyPreview(w io.Writer, wr workerRequest) error {
 	return writeFrame(w, frameResult, body)
 }
 
-func serveKeyApply(w io.Writer, wr workerRequest) error {
+func serveKeyApply(r io.Reader, w io.Writer, wr workerRequest) error {
 	if wr.Binding == nil {
 		return writeWorkerCode(w, ErrKeyStale)
 	}
 	res, err := ApplyMailKeys(context.Background(), KeyApply{
 		Request: Request{
 			Path: wr.Path, Workspace: wr.Workspace, LibraryPath: wr.Library, Layer: wr.Layer,
+			SelectedFingerprint: wr.Selected, SourceSHA: wr.SourceSHA, LayerSHA: wr.LayerSHA,
 		},
-		Binding: *wr.Binding, Packets: wr.Packets,
+		Binding: *wr.Binding, Packets: wr.Packets, Selected: wr.Chosen,
+		Passphrase: workerPassphrase(r, w),
+		beforePublish: func(ringSHA string) error {
+			body, merr := json.Marshal(struct {
+				Stage   string `json:"stage"`
+				RingSHA string `json:"ring_sha"`
+			}{Stage: "key-publish", RingSHA: ringSHA})
+			if merr != nil {
+				return merr
+			}
+			defer wipe(body)
+			return writeFrame(w, frameProgress, body)
+		},
 	})
-	if err != nil || !res.Written {
-		if err == nil {
-			err = fail(ErrKeyMaterial, "public key ring was not written")
+	if res.Written {
+		body, merr := json.Marshal(res)
+		if merr != nil {
+			return merr
 		}
-		return writeWorkerCode(w, err)
+		defer wipe(body)
+		return writeFrame(w, frameResult, body)
 	}
-	body, merr := json.Marshal(res)
-	if merr != nil {
-		return merr
+	if err == nil {
+		err = fail(ErrKeyMaterial, "public key ring was not written")
 	}
-	defer wipe(body)
-	return writeFrame(w, frameResult, body)
+	return writeWorkerCode(w, err)
+}
+
+func workerPassphrase(r io.Reader, w io.Writer) func(context.Context, Key) ([]byte, error) {
+	return func(ctx context.Context, key Key) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		body, merr := json.Marshal(key)
+		if merr != nil {
+			return nil, merr
+		}
+		werr := writeFrame(w, frameNeedPass, body)
+		wipe(body)
+		if werr != nil {
+			return nil, werr
+		}
+		ft, pass, rerr := readFrame(r)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if ft == frameCancel {
+			wipe(pass)
+			return nil, context.Canceled
+		}
+		if ft != framePass {
+			wipe(pass)
+			return nil, fail(ErrBadPassphrase, "passphrase frame is missing")
+		}
+		return pass, nil
+	}
 }
 
 func writeWorkerCode(w io.Writer, err error) error {
@@ -68,7 +116,8 @@ func RunKeyPreview(ctx context.Context, exe string, in KeyInspect) (KeyPreview, 
 	err := runKeyOp(ctx, exe, workerRequest{
 		Op: "key-preview", Path: in.Path, Workspace: in.Workspace, Library: in.LibraryPath,
 		Layer: in.Layer, Origin: in.Origin, FilePath: in.FilePath, File: in.File,
-	}, func(payload []byte) error {
+		Selected: in.SelectedFingerprint, SourceSHA: in.SourceSHA, LayerSHA: in.LayerSHA,
+	}, in.Passphrase, func(payload []byte) error {
 		if err := json.Unmarshal(payload, &out); err != nil {
 			out.Clear()
 			return err
@@ -82,15 +131,15 @@ func RunKeyPreview(ctx context.Context, exe string, in KeyInspect) (KeyPreview, 
 	return out, nil
 }
 
-// RunKeyApply asks the mail worker to write a previewed public key into
-// the current workspace. Written means the public ring was replaced.
-// It is not a signature result.
+// RunKeyApply asks the mail worker to write one selected public key.
+// Written means the public ring was replaced. It is not a signature result.
 func RunKeyApply(ctx context.Context, exe string, in KeyApply) (KeyApplyResult, error) {
 	var out KeyApplyResult
 	err := runKeyOp(ctx, exe, workerRequest{
 		Op: "key-apply", Path: in.Path, Workspace: in.Workspace, Library: in.LibraryPath,
-		Layer: in.Layer, Packets: in.Packets, Binding: &in.Binding,
-	}, func(payload []byte) error {
+		Layer: in.Layer, Packets: in.Packets, Binding: &in.Binding, Chosen: in.Selected,
+		Selected: in.SelectedFingerprint, SourceSHA: in.SourceSHA, LayerSHA: in.LayerSHA,
+	}, in.Passphrase, func(payload []byte) error {
 		return json.Unmarshal(payload, &out)
 	})
 	if err != nil {
@@ -99,7 +148,7 @@ func RunKeyApply(ctx context.Context, exe string, in KeyApply) (KeyApplyResult, 
 	return out, nil
 }
 
-func runKeyOp(ctx context.Context, exe string, req workerRequest, take func([]byte) error) error {
+func runKeyOp(ctx context.Context, exe string, req workerRequest, pass func(context.Context, Key) ([]byte, error), take func([]byte) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -152,31 +201,64 @@ func runKeyOp(ctx context.Context, exe string, req workerRequest, take func([]by
 	wipe(body)
 	if werr != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return receiptOr(ctx.Err(), req, "", take)
 		}
 		return werr
 	}
+	var expect string
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return receiptOr(err, req, expect, take)
 		}
 		typ, payload, rerr := readFrame(stdout)
 		if rerr != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return receiptOr(ctx.Err(), req, expect, take)
 			}
-			return rerr
+			return receiptOr(rerr, req, expect, take)
 		}
 		if err := ctx.Err(); err != nil {
 			wipe(payload)
-			return err
+			return receiptOr(err, req, expect, take)
 		}
 		switch typ {
-		case frameProgress, frameNeedPass:
+		case frameProgress:
+			var note struct {
+				Stage   string `json:"stage"`
+				RingSHA string `json:"ring_sha"`
+			}
+			if json.Unmarshal(payload, &note) == nil && note.Stage == "key-publish" && note.RingSHA != "" {
+				expect = note.RingSHA
+			}
 			wipe(payload)
-			if typ == frameNeedPass && cmd.Process != nil {
-				_ = cmd.Process.Kill()
-				return fail(ErrKeyMaterial, "public key import asked for a passphrase")
+		case frameNeedPass:
+			var key Key
+			_ = json.Unmarshal(payload, &key)
+			wipe(payload)
+			if pass == nil {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				return ErrBadPassphrase
+			}
+			got, perr := pass(ctx, key)
+			if perr != nil {
+				wipe(got)
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				if errors.Is(perr, context.Canceled) || ctx.Err() != nil {
+					return context.Canceled
+				}
+				return ErrBadPassphrase
+			}
+			werr := writeFrame(stdin, framePass, got)
+			wipe(got)
+			if werr != nil {
+				if ctx.Err() != nil {
+					return receiptOr(ctx.Err(), req, expect, take)
+				}
+				return werr
 			}
 		case frameResult:
 			err := take(payload)
@@ -197,4 +279,58 @@ func runKeyOp(ctx context.Context, exe string, req workerRequest, take func([]by
 			return fail(ErrMalformed, "unexpected worker frame")
 		}
 	}
+}
+
+func receiptOr(fallback error, req workerRequest, expect string, take func([]byte) error) error {
+	payload, ok := lostReceipt(req, expect)
+	if !ok {
+		return fallback
+	}
+	defer wipe(payload)
+	if err := take(payload); err != nil {
+		return fallback
+	}
+	return nil
+}
+
+func lostReceipt(req workerRequest, expect string) ([]byte, bool) {
+	if req.Op != "key-apply" || expect == "" {
+		return nil, false
+	}
+	sum, err := pubFileDigest(req.Workspace)
+	var res KeyApplyResult
+	switch {
+	case err != nil:
+		res = KeyApplyResult{Pending: true, RingSHA: expect}
+	case sum == expect:
+		res = KeyApplyResult{Written: true, RingSHA: expect}
+	default:
+		return nil, false
+	}
+	b, merr := json.Marshal(res)
+	if merr != nil {
+		wipe(b)
+		return nil, false
+	}
+	return b, true
+}
+
+func pubFileDigest(dir string) (string, error) {
+	path := dir + string(os.PathSeparator) + "pubring.gpg"
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fail(ErrKeyring, "public key ring is not a regular file")
+	}
+	b, err := rnp.ReadRegularLimited(path)
+	if err != nil {
+		return "", err
+	}
+	defer wipe(b)
+	return shaHex(b), nil
 }

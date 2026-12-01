@@ -21,6 +21,10 @@ var (
 	ErrTooLarge = errors.New("input exceeds the memory limit")
 	ErrEmpty    = errors.New("input is empty")
 	ErrRelative = errors.New("path must be absolute")
+	// ErrWorkspaceChanged means the public or secret ring changed after this
+	// operation read it. The save did not write. A program that ignores the
+	// workspace lock is outside this check.
+	ErrWorkspaceChanged = errors.New("workspace key ring changed before save")
 )
 
 func readLimited(path string) ([]byte, error) {

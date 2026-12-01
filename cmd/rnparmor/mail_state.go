@@ -66,6 +66,8 @@ type mailKeyHold struct {
 	path      string
 	layer     []int
 	workspace string
+	picked    int
+	pickedSet bool
 }
 
 type mailJob struct {
@@ -351,6 +353,12 @@ func (s *uiState) completeMail(j *mailJob, result *mailpgp.Result, body *mailBod
 	clear(result.PlainText)
 	clear(result.HTML)
 	result.PlainText, result.HTML, result.Attachments = nil, nil, nil
+	if result.SourceSHA != "" {
+		m.req.SourceSHA = result.SourceSHA
+	}
+	if result.LayerSHA != "" {
+		m.req.LayerSHA = result.LayerSHA
+	}
 	m.result = *result
 	*result = mailpgp.Result{}
 	s.invalidateAll()
@@ -386,8 +394,38 @@ func mailProblem(err error) string {
 		return "key_rejected"
 	case errors.Is(err, mailpgp.ErrKeyStale):
 		return "key_stale"
+	case errors.Is(err, mailpgp.ErrSourceChanged):
+		return "key_reopen"
 	default:
 		return "process_error"
+	}
+}
+
+func (s *uiState) mailPassphraseCallback() func(context.Context, mailpgp.Key) ([]byte, error) {
+	return func(ctx context.Context, key mailpgp.Key) ([]byte, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		prompt := &mailPassphrase{key: key, done: make(chan struct{})}
+		s.mailOnMain(func() {
+			if ctx.Err() != nil {
+				prompt.answer(nil, context.Canceled)
+				return
+			}
+			s.closeMailPrompt(context.Canceled)
+			s.mail.prompt = prompt
+			if s.mail.job != nil {
+				s.mail.job.pause()
+			}
+			s.invalidateAll()
+		})
+		pass, err := prompt.wait(ctx)
+		s.mailOnMain(func() {
+			if s.mail.prompt == prompt {
+				s.closeMailPrompt(context.Canceled)
+				s.invalidateAll()
+			}
+		})
+		return pass, err
 	}
 }
 

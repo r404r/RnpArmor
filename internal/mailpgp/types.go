@@ -111,6 +111,11 @@ type Request struct {
 	Path, Workspace, LibraryPath string
 	DefaultFingerprint           string
 	SelectedFingerprint          string
+	// SourceSHA and LayerSHA are the digests Process returned for the mail
+	// that is already open. Preview, confirm, and a later check refuse a
+	// different file or layer instead of treating it as that open.
+	SourceSHA string
+	LayerSHA  string
 	// limits is the job-wide budget for one Process call.
 	// Transport armor and presentable bytes are counted apart.
 	limits *jobLimit
@@ -137,6 +142,10 @@ type Result struct {
 	Recipients, Candidates []Key
 	UsedKey                *Key
 	Layers                 []Layer
+	// SourceSHA is the mail file that was read. LayerSHA is the selected
+	// stored layer, including a ciphertext layer, not its plaintext.
+	SourceSHA string
+	LayerSHA  string
 }
 
 // Processor may return structured recipient or layer information along with
@@ -167,6 +176,9 @@ const (
 	ErrKeyMaterial ErrorCode = "key-material"
 	// ErrKeyStale means a key preview no longer matches the mail, layer, or workspace.
 	ErrKeyStale ErrorCode = "key-stale"
+	// ErrSourceChanged means the open mail file or selected layer changed.
+	// The caller opens the file again. It is not a signature result.
+	ErrSourceChanged ErrorCode = "source-changed"
 )
 
 func (e ErrorCode) Error() string { return string(e) }

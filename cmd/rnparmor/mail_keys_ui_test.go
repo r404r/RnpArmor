@@ -178,10 +178,12 @@ func TestMailKeyPreviewCancelWorkspaceAndConfirm(t *testing.T) {
 	state.mail.keyHold = sampleMailKeyHold(state)
 	var reload int
 	var gotPackets []byte
+	var gotSelected string
 	processed := make(chan mailpgp.Request, 1)
 	state.mail.keyReload = func() { reload++ }
 	state.mail.keyApply = func(_ context.Context, in mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
 		gotPackets = append([]byte(nil), in.Packets...)
+		gotSelected = in.Selected
 		return mailpgp.KeyApplyResult{Written: true}, nil
 	}
 	state.mail.processor = func(_ context.Context, req mailpgp.Request, _ mailpgp.Callbacks) (mailpgp.Result, error) {
@@ -199,8 +201,8 @@ func TestMailKeyPreviewCancelWorkspaceAndConfirm(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("confirm did not check the same mail again")
 	}
-	if reload != 1 || !bytes.Equal(gotPackets, []byte{1, 2, 3, 4}) || req.Path != "/tmp/phase3-mail.eml" {
-		t.Fatalf("confirm reload=%d packets=%v path=%q", reload, gotPackets, req.Path)
+	if reload != 1 || !bytes.Equal(gotPackets, []byte{1, 2, 3, 4}) || gotSelected != strings.Repeat("AB", 20) || req.Path != "/tmp/phase3-mail.eml" {
+		t.Fatalf("confirm reload=%d packets=%v selected=%q path=%q", reload, gotPackets, gotSelected, req.Path)
 	}
 	if state.mail.keyNotice != "key_written" {
 		t.Fatalf("notice = %q", state.mail.keyNotice)
@@ -294,6 +296,145 @@ func TestMailKeyPreviewDoesNotOpenAfterLeavingMail(t *testing.T) {
 	}
 }
 
+func TestMailKeyConfirmRequiresATrialMatch(t *testing.T) {
+	for _, outcome := range []string{mailpgp.TrialBad, mailpgp.TrialMismatch, mailpgp.TrialUnchecked, mailpgp.TrialSealed, mailpgp.TrialMissing} {
+		state := newMailKeyState(t)
+		hold := sampleMailKeyHold(state)
+		hold.preview.Trials[0].Outcome = outcome
+		state.mail.keyHold = hold
+		applies := 0
+		state.mail.keyApply = func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
+			applies++
+			return mailpgp.KeyApplyResult{Written: true}, nil
+		}
+		tt := ui.NewTester(state.view, 360, 1400)
+		tt.Frame()
+		_ = tt.Click(state.mailText("key_confirm"))
+		if applies != 0 {
+			t.Fatalf("%s confirm wrote", outcome)
+		}
+	}
+
+	state := newMailKeyState(t)
+	hold := sampleMailKeyHold(state)
+	second := hold.preview.Candidates[0]
+	second.PrimaryFingerprint = strings.Repeat("EF", 20)
+	second.Packets = []byte{5, 6, 7, 8}
+	hold.preview.Candidates = append(hold.preview.Candidates, second)
+	hold.preview.Trials = append(hold.preview.Trials, mailpgp.SigTrial{
+		Outcome: mailpgp.TrialReverify, PrimaryFingerprint: second.PrimaryFingerprint, Candidate: 1,
+	})
+	state.mail.keyHold = hold
+	var got []byte
+	var selected string
+	state.mail.keyApply = func(_ context.Context, in mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
+		got = append([]byte(nil), in.Packets...)
+		selected = in.Selected
+		return mailpgp.KeyApplyResult{Written: true}, nil
+	}
+	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
+		return mailpgp.Result{Protection: mailpgp.ProtectionSigned}, nil
+	}
+	tt := ui.NewTester(state.view, 360, 1600)
+	tt.Frame()
+	_ = tt.Click(state.mailText("key_confirm"))
+	if got != nil {
+		t.Fatal("confirm wrote before a key was selected")
+	}
+	if err := tt.Click(state.mailText("key_select")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(state.mailText("key_select")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(state.mailText("key_confirm")); err != nil {
+		t.Fatal(err)
+	}
+	waitMailKey(t, func() bool { return selected != "" })
+	if selected != second.PrimaryFingerprint || !bytes.Equal(got, []byte{5, 6, 7, 8}) {
+		t.Fatalf("selected %s packets %v", selected, got)
+	}
+}
+
+func TestMailKeyLateAndPendingResults(t *testing.T) {
+	state := newMailKeyState(t)
+	state.mail.keyHold = sampleMailKeyHold(state)
+	done := make(chan struct{}, 1)
+	state.mailDispatch = func(fn func()) {
+		fn()
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}
+	processed := make(chan struct{}, 1)
+	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
+		processed <- struct{}{}
+		return mailpgp.Result{}, nil
+	}
+	state.mail.keyApply = func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
+		if !state.adoptWorkspace(t.TempDir()) {
+			t.Errorf("workspace did not change")
+		}
+		state.mail.keyNotice = "keep-page"
+		return mailpgp.KeyApplyResult{Written: true}, nil
+	}
+	tt := ui.NewTester(state.view, 360, 1400)
+	tt.Frame()
+	if err := tt.Click(state.mailText("key_confirm")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("late apply did not return")
+	}
+	select {
+	case <-processed:
+		t.Fatal("a late result opened the new page")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if state.mail.keyNotice != "keep-page" || state.mail.keyBusy {
+		t.Fatalf("notice %q busy %v", state.mail.keyNotice, state.mail.keyBusy)
+	}
+
+	state = newMailKeyState(t)
+	state.mail.keyHold = sampleMailKeyHold(state)
+	state.mailDispatch = func(fn func()) {
+		fn()
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}
+	state.mail.keyApply = func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
+		return mailpgp.KeyApplyResult{Pending: true}, nil
+	}
+	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
+		t.Errorf("pending result started another check")
+		return mailpgp.Result{}, nil
+	}
+	tt = ui.NewTester(state.view, 360, 1400)
+	tt.Frame()
+	if err := tt.Click(state.mailText("key_confirm")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending apply did not return")
+	}
+	if state.mail.keyNotice != "key_write_pending" {
+		t.Fatalf("notice %q", state.mail.keyNotice)
+	}
+	tt.Frame()
+	if !tt.HasText(state.mailText("key_write_pending")) {
+		t.Fatal("pending notice is not shown")
+	}
+}
+
 func TestMailVerifiedSignatureHidesKeyActions(t *testing.T) {
 	state := newMailKeyState(t)
 	state.mail.result.Signatures = []mailpgp.Signature{{Status: mailpgp.SignatureValid}}
@@ -337,6 +478,7 @@ func sampleMailKeyHold(state *uiState) *mailKeyHold {
 				UIDs:               []string{"Alice Example <alice@example.test>"},
 				PrimaryFingerprint: primary,
 				Subkeys:            []string{sub},
+				Packets:            []byte{1, 2, 3, 4},
 			}},
 			Trials: []mailpgp.SigTrial{{
 				Outcome:            mailpgp.TrialReverify,
@@ -345,7 +487,7 @@ func sampleMailKeyHold(state *uiState) *mailKeyHold {
 				PacketID:           "0123456789ABCDEF",
 				Candidate:          0,
 			}},
-			Packets: []byte{1, 2, 3, 4},
+			Packets: []byte{9, 9, 9, 9},
 		},
 	}
 }

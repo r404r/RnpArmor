@@ -28,14 +28,24 @@ func Process(ctx context.Context, req Request, cb Callbacks) (Result, error) {
 		return Result{}, err
 	}
 	defer wipe(raw)
+	sum := shaHex(raw)
+	if req.SourceSHA != "" && req.SourceSHA != sum {
+		return Result{}, ErrSourceChanged
+	}
 	lib, err := libraryPath(req.LibraryPath)
 	if err != nil {
 		return Result{}, err
 	}
-	return processRaw(ctx, raw, req, cb, lib, 0, false)
+	res, err := processRaw(ctx, raw, req, cb, lib, 0, false, true)
+	res.SourceSHA = sum
+	if req.LayerSHA != "" && res.LayerSHA != "" && res.LayerSHA != req.LayerSHA {
+		res.Clear()
+		return Result{}, ErrSourceChanged
+	}
+	return res, err
 }
 
-func processRaw(ctx context.Context, raw []byte, req Request, cb Callbacks, lib string, depth int, single bool) (Result, error) {
+func processRaw(ctx context.Context, raw []byte, req Request, cb Callbacks, lib string, depth int, single bool, stamp bool) (Result, error) {
 	if depth > maxMIMEDepth {
 		return Result{}, fail(ErrMalformed, "message nesting is too deep")
 	}
@@ -86,16 +96,21 @@ func processRaw(ctx context.Context, raw []byte, req Request, cb Callbacks, lib 
 			next := req
 			next.Layer = nil
 			next.Path = ""
-			return processRaw(ctx, layers[picked].raw, next, cb, lib, depth+1, true)
+			return processRaw(ctx, layers[picked].raw, next, cb, lib, depth+1, true, stamp)
 		}
 		if req.Layer == nil && len(layers) == 1 && !bytes.Equal(layers[0].raw, raw) {
 			next := req
 			next.Layer = nil
 			next.Path = ""
-			return processRaw(ctx, layers[0].raw, next, cb, lib, depth+1, true)
+			return processRaw(ctx, layers[0].raw, next, cb, lib, depth+1, true, stamp)
 		}
 	}
-	return finishDoc(ctx, doc, req, cb, lib, depth)
+	res, err := finishDoc(ctx, doc, req, cb, lib, depth)
+	// The stamp is the stored layer, not plaintext opened from its ciphertext.
+	if stamp {
+		res.LayerSHA = shaHex(raw)
+	}
+	return res, err
 }
 
 type layerBlob struct {
@@ -228,7 +243,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 			next := req
 			next.Path = ""
 			next.limits = req.limits
-			inner, ierr := processRaw(ctx, dec.plain, next, cb, lib, depth+1, false)
+			inner, ierr := processRaw(ctx, dec.plain, next, cb, lib, depth+1, false, false)
 			wipe(dec.plain)
 			dec.plain = nil
 			if ierr != nil && !errors.Is(ierr, ErrChooseLayer) {

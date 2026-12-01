@@ -114,15 +114,66 @@ func putFile(t *testing.T, dir, name string, b []byte) string {
 
 func previewMail(t *testing.T, ctx context.Context, ws, path string, layer []int) KeyPreview {
 	t.Helper()
+	return previewBound(t, ctx, ws, path, layer, "", "", "mail", nil)
+}
+
+func previewBound(t *testing.T, ctx context.Context, ws, path string, layer []int, source, layerSHA, origin string, file []byte) KeyPreview {
+	t.Helper()
+	if source == "" {
+		source = shaHex(mustRead(t, path))
+	}
 	prev, err := RunKeyPreview(ctx, os.Args[0], KeyInspect{
-		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t), Layer: layer},
-		Origin:  "mail",
+		Request: Request{
+			Path: path, Workspace: ws, LibraryPath: libPath(t), Layer: append([]int(nil), layer...),
+			SourceSHA: source, LayerSHA: layerSHA,
+		},
+		Origin: origin, File: file,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(prev.Clear)
 	return prev
+}
+
+func applyCandidate(t *testing.T, ctx context.Context, ws, path string, prev KeyPreview, index int) (KeyApplyResult, error) {
+	t.Helper()
+	if index < 0 || index >= len(prev.Candidates) {
+		t.Fatalf("candidate %d of %d", index, len(prev.Candidates))
+	}
+	cand := prev.Candidates[index]
+	return RunKeyApply(ctx, os.Args[0], keyApplyOf(t, ws, path, prev, cand.PrimaryFingerprint, cand.Packets))
+}
+
+func applyUsable(t *testing.T, ctx context.Context, ws, path string, prev KeyPreview) KeyApplyResult {
+	t.Helper()
+	index := -1
+	for i := range prev.Candidates {
+		if keyUsable(prev.Trials, i) && len(prev.Candidates[i].Packets) > 0 {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("no key trial-checked the signature")
+	}
+	res, err := applyCandidate(t, ctx, ws, path, prev, index)
+	if err != nil || !res.Written {
+		t.Fatalf("apply %v %+v", err, res)
+	}
+	return res
+}
+
+func keyApplyOf(t *testing.T, ws, path string, prev KeyPreview, selected string, packets []byte) KeyApply {
+	t.Helper()
+	return KeyApply{
+		Request: Request{
+			Path: path, Workspace: ws, LibraryPath: libPath(t),
+			Layer:     append([]int(nil), prev.Binding.Layer...),
+			SourceSHA: prev.Binding.MailSHA, LayerSHA: prev.Binding.LayerSHA,
+		},
+		Binding: prev.Binding, Packets: append([]byte(nil), packets...), Selected: selected,
+	}
 }
 
 func assertNoPub(t *testing.T, dir string) {
@@ -180,7 +231,7 @@ func TestWorkerFileWithoutPublicKey(t *testing.T) {
 	path := putFile(t, t.TempDir(), "file.eml", detachedMail(headers, part, sig))
 	empty := putFile(t, t.TempDir(), "note.txt", []byte("not a key\n"))
 	_, err := RunKeyPreview(ctx, os.Args[0], KeyInspect{
-		Request:  Request{Path: path, Workspace: ws, LibraryPath: libPath(t)},
+		Request:  Request{Path: path, Workspace: ws, LibraryPath: libPath(t), SourceSHA: shaHex(mustRead(t, path))},
 		Origin:   "file",
 		FilePath: empty,
 	})
@@ -202,13 +253,7 @@ func TestWorkerCorrectKeyAndSameEmailWrongKey(t *testing.T) {
 	if prev.Trials[0].Outcome != TrialReverify || prev.Trials[0].Candidate != 0 {
 		t.Fatalf("correct trial %+v", prev.Trials)
 	}
-	res, err := RunKeyApply(ctx, os.Args[0], KeyApply{
-		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t)},
-		Binding: prev.Binding, Packets: prev.Packets,
-	})
-	if err != nil || !res.Written {
-		t.Fatal(err)
-	}
+	applyUsable(t, ctx, ws, path, prev)
 	info, err := os.Stat(filepath.Join(ws, "pubring.gpg"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("pub mode %v %v", info, err)
@@ -315,6 +360,37 @@ func TestWorkerMultipleCandidatesAndDedup(t *testing.T) {
 		t.Fatalf("clues %+v", chosen.Clues)
 	}
 	assertNoPub(t, ws)
+	_, err := RunKeyApply(ctx, os.Args[0], keyApplyOf(t, ws, path, prev, chosen.PrimaryFingerprint, prev.Packets))
+	assertCode(t, err, ErrKeyMaterial)
+	assertNoPub(t, ws)
+	applyUsable(t, ctx, ws, path, prev)
+	loaded, err := rnp.OpenOptionalPass(libPath(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loaded.Close()
+	if err := loaded.LoadFrom(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loaded.ListKeys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawAlice, sawCarol bool
+	for _, key := range keys {
+		if !key.IsPrimary {
+			continue
+		}
+		if strings.EqualFold(key.Fingerprint, alice.sum.Fingerprint) {
+			sawAlice = true
+		}
+		if strings.EqualFold(key.Fingerprint, carol.sum.Fingerprint) {
+			sawCarol = true
+		}
+	}
+	if !sawAlice || sawCarol {
+		t.Fatalf("written alice %v carol %v", sawAlice, sawCarol)
+	}
 }
 
 func TestWorkerBadSignatureStillFails(t *testing.T) {
@@ -331,18 +407,13 @@ func TestWorkerBadSignatureStillFails(t *testing.T) {
 	if prev.Trials[0].Outcome != TrialBad {
 		t.Fatalf("trial %+v", prev.Trials)
 	}
-	res, err := RunKeyApply(ctx, os.Args[0], KeyApply{
-		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t)},
-		Binding: prev.Binding, Packets: prev.Packets,
-	})
-	if err != nil || !res.Written {
-		t.Fatal(err)
+	index := prev.Trials[0].Candidate
+	if index < 0 {
+		index = 0
 	}
-	checked, err := Process(ctx, Request{Path: path, Workspace: ws, LibraryPath: libPath(t)}, Callbacks{})
-	if err != nil || !sigStatus(checked, SignatureInvalid) || sigStatus(checked, SignatureValid) {
-		t.Fatalf("still %v %+v", err, checked.Signatures)
-	}
-	checked.Clear()
+	_, err := applyCandidate(t, ctx, ws, path, prev, index)
+	assertCode(t, err, ErrKeyMaterial)
+	assertNoPub(t, ws)
 }
 
 func TestWorkerApplyPreservesOtherKeyAndSecretRing(t *testing.T) {
@@ -366,12 +437,7 @@ func TestWorkerApplyPreservesOtherKeyAndSecretRing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RunKeyApply(ctx, os.Args[0], KeyApply{
-		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t)},
-		Binding: prev.Binding, Packets: prev.Packets,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	applyUsable(t, ctx, ws, path, prev)
 	secAfter, err := os.ReadFile(filepath.Join(ws, "secring.gpg"))
 	if err != nil || !bytes.Equal(secBefore, secAfter) {
 		t.Fatal("secret ring changed")
@@ -431,11 +497,8 @@ func TestWorkerStalePreviewDoesNotWrite(t *testing.T) {
 	if err := os.WriteFile(path, append(append([]byte{}, raw...), '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := RunKeyApply(ctx, os.Args[0], KeyApply{
-		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t)},
-		Binding: prev.Binding, Packets: prev.Packets,
-	})
-	assertCode(t, err, ErrKeyStale)
+	_, err := applyCandidate(t, ctx, ws, path, prev, 0)
+	assertCode(t, err, ErrSourceChanged)
 	assertNoPub(t, ws)
 
 	held := t.TempDir()
@@ -450,10 +513,7 @@ func TestWorkerStalePreviewDoesNotWrite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(held, "pubring.gpg"), pub, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = RunKeyApply(ctx, os.Args[0], KeyApply{
-		Request: Request{Path: path2, Workspace: held, LibraryPath: libPath(t)},
-		Binding: heldPrev.Binding, Packets: heldPrev.Packets,
-	})
+	_, err = applyCandidate(t, ctx, held, path2, heldPrev, 0)
 	assertCode(t, err, ErrKeyStale)
 	if !bytes.Equal(pub, mustRead(t, filepath.Join(held, "pubring.gpg"))) {
 		t.Fatal("public ring changed after a stale preview")
@@ -476,7 +536,7 @@ func TestWorkerRejectsSecretAndInflatedKey(t *testing.T) {
 	ws := t.TempDir()
 	path := putFile(t, t.TempDir(), "secret.eml", detachedMail(headers, part, sig))
 	_, err = RunKeyPreview(ctx, os.Args[0], KeyInspect{
-		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t)}, Origin: "mail",
+		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t), SourceSHA: shaHex(mustRead(t, path))}, Origin: "mail",
 	})
 	assertCode(t, err, ErrKeyMaterial)
 	assertNoPub(t, ws)
@@ -487,7 +547,7 @@ func TestWorkerRejectsSecretAndInflatedKey(t *testing.T) {
 	wsBig := t.TempDir()
 	bigPath := putFile(t, t.TempDir(), "big.eml", detachedMail(headers, bigPart, bigSig))
 	_, err = RunKeyPreview(ctx, os.Args[0], KeyInspect{
-		Request: Request{Path: bigPath, Workspace: wsBig, LibraryPath: libPath(t)}, Origin: "mail",
+		Request: Request{Path: bigPath, Workspace: wsBig, LibraryPath: libPath(t), SourceSHA: shaHex(mustRead(t, bigPath))}, Origin: "mail",
 	})
 	assertCode(t, err, ErrKeyMaterial)
 	assertNoPub(t, wsBig)
@@ -509,10 +569,7 @@ func TestWorkerCancelAndAutocryptRules(t *testing.T) {
 	}
 	cancel, stop := context.WithCancel(ctx)
 	stop()
-	_, err := ApplyMailKeys(cancel, KeyApply{
-		Request: Request{Path: path, Workspace: ws, LibraryPath: libPath(t)},
-		Binding: prev.Binding, Packets: prev.Packets,
-	})
+	_, err := ApplyMailKeys(cancel, keyApplyOf(t, ws, path, prev, prev.Candidates[0].PrimaryFingerprint, prev.Candidates[0].Packets))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel %v", err)
 	}
@@ -536,7 +593,7 @@ func TestWorkerCancelAndAutocryptRules(t *testing.T) {
 	ws3 := t.TempDir()
 	path3 := putFile(t, t.TempDir(), "sec.eml", detachedMail(secHeader, part, sig))
 	_, err = RunKeyPreview(ctx, os.Args[0], KeyInspect{
-		Request: Request{Path: path3, Workspace: ws3, LibraryPath: libPath(t)}, Origin: "mail",
+		Request: Request{Path: path3, Workspace: ws3, LibraryPath: libPath(t), SourceSHA: shaHex(mustRead(t, path3))}, Origin: "mail",
 	})
 	assertCode(t, err, ErrKeyMaterial)
 	assertNoPub(t, ws3)

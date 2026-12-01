@@ -57,6 +57,7 @@ func (s *uiState) viewMailKeyDialog(c *ui.Context) {
 	insets := c.Theme().Space(20)
 	contentWidth := max(1, min(520, width-insets))
 	ui.Modal(c, &open, func() {
+		usable := usableKeyIndexes(hold.preview)
 		ui.Column(c).Width(contentWidth).MaxHeight(max(1, height-insets)).Gap(8).Children(func() {
 			ui.Text(c, s.mailText("key_preview_title")).FontSize(18).Bold().FillWidth().MinWidth(0).Shrink(0)
 			ui.Scroll(c).Width(contentWidth).MinHeight(0).Clip().Focusable().
@@ -64,15 +65,28 @@ func (s *uiState) viewMailKeyDialog(c *ui.Context) {
 				// The scrollbar is painted over the viewport. Reserve room for it.
 				ui.Column(c).Width(max(1, contentWidth-12)).Gap(12).Children(func() {
 					ui.Text(c, s.mailText("key_hint_not_trust")).FillWidth().MinWidth(0)
-					for _, candidate := range hold.preview.Candidates {
-						ui.Column(c).FillWidth().Gap(6).Children(func() { s.viewMailKeyCandidate(c, candidate) })
+					for i, candidate := range hold.preview.Candidates {
+						ui.Column(c).FillWidth().Gap(6).Children(func() {
+							s.viewMailKeyCandidate(c, candidate)
+							if len(usable) > 1 && keyIndexUsable(usable, i) {
+								label := s.mailText("key_select")
+								if hold.pickedSet && hold.picked == i {
+									label = s.mailText("key_selected")
+								}
+								if rnpWrapButton(c, label, false).FillWidth().Clicked() {
+									hold.picked = i
+									hold.pickedSet = true
+								}
+							}
+						})
 					}
 					for _, trial := range hold.preview.Trials {
 						ui.Column(c).FillWidth().Gap(6).Children(func() { s.viewMailKeyTrial(c, trial) })
 					}
 				})
 			})
-			can := s.mailKeyCurrent() && len(hold.preview.Candidates) > 0 && len(hold.preview.Packets) > 0 && !m.keyBusy
+			_, picked := s.mailKeyPick(hold)
+			can := s.mailKeyCurrent() && picked && !m.keyBusy
 			ui.Column(c).Width(contentWidth).Gap(8).Shrink(0).Children(func() {
 				if rnpWrapButton(c, s.tr("btn.cancel"), false).FillWidth().Clicked() {
 					open = false
@@ -154,9 +168,61 @@ func mailTrialTextKey(outcome string) string {
 		return "key_trial_mismatch"
 	case mailpgp.TrialBad:
 		return "key_trial_bad"
+	case mailpgp.TrialSealed:
+		return "key_sealed"
 	default:
 		return "key_trial_unchecked"
 	}
+}
+
+func usableKeyIndexes(preview mailpgp.KeyPreview) []int {
+	var out []int
+	for i := range preview.Candidates {
+		if candidateUsable(preview, i) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func keyIndexUsable(usable []int, index int) bool {
+	for _, item := range usable {
+		if item == index {
+			return true
+		}
+	}
+	return false
+}
+
+func candidateUsable(preview mailpgp.KeyPreview, index int) bool {
+	if index < 0 || index >= len(preview.Candidates) || len(preview.Candidates[index].Packets) == 0 {
+		return false
+	}
+	saw := false
+	for _, trial := range preview.Trials {
+		if trial.Candidate != index {
+			continue
+		}
+		if trial.Outcome != mailpgp.TrialReverify {
+			return false
+		}
+		saw = true
+	}
+	return saw
+}
+
+func (s *uiState) mailKeyPick(hold *mailKeyHold) (int, bool) {
+	if hold == nil {
+		return 0, false
+	}
+	usable := usableKeyIndexes(hold.preview)
+	if len(usable) == 1 {
+		return usable[0], true
+	}
+	if hold.pickedSet && keyIndexUsable(usable, hold.picked) {
+		return hold.picked, true
+	}
+	return 0, false
 }
 
 func (s *uiState) requestMailKeys(origin, filePath string) {
@@ -266,10 +332,13 @@ func (s *uiState) pickMailKeyFile() {
 func (s *uiState) confirmMailKeys() {
 	m := &s.mail
 	hold := m.keyHold
-	if hold == nil || m.keyBusy || !s.mailKeyCurrent() || len(hold.preview.Candidates) == 0 || len(hold.preview.Packets) == 0 {
+	picked, ok := s.mailKeyPick(hold)
+	if hold == nil || m.keyBusy || !s.mailKeyCurrent() || !ok {
 		return
 	}
-	packets := append([]byte(nil), hold.preview.Packets...)
+	cand := hold.preview.Candidates[picked]
+	packets := append([]byte(nil), cand.Packets...)
+	selected := cand.PrimaryFingerprint
 	binding := hold.preview.Binding
 	binding.Layer = append([]int(nil), binding.Layer...)
 	req := m.req
@@ -296,7 +365,7 @@ func (s *uiState) confirmMailKeys() {
 	m.keyCancel = cancel
 	m.keyBusy = true
 	go func() {
-		result, err := apply(ctx, mailpgp.KeyApply{Request: req, Binding: binding, Packets: packets})
+		result, err := apply(ctx, mailpgp.KeyApply{Request: req, Binding: binding, Packets: packets, Selected: selected})
 		clear(packets)
 		s.mailOnMain(func() {
 			if !s.mailKeyGeneration(epoch, path, layer, workspace) {
@@ -309,6 +378,10 @@ func (s *uiState) confirmMailKeys() {
 				defer s.invalidateAll()
 			}
 			s.mail.keyBusy = false
+			if result.Pending && !result.Written {
+				s.mail.keyNotice = "key_write_pending"
+				return
+			}
 			if err != nil || !result.Written {
 				if err == nil {
 					err = errors.New("not written")
@@ -369,6 +442,14 @@ func mailKeyProblem(err error) string {
 		return "key_rejected"
 	case errors.Is(err, mailpgp.ErrKeyStale):
 		return "key_stale"
+	case errors.Is(err, mailpgp.ErrSourceChanged):
+		return "key_reopen"
+	case errors.Is(err, mailpgp.ErrMissingSecret):
+		return "missing_secret"
+	case errors.Is(err, mailpgp.ErrBadPassphrase):
+		return "bad_passphrase"
+	case errors.Is(err, mailpgp.ErrDecrypt):
+		return "decrypt_error"
 	case errors.Is(err, context.Canceled):
 		return "key_canceled"
 	default:
