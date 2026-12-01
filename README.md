@@ -12,7 +12,7 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 
 After a user ID certification is saved, a page you can close exports that target's whole public key without replacing an existing file. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. That merge is the only place these preview rules apply, and it does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
 
-In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. Review the signature and message before saving attachments; see the [mail guide](docs/USER_GUIDE.md#openpgp-mail). Linux Thunar passed on an earlier snapshot; the Dolphin trailing-slash drag-out fix awaits an independent retest. Native-source acceptance for Explorer, Finder, and classic Outlook remains incomplete. See the [native delivery notes](docs/openpgp-mail-native-delivery.md).
+In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The mail guide walks through verifying messages and saving attachments. Attachment drag-out has been tested on Linux with Thunar on X11 and Dolphin on Wayland. Native tests for Explorer, Finder, and classic Outlook remain pending. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
 
 ## Screenshots
 

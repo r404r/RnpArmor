@@ -12,7 +12,7 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
-在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。保存附件前请查看签名与正文；操作步骤见[邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail)。Linux Thunar 已在早期快照通过实测；Dolphin 拖出末尾斜杠修复仍待独立复验。Explorer、Finder 和经典 Outlook 的原生来源验收尚未完成。见[原生交付说明](docs/openpgp-mail-native-delivery.md)。
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。邮件指南说明了怎样查看验签结果和保存附件。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
 
 ## 界面截图
 

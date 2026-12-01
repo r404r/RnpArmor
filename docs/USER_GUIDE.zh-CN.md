@@ -277,7 +277,7 @@ i18n=ok
 
 原始数据完整时可处理 PGP/MIME 和内联加密或签名邮件。无论 `.eml` 还是 `.msg`，验证分离签名都需要原始签名字节。缺少这些字节时，请打开原始邮件，或将原始邮件另存为 EML 后重试。损坏、过大或嵌套过深的邮件会报错。
 
-**桌面实测范围：**Linux Thunar 已在早期快照通过；Dolphin 拖出末尾斜杠修复仍需独立复验。Explorer、Finder 和经典 Outlook 的原生来源验收尚未完成；自动化及协议测试不能代替这些桌面验收。见[原生交付说明](openpgp-mail-native-delivery.md)。
+Linux 桌面测试覆盖了 X11 的 Thunar 和 Wayland 的 Dolphin。拖到 Dolphin 的目标文件夹即可保存附件，遇到重名会为新文件追加编号。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [原生交付说明](openpgp-mail-native-delivery.md)
 
 ### 工作区 4：`④ Packet 检视与算法特性`
 

@@ -277,7 +277,7 @@ Paths must be absolute. The source and destination must differ, and existing out
 
 PGP/MIME and inline encrypted or signed mail are handled when the necessary original data is present. A detached signature needs the original signed bytes, whether in an `.eml` or `.msg`. If those bytes are missing, open the original message or save it again as EML. Damaged files and oversized or excessively nested messages produce an error.
 
-**Desktop verification boundary:** Linux Thunar passed on an earlier snapshot. The Dolphin drag-out trailing-slash fix still needs independent retesting; native-source acceptance for Explorer, Finder and classic Outlook is incomplete. Automated and protocol tests do not establish those desktop results. See [native delivery notes](openpgp-mail-native-delivery.md).
+Linux desktop tests covered Thunar on X11 and Dolphin on Wayland. Dolphin can save straight to a folder and adds a number if an attachment with the same name already exists. Native tests for Explorer, Finder, and classic Outlook remain pending. [Native delivery notes](openpgp-mail-native-delivery.md)
 
 ### Workspace 4: `④ Packet & Features`
 
