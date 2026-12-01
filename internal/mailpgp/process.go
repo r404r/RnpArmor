@@ -132,6 +132,17 @@ func layersOf(doc parsed, raw []byte) []layerBlob {
 			out = append(out, layerBlob{path: []int{base + i}, raw: n.raw, subject: subj, prot: prot})
 		}
 	}
+	// An ordinary outer message and a protected attachment are different layers.
+	if outerDisplay(doc) && len(out) > 0 && !protectedCoverage(doc) {
+		for i := range out {
+			if len(out[i].path) == 1 {
+				out[i].path = []int{out[i].path[0] + 1}
+			}
+		}
+		out = append([]layerBlob{{
+			path: []int{0}, raw: raw, subject: doc.header.Subject, prot: ProtectionPlain,
+		}}, out...)
+	}
 	if len(out) == 1 && out[0].path != nil && len(doc.nested) == 0 {
 		return nil
 	}
@@ -154,7 +165,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 	res := Result{Header: doc.header}
 	if doc.inlineSign != nil {
 		stage(cb, StageVerify)
-		out, err := verifyBlob(ctx, req, cb, lib, bytes.TrimSpace(doc.inlineSign), nil)
+		out, err := verifyBlob(ctx, req, cb, lib, signatureMaterial(doc.inlineSign), nil)
 		if err != nil {
 			return Result{}, err
 		}
@@ -166,7 +177,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 	}
 	if doc.signedEntity != nil && doc.cipher == nil {
 		stage(cb, StageVerify)
-		out, err := verifyBlob(ctx, req, cb, lib, doc.signedEntity, bytes.TrimSpace(doc.sig))
+		out, err := verifyBlob(ctx, req, cb, lib, doc.signedEntity, signatureMaterial(doc.sig))
 		if err != nil {
 			return Result{}, err
 		}
@@ -202,9 +213,9 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 				var vout verified
 				var verr error
 				if inner.inlineSign != nil {
-					vout, verr = verifyBlob(ctx, req, cb, lib, inner.inlineSign, nil)
+					vout, verr = verifyBlob(ctx, req, cb, lib, signatureMaterial(inner.inlineSign), nil)
 				} else {
-					vout, verr = verifyBlob(ctx, req, cb, lib, inner.signedEntity, inner.sig)
+					vout, verr = verifyBlob(ctx, req, cb, lib, inner.signedEntity, signatureMaterial(inner.sig))
 				}
 				if verr != nil {
 					wipe(dec.plain)
@@ -738,6 +749,15 @@ func copyAtts(in []Attachment) []Attachment {
 		}
 	}
 	return out
+}
+
+// signatureMaterial keeps a binary detached signature byte for byte.
+// Armor may lose surrounding whitespace. A binary trailing space is data.
+func signatureMaterial(b []byte) []byte {
+	if looksLikeArmor(b) {
+		return bytes.TrimSpace(b)
+	}
+	return b
 }
 
 func stage(cb Callbacks, st Stage) {

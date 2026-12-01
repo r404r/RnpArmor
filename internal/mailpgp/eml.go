@@ -207,6 +207,16 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 			doc.attachments = append(doc.attachments, Attachment{Name: name, MediaType: mediaType, Bytes: payload})
 			continue
 		}
+		if protectedCoverage(child) && !partIsForward(p) {
+			// A declared signed or encrypted part keeps its coverage.
+			// A second one, or one beside an existing preface, is its own layer.
+			if outerDisplay(doc) || protectedCoverage(doc) {
+				doc.nested = append(doc.nested, nestedMsg{raw: p, subject: child.header.Subject})
+			} else {
+				adoptProtected(&doc, child)
+			}
+			continue
+		}
 		if len(child.body) > 0 && len(doc.body) == 0 {
 			doc.body = child.body
 		}
@@ -220,6 +230,61 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 		}
 	}
 	return doc, nil
+}
+
+func protectedCoverage(doc parsed) bool {
+	return doc.signedEntity != nil || doc.cipher != nil || doc.inlineSign != nil
+}
+
+func outerDisplay(doc parsed) bool {
+	return len(bytes.TrimSpace(doc.body)) > 0 || len(bytes.TrimSpace(doc.html)) > 0
+}
+
+func adoptProtected(dst *parsed, child parsed) {
+	if child.signedEntity != nil && dst.signedEntity == nil {
+		dst.signedEntity = child.signedEntity
+		dst.sig = child.sig
+	}
+	if child.cipher != nil && dst.cipher == nil {
+		dst.cipher = child.cipher
+	}
+	if child.inlineSign != nil && dst.inlineSign == nil {
+		dst.inlineSign = child.inlineSign
+	}
+	if len(dst.body) == 0 {
+		dst.body = child.body
+	}
+	if len(dst.html) == 0 {
+		dst.html = child.html
+	}
+	if dst.header.Subject == "" {
+		dst.header.Subject = child.header.Subject
+	}
+	if dst.lossy == "" {
+		dst.lossy = child.lossy
+	}
+	dst.attachments = append(dst.attachments, child.attachments...)
+	dst.nested = append(dst.nested, child.nested...)
+}
+
+func partIsForward(part []byte) bool {
+	header, _, ok := splitHeader(part)
+	if !ok {
+		return false
+	}
+	hdr, err := readMIMEHeader(header)
+	if err != nil {
+		return false
+	}
+	media, params, err := mime.ParseMediaType(hdr.Get("Content-Type"))
+	if err == nil && strings.EqualFold(media, "message/rfc822") {
+		return true
+	}
+	name := ""
+	if err == nil {
+		name = fileName(hdr, params)
+	}
+	return strings.HasSuffix(strings.ToLower(name), ".eml")
 }
 
 func parseArmorBody(body []byte) parsed {
@@ -438,8 +503,10 @@ func toCRLF(b []byte) []byte {
 }
 
 func looksLikeArmor(b []byte) bool {
+	// Only a text leaf that begins with armor. A signature block later in a
+	// MIME entity is not the whole message.
 	t := bytes.ToUpper(bytes.TrimSpace(b))
-	return bytes.Contains(t, []byte("-----BEGIN PGP"))
+	return bytes.HasPrefix(t, []byte("-----BEGIN PGP"))
 }
 
 func looksLikeOpenPGP(b []byte) bool {

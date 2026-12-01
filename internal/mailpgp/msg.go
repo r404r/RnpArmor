@@ -23,11 +23,14 @@ const (
 )
 
 type msgAttach struct {
-	name   string
-	method uint32
-	mime   string
-	data   []byte
-	known  bool
+	name        string
+	method      uint32
+	methodKnown bool
+	sawStream   bool
+	mime        string
+	data        []byte
+	known       bool
+	propStream  []byte
 }
 
 func parseMSG(raw []byte) (parsed, error) {
@@ -57,11 +60,21 @@ func parseMSG(raw []byte) (parsed, error) {
 		}
 		buf = buf[:n]
 		name := f.Name
-		group := attachGroup(f.Path)
+		group := directAttach(f.Path)
+		if strings.EqualFold(name, "__properties_version1.0") && group != "" {
+			at := groups[group]
+			if at == nil {
+				at = &msgAttach{}
+				groups[group] = at
+				order = append(order, group)
+			}
+			at.propStream = buf
+			continue
+		}
 		if id, typ, ok := propName(name); ok && group != "" {
 			at := groups[group]
 			if at == nil {
-				at = &msgAttach{method: 1, known: false}
+				at = &msgAttach{}
 				groups[group] = at
 				order = append(order, group)
 			}
@@ -76,8 +89,12 @@ func parseMSG(raw []byte) (parsed, error) {
 					at.name = propString(typ, buf)
 				}
 			case "3705":
+				// Some writers store PidTagAttachMethod as its own stream.
+				// The specification keeps this fixed-length value in the
+				// attachment property stream; that value wins when present.
 				if strings.EqualFold(typ, "0003") && len(buf) >= 4 {
 					at.method = binary.LittleEndian.Uint32(buf[:4])
+					at.sawStream = true
 				}
 			case "370E":
 				at.mime = propString(typ, buf)
@@ -91,7 +108,7 @@ func parseMSG(raw []byte) (parsed, error) {
 		low := strings.ToLower(name)
 		if strings.EqualFold(name, gpgOLOriginal) || strings.EqualFold(name, gpgOLMIME) || strings.Contains(low, "gpgol") {
 			key := "named:" + name
-			groups[key] = &msgAttach{name: name, method: 1, data: buf, known: true}
+			groups[key] = &msgAttach{name: name, data: buf, known: true}
 			order = append(order, key)
 		}
 	}
@@ -102,8 +119,11 @@ func parseMSG(raw []byte) (parsed, error) {
 		if at == nil || !at.known || len(at.data) == 0 {
 			continue
 		}
-		if at.method != 0 && at.method != 1 {
-			continue
+		if m, ok := methodFromPropertyStream(at.propStream); ok {
+			at.method = m
+			at.methodKnown = true
+		} else if at.sawStream {
+			at.methodKnown = true
 		}
 		atts = append(atts, *at)
 	}
@@ -113,10 +133,25 @@ func parseMSG(raw []byte) (parsed, error) {
 func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) parsed {
 	display := propBytes(props, "1000")
 	html := propBytes(props, "1013")
+	if looksLikeClearSign(display) {
+		doc.inlineSign = bytes.TrimSpace(display)
+		display = nil
+	}
 	var signed, cipher, detached []byte
+	var signedName string
 	var rest []msgAttach
+	unproven := false
+	gpgolMIME := false
 	for _, at := range atts {
 		if strings.EqualFold(at.name, gpgOLMIME) {
+			gpgolMIME = true
+			continue
+		}
+		proven := at.methodKnown && at.method == 1
+		if !proven {
+			if msgProtectedBytes(at.data) || strings.EqualFold(at.name, gpgOLOriginal) {
+				unproven = true
+			}
 			continue
 		}
 		if strings.EqualFold(at.name, gpgOLOriginal) && looksLikeOpenPGP(at.data) && !onlyDetachedSig(at.data) {
@@ -125,6 +160,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 		}
 		if looksLikeSignedMIME(at.data) && signed == nil {
 			signed = at.data
+			signedName = at.name
 			continue
 		}
 		if onlyDetachedSig(at.data) {
@@ -133,30 +169,27 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 		}
 		rest = append(rest, at)
 	}
-	if cipher == nil && signed == nil && len(atts) >= 2 {
-		second := atts[1]
-		if !strings.EqualFold(second.name, gpgOLMIME) && looksLikeOpenPGP(second.data) && !onlyDetachedSig(second.data) {
-			cipher = second.data
-			rest = nil
-			for i, at := range atts {
-				if i == 1 {
-					continue
-				}
-				if strings.EqualFold(at.name, gpgOLMIME) || onlyDetachedSig(at.data) || looksLikeSignedMIME(at.data) {
-					continue
-				}
-				rest = append(rest, at)
+	// A named GpgOL pair is a proven wrap. Order and the first byte are not.
+	if cipher == nil && gpgolMIME {
+		for _, at := range atts {
+			if !at.methodKnown || at.method != 1 || strings.EqualFold(at.name, gpgOLMIME) {
+				continue
 			}
-		}
-	}
-	if signed == nil && cipher == nil {
-		for _, at := range rest {
-			if looksLikeOpenPGP(at.data) && !onlyDetachedSig(at.data) {
+			if looksLikeOpenPGP(at.data) && !onlyDetachedSig(at.data) && bytes.HasPrefix(bytes.ToUpper(bytes.TrimSpace(at.data)), []byte("-----BEGIN PGP")) {
 				cipher = at.data
+				break
 			}
 		}
 	}
-	if signed != nil {
+	if unproven && cipher == nil && signed == nil {
+		doc.lossy = "cannot losslessly verify this MSG; the original signed bytes are missing; save the message as EML"
+		return doc
+	}
+	if cipher != nil {
+		doc.cipher = cipher
+		return doc
+	}
+	if signed != nil && len(display) == 0 && len(html) == 0 && doc.inlineSign == nil {
 		inner, err := parseEML(signed)
 		if err != nil {
 			doc.lossy = "signed MSG attachment is not a readable MIME entity"
@@ -175,11 +208,15 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 		doc.nested = inner.nested
 		return doc
 	}
-	if cipher != nil {
-		doc.cipher = cipher
-		return doc
+	if signed != nil {
+		name := signedName
+		if name == "" {
+			name = "message.eml"
+		}
+		doc.nested = append(doc.nested, nestedMsg{raw: signed, subject: name})
+		doc.attachments = append(doc.attachments, Attachment{Name: name, MediaType: "message/rfc822", Bytes: append([]byte(nil), signed...)})
 	}
-	if detached != nil {
+	if detached != nil && signed == nil && cipher == nil && doc.inlineSign == nil {
 		doc.lossy = "cannot losslessly verify this MSG; the original signed bytes are missing; save the message as EML"
 		return doc
 	}
@@ -189,10 +226,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	if len(html) > 0 {
 		doc.html = html
 	}
-	for _, at := range atts {
-		if strings.EqualFold(at.name, gpgOLMIME) {
-			continue
-		}
+	for _, at := range rest {
 		name := at.name
 		if name == "" {
 			name = "attachment"
@@ -206,11 +240,46 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	return doc
 }
 
-func attachGroup(path []string) string {
-	for _, p := range path {
-		if strings.Contains(p, "__attach_version1.0_") {
-			return p
+func looksLikeClearSign(b []byte) bool {
+	return bytes.HasPrefix(bytes.ToUpper(bytes.TrimSpace(b)), []byte("-----BEGIN PGP SIGNED MESSAGE-----"))
+}
+
+func msgProtectedBytes(b []byte) bool {
+	if looksLikeSignedMIME(b) || onlyDetachedSig(b) || looksLikeClearSign(b) {
+		return true
+	}
+	return bytes.HasPrefix(bytes.ToUpper(bytes.TrimSpace(b)), []byte("-----BEGIN PGP"))
+}
+
+// methodFromPropertyStream reads PidTagAttachMethod (0x37050003) from an
+// attachment __properties_version1.0 stream. The 8-byte header is reserved.
+// Fixed-length values live in the 16-byte entries, not in a guessed stream.
+func methodFromPropertyStream(b []byte) (uint32, bool) {
+	if len(b) < 8+16 {
+		return 0, false
+	}
+	rest := b[8:]
+	for len(rest) >= 16 {
+		typ := binary.LittleEndian.Uint16(rest[0:2])
+		id := binary.LittleEndian.Uint16(rest[2:4])
+		if id == 0x3705 && typ == 0x0003 {
+			return binary.LittleEndian.Uint32(rest[8:12]), true
 		}
+		rest = rest[16:]
+	}
+	return 0, false
+}
+
+// directAttach is the attachment storage that immediately owns this stream.
+// Recipient, embedded-message, and root property streams are not attachments.
+func directAttach(path []string) string {
+	// mscfb Path is the parent storages. It does not include this stream.
+	if len(path) == 0 {
+		return ""
+	}
+	parent := path[len(path)-1]
+	if strings.Contains(parent, "__attach_version1.0_") {
+		return parent
 	}
 	return ""
 }
