@@ -12,7 +12,7 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
-OpenPGP 邮件工作台新增 Wayland 附件 COPY 适配器，使用 KDE KIO 的目标目录协议。隔离的本机会话总线已测试文件创建、重名编号和取消。Dolphin 桌面实测待完成。见[原生交付说明](docs/openpgp-mail-native-delivery.md)。
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。保存附件前请查看签名与正文；操作步骤见[邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail)。Linux Thunar 已在早期快照通过实测；Dolphin 拖出末尾斜杠修复仍待独立复验。Explorer、Finder 和经典 Outlook 的原生来源验收尚未完成。见[原生交付说明](docs/openpgp-mail-native-delivery.md)。
 
 ## 界面截图
 
@@ -41,7 +41,7 @@ Linux 运行时主窗口实机截图（`1120×780`，融合式 `文件 / 工作�
 
 ![RnpArmor 文本工作区（简体中文，Linux 运行时）](docs/screenshots/rnparmor-linux-text-zh.png)
 
-**文件工作区**（`③ 文件加解密与签名`，展示四个任务标签与左右任务、摘要分栏）：
+**文件工作区**（`③ 文件加解密与签名`，展示四个文件任务标签与左右任务、摘要分栏；截图早于 OpenPGP 邮件标签）：
 
 ![RnpArmor 文件工作区（简体中文，Linux 运行时）](docs/screenshots/rnparmor-linux-file-zh.png)
 

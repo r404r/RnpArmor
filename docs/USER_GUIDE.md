@@ -254,7 +254,7 @@ The four task tabs use a left input pane and a right result pane (initially 54% 
 
 ### Workspace 3: `③ File Workbench`
 
-The file page has the same four tasks and initial 54% / 46% split. The left pane contains the task fields; the right shows a task summary and output or verification report.
+The file page has four file tasks and an **OpenPGP Mail** tab. For the four file tasks, the initial split is 54% / 46%: fields on the left and a summary and output or verification report on the right. The screenshot predates the mail tab.
 
 ![RnpArmor File Workbench (English, Linux runtime)](screenshots/rnparmor-linux-file-en.png)
 
@@ -264,6 +264,20 @@ The file page has the same four tasks and initial 54% / 46% split. The left pane
 4. **Verify**: select the source; enable detached verification and select the signature path for a detached signature. For an inline signature, leave detached verification off.
 
 Paths must be absolute. The source and destination must differ, and existing output files are not overwritten. Inputs must be regular, non-empty files up to 32 MiB; the in-memory output limit is 40 MiB.
+
+<a id="openpgp-mail"></a>
+
+#### OpenPGP Mail
+
+1. Open **③ File Workbench → OpenPGP Mail**. Choose **Choose a mail file** or drag one `.eml` or `.msg` into the mail area. Release starts processing; unsupported types and multiple files are rejected. If the source does not expose a filename during hover, the app checks it after release. The original file is not changed.
+2. The processor uses the current workspace keyring offline. **Default decryption key** stores only a fingerprint; when it does not match, matching falls back to local keys. The result identifies the key used. If no private key matches, inspect the listed recipient key ID, import the matching private key or select a local candidate and choose **Retry decryption**. Enter the private-key passphrase if prompted; an incorrect passphrase can be retried. If the keyring cannot be read, check it or select another workspace. When multiple message layers are offered, choose the message to open.
+3. Read **Signature verification** before relying on the body. Results distinguish valid, invalid, missing public key, expired or revoked signing key, expired signature and future signature; available signer, fingerprint, time and algorithm appear with the result. Missing public keys must be imported manually, then the mail reopened. An unsigned message is identified. The message headers and body follow; switch between plain text and formatted content when available. A signature warning is also shown by the body.
+4. For attachments, use **Save** on one item, or select items and choose **Save selected attachments** or **Save all attachments**, then choose a folder. The first save or drag prompts that the files will be unencrypted; after accepting a first drag warning, drag the item again. Names are sanitized and the Save workflow adds a number for collisions. The report shows successes and failures; canceling a batch leaves completed files in place and reports the remainder. You can also drag one attachment to a supported file manager to save a copy. Some native targets request an exact name: a collision fails rather than overwriting; use **Save** to keep both. Availability depends on the desktop target.
+5. Processing runs in the background with a stage and elapsed time; **Cancel** stops the operation and clears the current mail. **Clear mail** also resets the view. Canceling a save is separate from canceling processing.
+
+PGP/MIME and inline encrypted or signed mail are handled when the necessary original data is present. A detached signature without its original signed bytes cannot be reliably verified, whether in an `.eml` or `.msg`. The current interface uses the MSG wording for this error even for an affected EML; obtain a lossless original, preferably an EML saved by the sender or mail client, and retry. Damaged files and oversized or excessively nested messages are reported as errors rather than partial results.
+
+**Desktop verification boundary:** Linux Thunar passed on an earlier snapshot. The Dolphin drag-out trailing-slash fix still needs independent retesting; native-source acceptance for Explorer, Finder and classic Outlook is incomplete. Automated and protocol tests do not establish those desktop results. See [native delivery notes](openpgp-mail-native-delivery.md).
 
 ### Workspace 4: `④ Packet & Features`
 

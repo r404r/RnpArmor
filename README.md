@@ -12,7 +12,7 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 
 After a user ID certification is saved, a page you can close exports that target's whole public key without replacing an existing file. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. That merge is the only place these preview rules apply, and it does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
 
-The OpenPGP mail workbench has a Wayland attachment COPY adapter for KDE’s KIO destination protocol. Local session-bus tests cover actual file creation, naming conflicts, and cancellation. Dolphin desktop verification is pending. See the [native delivery notes](docs/openpgp-mail-native-delivery.md).
+In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. Review the signature and message before saving attachments; see the [mail guide](docs/USER_GUIDE.md#openpgp-mail). Linux Thunar passed on an earlier snapshot; the Dolphin trailing-slash drag-out fix awaits an independent retest. Native-source acceptance for Explorer, Finder, and classic Outlook remains incomplete. See the [native delivery notes](docs/openpgp-mail-native-delivery.md).
 
 ## Screenshots
 
@@ -41,7 +41,7 @@ Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace 
 
 ![RnpArmor Text Studio (English, Linux runtime)](docs/screenshots/rnparmor-linux-text-en.png)
 
-**File Workbench** (`③ File Workbench`, four task tabs and a split task/summary layout):
+**File Workbench** (`③ File Workbench`, four file task tabs and a split task/summary layout; the screenshot predates the OpenPGP Mail tab):
 
 ![RnpArmor File Workbench (English, Linux runtime)](docs/screenshots/rnparmor-linux-file-en.png)
 
