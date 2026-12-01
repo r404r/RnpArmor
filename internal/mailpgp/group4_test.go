@@ -247,6 +247,65 @@ func TestEmbeddedMSGAttachmentStaysInside(t *testing.T) {
 	innerRes.Clear()
 }
 
+func TestMSGEncryptedTwoParts(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	key, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Pair <pair@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := sess.MailEncrypt(ctx, []byte("two-part-secret"), rnp.EncryptOptions{RecipientFprints: []string{key.Fingerprint}, Armor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(cipher)
+	dir := t.TempDir()
+	if err := sess.SaveTo(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	version := msgPart{"application/pgp-encrypted", "version.txt", []byte("Version: 1\r\n")}
+	octet := msgPart{"application/octet-stream", "encrypted.pgp", cipher}
+	note := msgPart{"text/plain", "note.txt", []byte("ordinary-note")}
+	path := writeFile(t, "pair.msg", msgWithParts("pair-subject", "Conversion display placeholder.", []msgPart{version, octet, note}))
+	res, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if err != nil || res.Protection != ProtectionEncrypted || !bytes.Contains(res.PlainText, []byte("two-part-secret")) || bytes.Contains(res.PlainText, []byte("placeholder")) {
+		t.Fatalf("pair %v prot %s body %q atts %v", err, res.Protection, res.PlainText, names(res))
+	}
+	if !hasAttText(res, "note.txt", "ordinary-note") {
+		t.Fatalf("pair atts %v", names(res))
+	}
+	for _, name := range names(res) {
+		if name == "version.txt" || name == "encrypted.pgp" {
+			t.Fatalf("pair kept a protocol part %v", names(res))
+		}
+	}
+	res.Clear()
+
+	plainPath := writeFile(t, "control-only.msg", msgWithParts("pair-subject", "Conversion display placeholder.", []msgPart{
+		version, {"text/plain", "note.txt", []byte("ordinary-note")},
+	}))
+	res, err = Process(ctx, Request{Path: plainPath, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if err != nil || res.Protection != ProtectionPlain || !bytes.Contains(res.PlainText, []byte("placeholder")) || !hasAttText(res, "note.txt", "ordinary-note") {
+		t.Fatalf("control only %v prot %s body %q atts %v", err, res.Protection, res.PlainText, names(res))
+	}
+	res.Clear()
+
+	loose := writeFile(t, "loose.msg", msgWithParts("pair-subject", "Conversion display placeholder.", []msgPart{
+		{"text/plain", "version.txt", []byte("Version: 1\r\n")},
+		octet,
+	}))
+	res, err = Process(ctx, Request{Path: loose, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if err != nil || res.Protection != ProtectionPlain || !bytes.Contains(res.PlainText, []byte("placeholder")) || bytes.Contains(res.PlainText, []byte("two-part-secret")) {
+		t.Fatalf("loose mime %v prot %s body %q", err, res.Protection, res.PlainText)
+	}
+	res.Clear()
+}
+
 func TestOversizedSecretDoesNotBlockVerify(t *testing.T) {
 	lib := libPath(t)
 	ctx := context.Background()
@@ -317,6 +376,36 @@ func msgClearAndHTML(clear, html string) []byte {
 	t.add(0, "__substg1.0_0037001F", 2, utf16Prop("clear-subject"))
 	t.add(0, "__substg1.0_1000001F", 2, utf16Prop(clear))
 	t.add(0, "__substg1.0_1013001F", 2, utf16Prop(html))
+	b, err := encodeCFB(t.ents)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+type msgPart struct {
+	media, name string
+	data        []byte
+}
+
+func msgWithParts(subject, body string, parts []msgPart) []byte {
+	t := newCFB()
+	t.add(0, "__substg1.0_0037001F", 2, utf16Prop(subject))
+	if body != "" {
+		t.add(0, "__substg1.0_1000001F", 2, utf16Prop(body))
+	}
+	ids := []string{
+		"__attach_version1.0_#00000000",
+		"__attach_version1.0_#00000001",
+		"__attach_version1.0_#00000002",
+	}
+	for i, p := range parts {
+		st := t.add(0, ids[i], 1, nil)
+		t.add(st, "__substg1.0_37010102", 2, p.data)
+		t.add(st, "__substg1.0_3707001F", 2, utf16Prop(p.name))
+		t.add(st, "__substg1.0_370E001F", 2, utf16Prop(p.media))
+		t.add(st, "__substg1.0_37050003", 2, u32prop(1))
+	}
 	b, err := encodeCFB(t.ents)
 	if err != nil {
 		panic(err)

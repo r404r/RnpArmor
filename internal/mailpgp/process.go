@@ -242,6 +242,9 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 				inner.Signatures = append(append([]Signature{}, dec.sigs...), inner.Signatures...)
 			}
 			inner.Protection = withEncryption(inner.Protection, inner.Signatures)
+			if len(doc.attachments) > 0 {
+				inner.Attachments = append(inner.Attachments, copyAtts(doc.attachments)...)
+			}
 			if errors.Is(ierr, ErrChooseLayer) {
 				return inner, ErrChooseLayer
 			}
@@ -254,6 +257,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 		res.PlainText = append([]byte(nil), validText(dec.plain)...)
 		wipe(dec.plain)
 		dec.plain = nil
+		res.Attachments = copyAtts(doc.attachments)
 		res.Protection = withEncryption(ProtectionPlain, res.Signatures)
 		stage(cb, StageAttachments)
 		return res, nil

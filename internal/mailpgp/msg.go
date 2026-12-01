@@ -208,7 +208,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	}
 	var signed, cipher, detached []byte
 	var signedName string
-	var rest []msgAttach
+	var rest, controls, octets []msgAttach
 	unproven := false
 	gpgolMIME := false
 	for _, at := range atts {
@@ -236,7 +236,24 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 			detached = at.data
 			continue
 		}
+		if pgpVersionControl(at) {
+			controls = append(controls, at)
+			continue
+		}
+		if pgpOctetCipher(at) {
+			octets = append(octets, at)
+			continue
+		}
 		rest = append(rest, at)
+	}
+	// A direct pair is the encrypted message only when one control part is
+	// application/pgp-encrypted Version: 1 and one octet-stream is OpenPGP.
+	// Any other combination stays an ordinary attachment.
+	if cipher == nil && len(controls) == 1 && len(octets) == 1 {
+		cipher = octets[0].data
+	} else {
+		rest = append(rest, controls...)
+		rest = append(rest, octets...)
 	}
 	// A named GpgOL pair is a proven wrap. Order and the first byte are not.
 	if cipher == nil && gpgolMIME {
@@ -256,6 +273,7 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	}
 	if cipher != nil {
 		doc.cipher = cipher
+		doc.attachments = append(doc.attachments, attachmentsFrom(rest)...)
 		return doc
 	}
 	if signed != nil && len(display) == 0 && len(html) == 0 && doc.inlineSign == nil && len(rest) == 0 {
@@ -301,18 +319,46 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	} else if len(html) > 0 {
 		doc.html = html
 	}
-	for _, at := range rest {
+	doc.attachments = append(doc.attachments, attachmentsFrom(rest)...)
+	return doc
+}
+
+func attachmentsFrom(atts []msgAttach) []Attachment {
+	out := make([]Attachment, 0, len(atts))
+	for _, at := range atts {
 		name := at.name
 		if name == "" {
 			name = "attachment"
 		}
-		doc.attachments = append(doc.attachments, Attachment{
+		out = append(out, Attachment{
 			Name:      name,
 			MediaType: at.mime,
 			Bytes:     append([]byte(nil), at.data...),
 		})
 	}
-	return doc
+	return out
+}
+
+func mediaOnly(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if i := strings.Index(v, ";"); i >= 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	return v
+}
+
+func pgpVersionControl(at msgAttach) bool {
+	if mediaOnly(at.mime) != "application/pgp-encrypted" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(string(at.data)), "Version: 1")
+}
+
+func pgpOctetCipher(at msgAttach) bool {
+	if mediaOnly(at.mime) != "application/octet-stream" {
+		return false
+	}
+	return looksLikeOpenPGP(at.data) && !onlyDetachedSig(at.data)
 }
 
 func neededMSGStream(name string, root, attach bool) bool {
