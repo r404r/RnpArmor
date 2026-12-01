@@ -415,7 +415,7 @@ func (s *uiState) viewMailSignatures(c *ui.Context) {
 			}
 		case mailpgp.SignatureInvalid:
 			prefix, color = "✕ ", t.Danger
-		case mailpgp.SignatureMissingKey, mailpgp.SignatureExpiredKey, mailpgp.SignatureRevokedKey:
+		case mailpgp.SignatureMissingKey, mailpgp.SignatureExpiredKey, mailpgp.SignatureRevokedKey, mailpgp.SignatureNotYetValid:
 			prefix, color = "⚠ ", t.Warning
 		default:
 			key, prefix, color = "sig.unchecked", "⚠ ", t.Warning
