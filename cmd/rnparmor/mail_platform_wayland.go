@@ -210,7 +210,8 @@ func (k *mailKIO) deliver(o *mailKIOOffer, dir string, invocation uintptr) {
 	if o.expiry != nil {
 		o.expiry.Stop()
 	}
-	if !validMailKIODirectory(dir) {
+	dir, valid := mailKIODirectory(dir)
+	if !valid {
 		k.finish(o, os.ErrInvalid)
 		return
 	}
@@ -235,8 +236,16 @@ func (k *mailKIO) deliver(o *mailKIOOffer, dir string, invocation uintptr) {
 	}()
 }
 
-func validMailKIODirectory(dir string) bool {
-	return filepath.IsAbs(dir) && filepath.Clean(dir) == dir && !strings.ContainsRune(dir, 0)
+func mailKIODirectory(dir string) (string, bool) {
+	if !filepath.IsAbs(dir) || strings.ContainsRune(dir, 0) {
+		return "", false
+	}
+	// KIO supplies a trailing slash for directory URLs. Keep rejecting paths
+	// with noncanonical interior components.
+	if dir != "/" {
+		dir = strings.TrimSuffix(dir, "/")
+	}
+	return dir, filepath.Clean(dir) == dir
 }
 
 func (k *mailKIO) cancel(o *mailKIOOffer) {

@@ -422,6 +422,7 @@ func (s *uiState) startMailSave(dir string, indices []int) {
 	ctx, cancel := context.WithCancel(set.ctx)
 	job := &mailSaveJob{cancel: cancel, total: len(indices)}
 	m.save, m.saveReport = job, nil
+	m.dragProblem = ""
 	go func() {
 		defer cancel()
 		report := saveMailItems(ctx, dir, items, indices, job.advance)

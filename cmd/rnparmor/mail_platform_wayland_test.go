@@ -115,7 +115,7 @@ func TestMailKIOBus(t *testing.T) {
 		t.Fatalf("bus must not enumerate the drop path: %s %v", out, err)
 	}
 	k.endDrag(p, transfer.Result{Operation: transfer.Copy})
-	if out, err := invoke(path, dir); err != nil || !strings.HasPrefix(out, "method return") {
+	if out, err := invoke(path, dir+"/"); err != nil || !strings.HasPrefix(out, "method return") {
 		t.Fatalf("COPY did not succeed: %s %v", out, err)
 	}
 	for path, want := range map[string]string{name: "existing", filepath.Join(dir, "合成 (2).txt"): "synthetic"} {
@@ -128,11 +128,13 @@ func TestMailKIOBus(t *testing.T) {
 		t.Fatalf("replay succeeded: %s", out)
 	}
 
-	p = makeOffer()
-	k.accept(p)
-	path = k.path(p)
-	if out, err := invoke(path, "smb://host/share"); err == nil || !strings.Contains(out, "org.rnparmor.MailDrop.Error") {
-		t.Fatalf("remote directory should fail: %s %v", out, err)
+	for _, invalid := range []string{"smb://host/share", dir + "/../"} {
+		p = makeOffer()
+		k.accept(p)
+		path = k.path(p)
+		if out, err := invoke(path, invalid); err == nil || !strings.Contains(out, "org.rnparmor.MailDrop.Error") {
+			t.Fatalf("invalid directory should fail: %s %v", out, err)
+		}
 	}
 	p = makeOffer()
 	k.accept(p)
