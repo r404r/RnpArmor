@@ -296,6 +296,39 @@ func TestMailKeyPreviewDoesNotOpenAfterLeavingMail(t *testing.T) {
 	}
 }
 
+func TestMailKeyPreviewPreservesPacketsUntilConfirm(t *testing.T) {
+	state := newMailKeyState(t)
+	updates := make(chan func(), 2)
+	state.mailDispatch = func(fn func()) { updates <- fn }
+
+	preview := sampleMailKeyHold(state).preview
+	packets := bytes.Clone(preview.Candidates[0].Packets)
+	state.mail.keyPreview = func(context.Context, mailpgp.KeyInspect) (mailpgp.KeyPreview, error) {
+		return preview, nil
+	}
+	state.mail.keyApply = func(_ context.Context, in mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
+		if !bytes.Equal(in.Packets, packets) || in.Selected != preview.Candidates[0].PrimaryFingerprint {
+			t.Errorf("confirmation got fingerprint %q packets %v, want %q and %v",
+				in.Selected, in.Packets, preview.Candidates[0].PrimaryFingerprint, packets)
+		}
+		return mailpgp.KeyApplyResult{Pending: true}, nil
+	}
+	tt := ui.NewTester(state.view, 680, 769)
+	tt.Frame()
+	if err := tt.Click(state.mailText("view_attached_keys")); err != nil {
+		t.Fatal(err)
+	}
+	awaitMailValue(t, updates)()
+	tt.Frame()
+	if err := tt.Click(state.mailText("key_confirm")); err != nil {
+		t.Fatal(err)
+	}
+	awaitMailValue(t, updates)()
+	if state.mail.keyNotice != "key_write_pending" {
+		t.Fatalf("notice = %q", state.mail.keyNotice)
+	}
+}
+
 func TestMailKeyConfirmRequiresATrialMatch(t *testing.T) {
 	for _, outcome := range []string{mailpgp.TrialBad, mailpgp.TrialMismatch, mailpgp.TrialUnchecked, mailpgp.TrialSealed, mailpgp.TrialMissing} {
 		state := newMailKeyState(t)

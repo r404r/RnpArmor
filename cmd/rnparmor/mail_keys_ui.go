@@ -273,17 +273,15 @@ func (s *uiState) requestMailKeys(origin, filePath string) {
 				s.mail.keyNotice = "key_empty"
 				return
 			}
-			packets := append([]byte(nil), result.Packets...)
-			result.Packets = nil
-			kept := result
-			kept.Packets = packets
 			s.mail.keyHold = &mailKeyHold{
-				preview:   kept,
+				preview:   result,
 				epoch:     epoch,
 				path:      path,
 				layer:     layer,
 				workspace: workspace,
 			}
+			// The dialog now owns the packet buffers and clears them on discard.
+			result = mailpgp.KeyPreview{}
 		})
 	}()
 }
