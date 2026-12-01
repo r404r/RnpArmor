@@ -2,14 +2,12 @@ package mailpgp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
-	"time"
 )
 
 const (
@@ -23,7 +21,9 @@ const (
 	frameError    byte = 6
 	frameCancel   byte = 7
 
-	maxFrame = 80 << 20
+	// maxFrame fits one mail body at MailMaxBytes after standard base64 expansion
+	// inside the JSON result (50 MiB + 1 becomes about 67 MiB).
+	maxFrame = 96 << 20
 )
 
 // WorkerArgs is the only command line the worker receives. It has no
@@ -62,6 +62,7 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 			b, merr := json.Marshal(p)
 			if merr == nil {
 				_ = writeFrame(w, frameProgress, b)
+				wipe(b)
 			}
 		},
 		Passphrase: func(ctx context.Context, key Key) ([]byte, error) {
@@ -69,7 +70,9 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 			if merr != nil {
 				return nil, merr
 			}
-			if werr := writeFrame(w, frameNeedPass, body); werr != nil {
+			werr := writeFrame(w, frameNeedPass, body)
+			wipe(body)
+			if werr != nil {
 				return nil, werr
 			}
 			ft, pass, rerr := readFrame(r)
@@ -103,6 +106,7 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 	if err != nil {
 		// Structured results travel with the error code in the same frame.
 		wrap, _ := json.Marshal(workerPacked{Error: string(publicCode(err)), Result: payloadOut})
+		defer wipe(wrap)
 		return writeFrame(w, frameError, wrap)
 	}
 	return writeFrame(w, frameResult, payloadOut)
@@ -111,9 +115,13 @@ func ServeWorker(r io.Reader, w io.Writer) error {
 // RunWorker starts exe as the mail worker. Cancel kills the process and reaps it.
 // cb.Passphrase is invoked when the worker asks. Plaintext is not written to disk.
 func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	cmd := exec.Command(WorkerArgs(exe)[0], WorkerArgs(exe)[1:]...)
 	cmd.Env = os.Environ()
 	cmd.Stderr = io.Discard
+	hideWorkerWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return Result{}, err
@@ -142,8 +150,8 @@ func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Resu
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = writeFrame(stdin, frameCancel, nil)
-			time.Sleep(30 * time.Millisecond)
+			// Kill only. A cancel frame on this stdin can block behind a full
+			// pipe or a passphrase write, and it must not be the cancel path.
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
@@ -159,8 +167,13 @@ func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	if err := writeFrame(stdin, frameRequest, body); err != nil {
-		return Result{}, err
+	werr := writeFrame(stdin, frameRequest, body)
+	wipe(body)
+	if werr != nil {
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
+		return Result{}, werr
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -173,23 +186,34 @@ func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Resu
 			}
 			return Result{}, rerr
 		}
+		if err := ctx.Err(); err != nil {
+			discardFrame(typ, payload)
+			return Result{}, err
+		}
 		switch typ {
 		case frameProgress:
+			var p Progress
+			if json.Unmarshal(payload, &p) == nil && cb.Progress != nil {
+				cb.Progress(p)
+			}
 			wipe(payload)
-			continue
 		case frameNeedPass:
 			var key Key
 			_ = json.Unmarshal(payload, &key)
 			wipe(payload)
 			if cb.Passphrase == nil {
-				_ = writeFrame(stdin, frameCancel, nil)
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
 				return Result{}, ErrBadPassphrase
 			}
 			pass, perr := cb.Passphrase(ctx, key)
 			if perr != nil {
 				wipe(pass)
-				_ = writeFrame(stdin, frameCancel, nil)
-				if errors.Is(perr, context.Canceled) {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				if errors.Is(perr, context.Canceled) || ctx.Err() != nil {
 					return Result{}, context.Canceled
 				}
 				return Result{}, ErrBadPassphrase
@@ -197,19 +221,38 @@ func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Resu
 			werr := writeFrame(stdin, framePass, pass)
 			wipe(pass)
 			if werr != nil {
+				if ctx.Err() != nil {
+					return Result{}, ctx.Err()
+				}
 				return Result{}, werr
 			}
 		case frameResult:
+			if ctx.Err() != nil {
+				discardFrame(typ, payload)
+				return Result{}, ctx.Err()
+			}
 			res, derr := unmarshalResult(payload)
 			wipe(payload)
 			if derr != nil {
 				res.Clear()
 				return Result{}, derr
 			}
+			if ctx.Err() != nil {
+				res.Clear()
+				return Result{}, ctx.Err()
+			}
 			return res, nil
 		case frameError:
+			if ctx.Err() != nil {
+				discardFrame(typ, payload)
+				return Result{}, ctx.Err()
+			}
 			res, code := unpackError(payload)
 			wipe(payload)
+			if ctx.Err() != nil {
+				res.Clear()
+				return Result{}, ctx.Err()
+			}
 			if code == string(ErrMissingSecret) || code == string(ErrChooseLayer) {
 				return res, ErrorCode(code)
 			}
@@ -226,6 +269,20 @@ func RunWorker(ctx context.Context, exe string, req Request, cb Callbacks) (Resu
 			return Result{}, fail(ErrMalformed, "unexpected worker frame")
 		}
 	}
+}
+
+// discardFrame drops a frame that must not be delivered after cancellation.
+func discardFrame(typ byte, payload []byte) {
+	switch typ {
+	case frameResult:
+		if res, err := unmarshalResult(payload); err == nil {
+			res.Clear()
+		}
+	case frameError:
+		res, _ := unpackError(payload)
+		res.Clear()
+	}
+	wipe(payload)
 }
 
 type workerRequest struct {
@@ -250,34 +307,34 @@ type workerPacked struct {
 type wireResult struct {
 	Header      Header      `json:"header"`
 	Protection  Protection  `json:"protection"`
-	PlainText   string      `json:"plain"`
-	HTML        string      `json:"html"`
+	PlainText   []byte      `json:"plain"`
+	HTML        []byte      `json:"html"`
 	Attachments []wireAtt   `json:"attachments,omitempty"`
 	Signatures  []Signature `json:"signatures,omitempty"`
 	Recipients  []Key       `json:"recipients,omitempty"`
 	Candidates  []Key       `json:"candidates,omitempty"`
 	UsedKey     *Key        `json:"used_key,omitempty"`
-	Layers      []Layer     `json:"layers,omitempty"`
+	Layers      []Layer     `json:"layers"`
 }
 
 type wireAtt struct {
 	Name      string `json:"name"`
 	MediaType string `json:"media_type"`
-	Bytes     string `json:"bytes"`
+	Bytes     []byte `json:"bytes"`
 }
 
 func marshalResult(res Result) ([]byte, error) {
 	w := wireResult{
 		Header: res.Header, Protection: res.Protection, Signatures: res.Signatures,
 		Recipients: res.Recipients, Candidates: res.Candidates, UsedKey: res.UsedKey, Layers: res.Layers,
-		PlainText: base64.StdEncoding.EncodeToString(res.PlainText),
-		HTML:      base64.StdEncoding.EncodeToString(res.HTML),
+		PlainText: res.PlainText,
+		HTML:      res.HTML,
 	}
-	for _, at := range res.Attachments {
-		w.Attachments = append(w.Attachments, wireAtt{
-			Name: at.Name, MediaType: at.MediaType,
-			Bytes: base64.StdEncoding.EncodeToString(at.Bytes),
-		})
+	if len(res.Attachments) > 0 {
+		w.Attachments = make([]wireAtt, len(res.Attachments))
+		for i, at := range res.Attachments {
+			w.Attachments[i] = wireAtt{Name: at.Name, MediaType: at.MediaType, Bytes: at.Bytes}
+		}
 	}
 	return json.Marshal(w)
 }
@@ -290,28 +347,11 @@ func unmarshalResult(b []byte) (Result, error) {
 	res := Result{
 		Header: w.Header, Protection: w.Protection, Signatures: w.Signatures,
 		Recipients: w.Recipients, Candidates: w.Candidates, UsedKey: w.UsedKey, Layers: w.Layers,
-	}
-	var err error
-	if w.PlainText != "" {
-		res.PlainText, err = base64.StdEncoding.DecodeString(w.PlainText)
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	if w.HTML != "" {
-		res.HTML, err = base64.StdEncoding.DecodeString(w.HTML)
-		if err != nil {
-			res.Clear()
-			return Result{}, err
-		}
+		PlainText: w.PlainText,
+		HTML:      w.HTML,
 	}
 	for _, at := range w.Attachments {
-		raw, derr := base64.StdEncoding.DecodeString(at.Bytes)
-		if derr != nil {
-			res.Clear()
-			return Result{}, derr
-		}
-		res.Attachments = append(res.Attachments, Attachment{Name: at.Name, MediaType: at.MediaType, Bytes: raw})
+		res.Attachments = append(res.Attachments, Attachment{Name: at.Name, MediaType: at.MediaType, Bytes: at.Bytes})
 	}
 	return res, nil
 }
@@ -359,6 +399,7 @@ func readFrame(r io.Reader) (byte, []byte, error) {
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {
+		wipe(buf)
 		return 0, nil, err
 	}
 	return hdr[4], buf, nil

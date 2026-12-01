@@ -14,8 +14,6 @@ import (
 	"github.com/richardlehane/mscfb"
 )
 
-const fixtureDir = "/data/OpenBot/Shared/RnpArmor/worktrees/qa-openpgp-mail-v4-fixtures"
-
 const (
 	aliceFP = "5E00E7FE601F865CC80CFF172936AC37A2654AE9"
 	bobFP   = "3AB22C4F084C33E2031955DE1023F257FE6E5B6E"
@@ -44,8 +42,23 @@ func libPath(t *testing.T) string {
 	return p
 }
 
+// fixtureRoot is the explicit original-mail input. Tests that can build their
+// own messages must not call it, so CI still runs them when it is unset.
+func fixtureRoot(t *testing.T) string {
+	t.Helper()
+	p := os.Getenv("RNPARMOR_MAIL_FIXTURES")
+	if p == "" {
+		t.Skip("RNPARMOR_MAIL_FIXTURES is not set")
+	}
+	if !filepath.IsAbs(p) {
+		t.Fatal("RNPARMOR_MAIL_FIXTURES must be an absolute path")
+	}
+	return p
+}
+
 func workspace(t *testing.T, files ...string) string {
 	t.Helper()
+	root := fixtureRoot(t)
 	dir := t.TempDir()
 	sess, err := rnp.OpenOptionalPass(libPath(t), nil)
 	if err != nil {
@@ -54,7 +67,7 @@ func workspace(t *testing.T, files ...string) string {
 	defer sess.Close()
 	ctx := context.Background()
 	for _, name := range files {
-		b, err := os.ReadFile(filepath.Join(fixtureDir, name))
+		b, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,7 +216,7 @@ func TestFixtures(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {
-			res, err := mustProcess(t, filepath.Join(fixtureDir, tc.file), dir)
+			res, err := mustProcess(t, filepath.Join(fixtureRoot(t), tc.file), dir)
 			tc.fn(t, res, err)
 			res.Clear()
 		})
@@ -212,7 +225,7 @@ func TestFixtures(t *testing.T) {
 
 func TestFixture08WithoutBob(t *testing.T) {
 	dir := workspace(t, "alice-test-private.asc", "alice-test-public.asc")
-	res, err := mustProcess(t, filepath.Join(fixtureDir, "08-pgp-mime-encrypted-unknown-key.eml"), dir)
+	res, err := mustProcess(t, filepath.Join(fixtureRoot(t), "08-pgp-mime-encrypted-unknown-key.eml"), dir)
 	if !errors.Is(err, ErrMissingSecret) || len(res.PlainText) != 0 {
 		t.Fatalf("err %v plain %d", err, len(res.PlainText))
 	}
@@ -251,11 +264,11 @@ func TestBadInput(t *testing.T) {
 
 func TestMSGLayouts(t *testing.T) {
 	dir := workspace(t, "alice-test-private.asc", "alice-test-public.asc")
-	raw01, err := os.ReadFile(filepath.Join(fixtureDir, "01-pgp-mime-signed.eml"))
+	raw01, err := os.ReadFile(filepath.Join(fixtureRoot(t), "01-pgp-mime-signed.eml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw07, err := os.ReadFile(filepath.Join(fixtureDir, "07-pgp-mime-signed-tampered.eml"))
+	raw07, err := os.ReadFile(filepath.Join(fixtureRoot(t), "07-pgp-mime-signed-tampered.eml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +280,7 @@ func TestMSGLayouts(t *testing.T) {
 	if err != nil || !sigStatus(res, SignatureInvalid) {
 		t.Fatalf("07 msg err %v sig %+v", err, res.Signatures)
 	}
-	eml02, err := os.ReadFile(filepath.Join(fixtureDir, "02-pgp-mime-encrypted.eml"))
+	eml02, err := os.ReadFile(filepath.Join(fixtureRoot(t), "02-pgp-mime-encrypted.eml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,11 +420,11 @@ func TestMultiKey(t *testing.T) {
 
 func TestNestedChoose(t *testing.T) {
 	dir := workspace(t, "alice-test-private.asc", "alice-test-public.asc")
-	a, err := os.ReadFile(filepath.Join(fixtureDir, "01-pgp-mime-signed.eml"))
+	a, err := os.ReadFile(filepath.Join(fixtureRoot(t), "01-pgp-mime-signed.eml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(fixtureDir, "05-inline-pgp-signed.eml"))
+	b, err := os.ReadFile(filepath.Join(fixtureRoot(t), "05-inline-pgp-signed.eml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +552,7 @@ func TestLargeAndCancel(t *testing.T) {
 
 func TestMDCFailure(t *testing.T) {
 	dir := workspace(t, "alice-test-private.asc", "alice-test-public.asc")
-	raw, err := os.ReadFile(filepath.Join(fixtureDir, "02-pgp-mime-encrypted.eml"))
+	raw, err := os.ReadFile(filepath.Join(fixtureRoot(t), "02-pgp-mime-encrypted.eml"))
 	if err != nil {
 		t.Fatal(err)
 	}

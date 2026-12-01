@@ -1,7 +1,10 @@
 package rnp
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"regexp"
 	"strings"
 	"time"
@@ -522,17 +525,19 @@ func takeOutputLimit(output uintptr, limit uintptr) ([]byte, error) {
 var packetKeyID = regexp.MustCompile(`(?i)"key[ _]?id"\s*:\s*"([0-9A-Fa-f]{16})"`)
 
 // MailPacketRecipients reads PKESK key ids from a packet dump. The dump is
-// inspection, not a second crypto implementation. A long blob is cut to the
-// leading packets, where the session-key packets sit.
+// inspection, not a second crypto implementation. Armor is decoded only far
+// enough to recover the leading session-key packets. The dump input stops on
+// a complete packet boundary and never includes a partial-length body, so a
+// cut inside armor or a large SEIPD packet cannot drop the PKESK.
 func (s *Session) MailPacketRecipients(ctx context.Context, data []byte) ([]MailRecipient, error) {
 	var out []MailRecipient
 	err := s.Do(ctx, func(context.Context) error {
 		if len(data) == 0 {
 			return ErrEmpty
 		}
-		blob := data
-		if len(blob) > 64<<10 {
-			blob = blob[:64<<10]
+		blob := leadingPacketPrefix(data, 64<<10)
+		if len(blob) == 0 {
+			return ErrEmpty
 		}
 		in, err := memInput(blob)
 		if err != nil {
@@ -556,4 +561,198 @@ func (s *Session) MailPacketRecipients(ctx context.Context, data []byte) ([]Mail
 		return nil
 	})
 	return out, err
+}
+
+// leadingPacketPrefix returns the leading OpenPGP packets, capped at limit.
+// It is framing inspection for the existing JSON dump, not a cipher.
+func leadingPacketPrefix(data []byte, limit int) []byte {
+	if len(data) == 0 || limit <= 0 {
+		return nil
+	}
+	raw := data
+	if armoredPrefix(data) {
+		raw = dearmorPrefix(data, limit)
+		if len(raw) == 0 {
+			return nil
+		}
+	}
+	return completePacketPrefix(raw, limit)
+}
+
+func armoredPrefix(data []byte) bool {
+	i := 0
+	for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
+		i++
+		if i > 64 {
+			return false
+		}
+	}
+	const begin = "-----BEGIN PGP"
+	return i+len(begin) <= len(data) && string(data[i:i+len(begin)]) == begin
+}
+
+// dearmorPrefix collects only enough base64 for binLimit decoded bytes.
+// Newlines and armor headers are skipped, including a run of blank lines
+// inserted after the header, so a 64 KiB text slice is not the cutoff.
+func dearmorPrefix(data []byte, binLimit int) []byte {
+	if binLimit <= 0 {
+		return nil
+	}
+	begin := bytes.Index(data, []byte("-----BEGIN "))
+	if begin < 0 {
+		return nil
+	}
+	rest := data[begin:]
+	nl := bytes.IndexByte(rest, '\n')
+	if nl < 0 {
+		return nil
+	}
+	rest = rest[nl+1:]
+	for {
+		if len(rest) == 0 {
+			return nil
+		}
+		if rest[0] == '\n' {
+			rest = rest[1:]
+			break
+		}
+		if rest[0] == '\r' && len(rest) > 1 && rest[1] == '\n' {
+			rest = rest[2:]
+			break
+		}
+		nl = bytes.IndexByte(rest, '\n')
+		if nl < 0 {
+			return nil
+		}
+		line := rest[:nl]
+		rest = rest[nl+1:]
+		if len(bytes.TrimSpace(line)) == 0 {
+			break
+		}
+	}
+	need := ((binLimit + 2) / 3) * 4
+	if need < 4 {
+		need = 4
+	}
+	buf := make([]byte, 0, need)
+	lineStart := true
+	for i := 0; i < len(rest) && len(buf) < need; i++ {
+		c := rest[i]
+		switch c {
+		case '\n':
+			lineStart = true
+			continue
+		case '\r', ' ', '\t':
+			continue
+		}
+		if lineStart && (c == '=' || c == '-') {
+			break
+		}
+		lineStart = false
+		if c == '=' || isBase64(c) {
+			buf = append(buf, c)
+			continue
+		}
+		break
+	}
+	if len(buf)%4 != 0 {
+		buf = buf[:len(buf)-len(buf)%4]
+	}
+	if len(buf) < 4 {
+		wipe(buf)
+		return nil
+	}
+	out := make([]byte, base64.StdEncoding.DecodedLen(len(buf)))
+	n, err := base64.StdEncoding.Decode(out, buf)
+	wipe(buf)
+	if err != nil || n == 0 {
+		wipe(out)
+		return nil
+	}
+	return out[:n]
+}
+
+func isBase64(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
+}
+
+// completePacketPrefix keeps only packets whose header and body are both
+// inside raw and inside limit. A partial body length (224–254) or an
+// indeterminate old-format length ends the prefix so a cut SEIPD is omitted.
+func completePacketPrefix(raw []byte, limit int) []byte {
+	if len(raw) == 0 || limit <= 0 {
+		return nil
+	}
+	end := 0
+	for end < len(raw) && end < limit {
+		hdr, body, stop, ok := packetFrame(raw, end)
+		if !ok || stop {
+			break
+		}
+		if body < 0 || hdr > len(raw)-end-body {
+			break
+		}
+		total := hdr + body
+		if end+total > limit {
+			break
+		}
+		end += total
+	}
+	if end == 0 {
+		return nil
+	}
+	return raw[:end]
+}
+
+func packetFrame(raw []byte, i int) (hdr, body int, stop, ok bool) {
+	if i >= len(raw) {
+		return 0, 0, false, false
+	}
+	b0 := raw[i]
+	if b0&0x80 == 0 {
+		return 0, 0, false, false
+	}
+	if b0&0x40 != 0 {
+		if i+1 >= len(raw) {
+			return 0, 0, false, false
+		}
+		l0 := int(raw[i+1])
+		switch {
+		case l0 < 192:
+			return 2, l0, false, true
+		case l0 < 224:
+			if i+2 >= len(raw) {
+				return 0, 0, false, false
+			}
+			return 3, ((l0 - 192) << 8) + int(raw[i+2]) + 192, false, true
+		case l0 == 255:
+			if i+6 > len(raw) {
+				return 0, 0, false, false
+			}
+			return 6, int(binary.BigEndian.Uint32(raw[i+2 : i+6])), false, true
+		default:
+			// Partial body length. Do not include this packet.
+			return 0, 0, true, true
+		}
+	}
+	switch b0 & 0x03 {
+	case 0:
+		if i+1 >= len(raw) {
+			return 0, 0, false, false
+		}
+		return 2, int(raw[i+1]), false, true
+	case 1:
+		if i+2 >= len(raw) {
+			return 0, 0, false, false
+		}
+		return 3, int(raw[i+1])<<8 | int(raw[i+2]), false, true
+	case 2:
+		if i+5 > len(raw) {
+			return 0, 0, false, false
+		}
+		return 5, int(binary.BigEndian.Uint32(raw[i+1 : i+5])), false, true
+	default:
+		// Indeterminate length consumes the rest. Stop before it.
+		return 0, 0, true, true
+	}
 }
