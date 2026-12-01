@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -175,6 +174,7 @@ func TestMailKeyPreviewCancelWorkspaceAndConfirm(t *testing.T) {
 	}
 
 	state = newMailKeyState(t)
+	updates := queueMailKeyUpdates(t, state)
 	state.mail.keyHold = sampleMailKeyHold(state)
 	var reload int
 	var gotPackets []byte
@@ -195,12 +195,9 @@ func TestMailKeyPreviewCancelWorkspaceAndConfirm(t *testing.T) {
 	if err := tt.Click(state.mailText("key_confirm")); err != nil {
 		t.Fatal(err)
 	}
-	var req mailpgp.Request
-	select {
-	case req = <-processed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("confirm did not check the same mail again")
-	}
+	awaitMailValue(t, updates)()
+	req := awaitMailValue(t, processed)
+	awaitMailValue(t, updates)()
 	if reload != 1 || !bytes.Equal(gotPackets, []byte{1, 2, 3, 4}) || gotSelected != strings.Repeat("AB", 20) || req.Path != "/tmp/phase3-mail.eml" {
 		t.Fatalf("confirm reload=%d packets=%v selected=%q path=%q", reload, gotPackets, gotSelected, req.Path)
 	}
@@ -215,6 +212,7 @@ func TestMailKeyPreviewCancelWorkspaceAndConfirm(t *testing.T) {
 
 func TestMailKeyFileAndStalePreview(t *testing.T) {
 	state := newMailKeyState(t)
+	updates := queueMailKeyUpdates(t, state)
 	state.mail.keyPick = func(apply func(string)) { apply("note.txt") }
 	state.mail.keyPreview = func(_ context.Context, in mailpgp.KeyInspect) (mailpgp.KeyPreview, error) {
 		if in.Origin != mailpgp.KeySourceFile || in.FilePath != "note.txt" {
@@ -227,8 +225,8 @@ func TestMailKeyFileAndStalePreview(t *testing.T) {
 	if err := tt.Click(state.mailText("import_key_file")); err != nil {
 		t.Fatal(err)
 	}
-	waitMailKey(t, func() bool { return state.mail.keyProblem == "key_no_key" })
-	if state.mail.keyHold != nil || state.mail.keyNotice != "" {
+	awaitMailValue(t, updates)()
+	if state.mail.keyHold != nil || state.mail.keyNotice != "" || state.mail.keyProblem != "key_no_key" {
 		t.Fatal("a file without a public key opened a preview")
 	}
 	tt.Frame()
@@ -237,24 +235,16 @@ func TestMailKeyFileAndStalePreview(t *testing.T) {
 	}
 
 	state.mail.keyProblem = ""
-	var once sync.Once
 	started := make(chan struct{})
 	release := make(chan struct{})
-	finished := make(chan struct{}, 1)
-	state.mailDispatch = func(fn func()) {
-		fn()
-		select {
-		case finished <- struct{}{}:
-		default:
-		}
-	}
+	preview := sampleMailKeyHold(state).preview
 	state.mail.keyPreview = func(_ context.Context, in mailpgp.KeyInspect) (mailpgp.KeyPreview, error) {
 		if in.Origin != "mail" || in.FilePath != "" {
 			t.Errorf("mail preview origin %q path %q", in.Origin, in.FilePath)
 		}
-		once.Do(func() { close(started) })
+		close(started)
 		<-release
-		return sampleMailKeyHold(state).preview, nil
+		return preview, nil
 	}
 	tt.Frame()
 	if err := tt.Click(state.mailText("view_attached_keys")); err != nil {
@@ -269,11 +259,7 @@ func TestMailKeyFileAndStalePreview(t *testing.T) {
 		t.Fatal("workspace did not change during the preview")
 	}
 	close(release)
-	select {
-	case <-finished:
-	case <-time.After(2 * time.Second):
-		t.Fatal("preview did not return")
-	}
+	awaitMailValue(t, updates)()
 	tt.Frame()
 	if state.mail.keyHold != nil || state.mail.keyNotice != "" || state.mail.keyProblem != "" {
 		t.Fatal("a preview finished onto a different workspace")
@@ -282,8 +268,7 @@ func TestMailKeyFileAndStalePreview(t *testing.T) {
 
 func TestMailKeyPreviewDoesNotOpenAfterLeavingMail(t *testing.T) {
 	state := newMailKeyState(t)
-	updates := make(chan func(), 1)
-	state.mailDispatch = func(fn func()) { updates <- fn }
+	updates := queueMailKeyUpdates(t, state)
 	preview := sampleMailKeyHold(state).preview
 	state.mail.keyPreview = func(context.Context, mailpgp.KeyInspect) (mailpgp.KeyPreview, error) {
 		return preview, nil
@@ -298,8 +283,7 @@ func TestMailKeyPreviewDoesNotOpenAfterLeavingMail(t *testing.T) {
 
 func TestMailKeyPreviewPreservesPacketsUntilConfirm(t *testing.T) {
 	state := newMailKeyState(t)
-	updates := make(chan func(), 2)
-	state.mailDispatch = func(fn func()) { updates <- fn }
+	updates := queueMailKeyUpdates(t, state)
 
 	preview := sampleMailKeyHold(state).preview
 	packets := bytes.Clone(preview.Candidates[0].Packets)
@@ -349,6 +333,7 @@ func TestMailKeyConfirmRequiresATrialMatch(t *testing.T) {
 	}
 
 	state := newMailKeyState(t)
+	updates := queueMailKeyUpdates(t, state)
 	hold := sampleMailKeyHold(state)
 	second := hold.preview.Candidates[0]
 	second.PrimaryFingerprint = strings.Repeat("EF", 20)
@@ -385,7 +370,8 @@ func TestMailKeyConfirmRequiresATrialMatch(t *testing.T) {
 	if err := tt.Click(state.mailText("key_confirm")); err != nil {
 		t.Fatal(err)
 	}
-	waitMailKey(t, func() bool { return selected != "" })
+	awaitMailValue(t, updates)()
+	awaitMailValue(t, updates)()
 	if selected != second.PrimaryFingerprint || !bytes.Equal(got, []byte{5, 6, 7, 8}) {
 		t.Fatalf("selected %s packets %v", selected, got)
 	}
@@ -393,25 +379,14 @@ func TestMailKeyConfirmRequiresATrialMatch(t *testing.T) {
 
 func TestMailKeyLateAndPendingResults(t *testing.T) {
 	state := newMailKeyState(t)
+	updates := queueMailKeyUpdates(t, state)
 	state.mail.keyHold = sampleMailKeyHold(state)
-	done := make(chan struct{}, 1)
-	state.mailDispatch = func(fn func()) {
-		fn()
-		select {
-		case done <- struct{}{}:
-		default:
-		}
-	}
 	processed := make(chan struct{}, 1)
 	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
 		processed <- struct{}{}
 		return mailpgp.Result{}, nil
 	}
 	state.mail.keyApply = func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
-		if !state.adoptWorkspace(t.TempDir()) {
-			t.Errorf("workspace did not change")
-		}
-		state.mail.keyNotice = "keep-page"
 		return mailpgp.KeyApplyResult{Written: true}, nil
 	}
 	tt := ui.NewTester(state.view, 360, 1400)
@@ -419,11 +394,12 @@ func TestMailKeyLateAndPendingResults(t *testing.T) {
 	if err := tt.Click(state.mailText("key_confirm")); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("late apply did not return")
+	late := awaitMailValue(t, updates)
+	if !state.adoptWorkspace(t.TempDir()) {
+		t.Fatal("workspace did not change")
 	}
+	state.mail.keyNotice = "keep-page"
+	late()
 	select {
 	case <-processed:
 		t.Fatal("a late result opened the new page")
@@ -434,14 +410,8 @@ func TestMailKeyLateAndPendingResults(t *testing.T) {
 	}
 
 	state = newMailKeyState(t)
+	updates = queueMailKeyUpdates(t, state)
 	state.mail.keyHold = sampleMailKeyHold(state)
-	state.mailDispatch = func(fn func()) {
-		fn()
-		select {
-		case done <- struct{}{}:
-		default:
-		}
-	}
 	state.mail.keyApply = func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error) {
 		return mailpgp.KeyApplyResult{Pending: true}, nil
 	}
@@ -454,11 +424,7 @@ func TestMailKeyLateAndPendingResults(t *testing.T) {
 	if err := tt.Click(state.mailText("key_confirm")); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("pending apply did not return")
-	}
+	awaitMailValue(t, updates)()
 	if state.mail.keyNotice != "key_write_pending" {
 		t.Fatalf("notice %q", state.mail.keyNotice)
 	}
@@ -525,14 +491,23 @@ func sampleMailKeyHold(state *uiState) *mailKeyHold {
 	}
 }
 
-func waitMailKey(t *testing.T, ready func() bool) {
+// Workers wait for each queued update while the test runs it between frames,
+// matching MyGo's synchronous RunOnMain dispatch.
+func queueMailKeyUpdates(t *testing.T, state *uiState) <-chan func() {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if ready() {
-			return
+	updates := make(chan func())
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	state.mailDispatch = func(fn func()) {
+		done := make(chan struct{})
+		select {
+		case updates <- func() {
+			defer close(done)
+			fn()
+		}:
+			<-done
+		case <-stop:
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("timed out waiting for the key preview")
+	return updates
 }
