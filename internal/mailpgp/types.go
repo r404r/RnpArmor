@@ -122,6 +122,9 @@ const (
 	// ErrKeyring means a key ring file exists but cannot be read.
 	// An empty workspace is not this error.
 	ErrKeyring ErrorCode = "keyring"
+	// ErrKeyringTooLarge means a public or secret ring is over the ring size cap.
+	// It is not the mail message size limit.
+	ErrKeyringTooLarge ErrorCode = "keyring-too-large"
 )
 
 func (e ErrorCode) Error() string { return string(e) }

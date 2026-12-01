@@ -412,7 +412,7 @@ func publicCode(err error) ErrorCode {
 	}
 	for _, code := range []ErrorCode{
 		ErrFileType, ErrMalformed, ErrTooLarge, ErrLossyMSG,
-		ErrMissingSecret, ErrBadPassphrase, ErrDecrypt, ErrChooseLayer, ErrKeyring,
+		ErrMissingSecret, ErrBadPassphrase, ErrDecrypt, ErrChooseLayer, ErrKeyring, ErrKeyringTooLarge,
 	} {
 		if errors.Is(err, code) {
 			return code

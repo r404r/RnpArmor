@@ -344,11 +344,26 @@ func TestOversizedSecretDoesNotBlockVerify(t *testing.T) {
 		t.Fatalf("verify err %v sig %+v body %q", err, res.Signatures, res.PlainText)
 	}
 	res.Clear()
-	dec, err := Process(ctx, Request{Path: writeFile(t, "decrypt.eml", clearEML(string(enc))), Workspace: dir, LibraryPath: lib}, Callbacks{})
-	if !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrKeyring) || len(dec.PlainText) != 0 {
+	decPath := writeFile(t, "decrypt.eml", clearEML(string(enc)))
+	dec, err := Process(ctx, Request{Path: decPath, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrKeyringTooLarge) || errors.Is(err, ErrTooLarge) || errors.Is(err, ErrKeyring) || len(dec.PlainText) != 0 {
 		t.Fatalf("decrypt %v plain %d", err, len(dec.PlainText))
 	}
 	dec.Clear()
+	workerRes, werr := RunWorker(ctx, os.Args[0], Request{Path: decPath, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(werr, ErrKeyringTooLarge) || errors.Is(werr, ErrTooLarge) || len(workerRes.PlainText) != 0 {
+		t.Fatalf("worker %v plain %d", werr, len(workerRes.PlainText))
+	}
+	workerRes.Clear()
+	pubDir := t.TempDir()
+	if err := writeSize(filepath.Join(pubDir, "pubring.gpg"), rnp.MaxInput+1); err != nil {
+		t.Fatal(err)
+	}
+	pubRes, err := Process(ctx, Request{Path: writeFile(t, "verify-pub.eml", clearEML(signed)), Workspace: pubDir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrKeyringTooLarge) || errors.Is(err, ErrTooLarge) || errors.Is(err, ErrKeyring) || len(pubRes.PlainText) != 0 {
+		t.Fatalf("public ring %v plain %d", err, len(pubRes.PlainText))
+	}
+	pubRes.Clear()
 }
 
 func splitLayers(t *testing.T, layers []Layer) (signed, plain Layer) {

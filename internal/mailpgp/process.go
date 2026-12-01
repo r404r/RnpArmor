@@ -814,9 +814,9 @@ func openRing(ctx context.Context, lib, workspace string, needSecret bool) (*rnp
 // Each file keeps the 32 MiB regular-file cap. A directory with neither file
 // is an empty ring. A ring file that exists but cannot be read is ErrKeyring,
 // except a bad secret ring beside a readable public ring: verification does
-// not read that secret ring, and decryption reports it. An oversized secret
-// ring is ErrTooLarge for decryption and is ignored once the public ring
-// imported.
+// not read that secret ring, and decryption reports it. A ring over the cap
+// is ErrKeyringTooLarge. Verification ignores an oversized secret ring once
+// the public ring imported.
 func loadMailRings(ctx context.Context, s *rnp.Session, dir string, needSecret bool) (bool, error) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
@@ -842,7 +842,7 @@ func loadMailRings(ctx context.Context, s *rnp.Session, dir string, needSecret b
 		b, rerr := rnp.ReadRegularLimited(pubPath)
 		if rerr != nil {
 			if errors.Is(rerr, rnp.ErrTooLarge) {
-				return false, ErrTooLarge
+				return false, ErrKeyringTooLarge
 			}
 			return false, fail(ErrKeyring, "public key ring cannot be read")
 		}
@@ -863,7 +863,7 @@ func loadMailRings(ctx context.Context, s *rnp.Session, dir string, needSecret b
 	if rerr != nil || len(b) == 0 {
 		wipe(b)
 		if errors.Is(rerr, rnp.ErrTooLarge) {
-			return false, ErrTooLarge
+			return false, ErrKeyringTooLarge
 		}
 		if pubOK {
 			return true, nil
