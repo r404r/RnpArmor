@@ -1099,7 +1099,7 @@ cancelled; cancellation only discards output after the call returns.
         $testLog = Join-Path $work "go-test.txt"
         $testErr = Join-Path $work "go-test-err.txt"
         Write-Host "go test with RNPARMOR_LIBRNP=$env:RNPARMOR_LIBRNP"
-        $testCmd = @("test", "-mod=readonly", "-modfile=$hoverMod", "-count=1", "-timeout", "20m", "./internal/loadlib/", "./internal/rnp/", "./cmd/rnparmor/")
+        $testCmd = @("test", "-mod=readonly", "-modfile=$hoverMod", "-count=1", "-timeout", "20m", "./internal/loadlib/", "./internal/rnp/", "./internal/mailpgp/", "./cmd/rnparmor/")
         $prevNative = $PSNativeCommandUseErrorActionPreference
         try {
             $PSNativeCommandUseErrorActionPreference = $false

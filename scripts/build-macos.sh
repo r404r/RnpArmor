@@ -377,7 +377,7 @@ package_stage() {
   run_cmd "codesign app" codesign --force --sign - "$app_root"
   run_cmd "codesign verify" codesign --verify --deep --strict "$app_root"
 
-  run_cmd "go test with mac dylib" env RNPARMOR_LIBRNP="$app_macos/librnp.dylib" CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -timeout 20m ./internal/loadlib/ ./internal/rnp/ ./cmd/rnparmor/
+  run_cmd "go test with mac dylib" env RNPARMOR_LIBRNP="$app_macos/librnp.dylib" CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -timeout 20m ./internal/loadlib/ ./internal/rnp/ ./internal/mailpgp/ ./cmd/rnparmor/
   run_cmd "test AppKit hover paths" env CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -run '^TestFilePathFromHoverURL$' github.com/egoist/mygo/internal/darwin
 
   local smoke_out
