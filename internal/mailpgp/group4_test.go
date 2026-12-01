@@ -1,0 +1,278 @@
+package mailpgp
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/r404r/RnpArmor/internal/rnp"
+)
+
+func TestSiblingHTMLStaysUncovered(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	key, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Sib <sib@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear, err := sess.SignText(ctx, "signed-body\n", key.Fingerprint, rnp.SignModeCleartext, "SHA256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := sess.SaveTo(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("From: S <sib@test.example>\r\nTo: S <sib@test.example>\r\nSubject: sibling\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=MX\r\n\r\n" +
+		"--MX\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + clear + "\r\n" +
+		"--MX\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>sibling-html</p>\r\n" +
+		"--MX--\r\n")
+	path := writeFile(t, "sibling.eml", raw)
+	res, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrChooseLayer) || len(res.Layers) != 2 {
+		t.Fatalf("choose %v layers %+v", err, res.Layers)
+	}
+	signed, plain := splitLayers(t, res.Layers)
+	signedRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: signed.Path}, Callbacks{})
+	if err != nil || !sigStatus(signedRes, SignatureValid) || !bytes.Contains(signedRes.PlainText, []byte("signed-body")) || bytes.Contains(signedRes.HTML, []byte("sibling-html")) {
+		t.Fatalf("signed %v sig %+v body %q html %q", err, signedRes.Signatures, signedRes.PlainText, signedRes.HTML)
+	}
+	plainRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: plain.Path}, Callbacks{})
+	if err != nil || len(plainRes.Signatures) != 0 || !bytes.Contains(plainRes.HTML, []byte("sibling-html")) || bytes.Contains(plainRes.PlainText, []byte("signed-body")) {
+		t.Fatalf("plain %v sig %+v body %q html %q", err, plainRes.Signatures, plainRes.PlainText, plainRes.HTML)
+	}
+	signedRes.Clear()
+	plainRes.Clear()
+}
+
+func TestReencryptedForwardKeepsAttachment(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	key, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Fwd <fwd@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear, err := sess.SignText(ctx, "forward-signed-body\n", key.Fingerprint, rnp.SignModeCleartext, "SHA256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := "From: I <i@test.example>\r\nTo: I <i@test.example>\r\nSubject: inner-subject\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + clear + "\r\n"
+	outer := "From: O <o@test.example>\r\nTo: T <t@test.example>\r\nSubject: outer-subject\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=MX\r\n\r\n" +
+		"--MX\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nouter-explanation\r\n" +
+		"--MX\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"forward.eml\"\r\n\r\n" + inner +
+		"--MX--\r\n"
+	cipher, err := sess.MailEncrypt(ctx, []byte(outer), rnp.EncryptOptions{RecipientFprints: []string{key.Fingerprint}, Armor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(cipher)
+	dir := t.TempDir()
+	if err := sess.SaveTo(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := writeFile(t, "forward-enc.eml", clearEML(string(cipher)))
+	res, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrChooseLayer) || len(res.Layers) < 2 || res.UsedKey == nil {
+		t.Fatalf("choose %v used %+v layers %+v", err, res.UsedKey, res.Layers)
+	}
+	signed, plain := splitLayers(t, res.Layers)
+	plainRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: plain.Path}, Callbacks{})
+	if err != nil || len(plainRes.Signatures) != 0 || !bytes.Contains(plainRes.PlainText, []byte("outer-explanation")) || bytes.Contains(plainRes.PlainText, []byte("forward-signed-body")) {
+		t.Fatalf("outer %v sig %+v body %q atts %v", err, plainRes.Signatures, plainRes.PlainText, names(plainRes))
+	}
+	if !hasAttText(plainRes, "forward.eml", "inner-subject") {
+		t.Fatalf("attached mail missing: %v", names(plainRes))
+	}
+	signedRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: signed.Path}, Callbacks{})
+	if err != nil || !sigStatus(signedRes, SignatureValid) || !bytes.Contains(signedRes.PlainText, []byte("forward-signed-body")) || hasAttText(signedRes, "forward.eml", "inner-subject") {
+		t.Fatalf("inner %v sig %+v body %q atts %v", err, signedRes.Signatures, signedRes.PlainText, names(signedRes))
+	}
+	plainRes.Clear()
+	signedRes.Clear()
+}
+
+func TestMSGHTMLDoesNotInheritClearSign(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	key, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Msg <msg@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear, err := sess.SignText(ctx, "clear-signed-body\n", key.Fingerprint, rnp.SignModeCleartext, "SHA256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := sess.SaveTo(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := writeFile(t, "clear-html.msg", msgClearAndHTML(clear, "<p>independent-html</p>"))
+	res, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrChooseLayer) || len(res.Layers) != 2 {
+		t.Fatalf("choose %v layers %+v body %q html %q", err, res.Layers, res.PlainText, res.HTML)
+	}
+	signed, plain := splitLayers(t, res.Layers)
+	signedRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: signed.Path}, Callbacks{})
+	if err != nil || !sigStatus(signedRes, SignatureValid) || !bytes.Contains(signedRes.PlainText, []byte("clear-signed-body")) || bytes.Contains(signedRes.HTML, []byte("independent-html")) {
+		t.Fatalf("signed %v sig %+v body %q html %q", err, signedRes.Signatures, signedRes.PlainText, signedRes.HTML)
+	}
+	plainRes, err := Process(ctx, Request{Path: path, Workspace: dir, LibraryPath: lib, Layer: plain.Path}, Callbacks{})
+	if err != nil || len(plainRes.Signatures) != 0 || !bytes.Contains(plainRes.HTML, []byte("independent-html")) || bytes.Contains(plainRes.PlainText, []byte("clear-signed-body")) {
+		t.Fatalf("html %v sig %+v body %q html %q", err, plainRes.Signatures, plainRes.PlainText, plainRes.HTML)
+	}
+	signedRes.Clear()
+	plainRes.Clear()
+}
+
+func TestEmbeddedMSGKeepsOuterText(t *testing.T) {
+	lib := libPath(t)
+	path := writeFile(t, "nested.msg", msgEmbeddedOuter())
+	res, err := Process(context.Background(), Request{Path: path, LibraryPath: lib}, Callbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Header.Subject != "outer-subject" {
+		t.Fatalf("subject %q", res.Header.Subject)
+	}
+	if !bytes.Contains(res.PlainText, []byte("outer-body")) || bytes.Contains(res.PlainText, []byte("inner-body")) || bytes.Contains(res.PlainText, []byte("nested-body")) {
+		t.Fatalf("body %q", res.PlainText)
+	}
+	if len(res.Signatures) != 0 {
+		t.Fatalf("sig %+v", res.Signatures)
+	}
+	res.Clear()
+}
+
+func TestOversizedSecretDoesNotBlockVerify(t *testing.T) {
+	lib := libPath(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	key, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Pub <pub@test.example>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := sess.SignText(ctx, "public-verify-body\n", key.Fingerprint, rnp.SignModeCleartext, "SHA256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := sess.MailEncrypt(ctx, []byte("secret-body"), rnp.EncryptOptions{RecipientFprints: []string{key.Fingerprint}, Armor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(enc)
+	pub, err := sess.MailPublicBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(pub)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pubring.gpg"), pub, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSize(filepath.Join(dir, "secring.gpg"), rnp.MaxInput+1); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Process(ctx, Request{Path: writeFile(t, "verify.eml", clearEML(signed)), Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if err != nil || !sigStatus(res, SignatureValid) || !bytes.Contains(res.PlainText, []byte("public-verify-body")) {
+		t.Fatalf("verify err %v sig %+v body %q", err, res.Signatures, res.PlainText)
+	}
+	res.Clear()
+	dec, err := Process(ctx, Request{Path: writeFile(t, "decrypt.eml", clearEML(string(enc))), Workspace: dir, LibraryPath: lib}, Callbacks{})
+	if !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrKeyring) || len(dec.PlainText) != 0 {
+		t.Fatalf("decrypt %v plain %d", err, len(dec.PlainText))
+	}
+	dec.Clear()
+}
+
+func splitLayers(t *testing.T, layers []Layer) (signed, plain Layer) {
+	t.Helper()
+	foundS, foundP := false, false
+	for _, layer := range layers {
+		if layer.Protection == ProtectionSigned || layer.Protection == ProtectionEncryptedSigned {
+			signed = layer
+			foundS = true
+			continue
+		}
+		if !foundP {
+			plain = layer
+			foundP = true
+		}
+	}
+	if !foundS || !foundP {
+		t.Fatalf("layers %+v", layers)
+	}
+	return signed, plain
+}
+
+func msgClearAndHTML(clear, html string) []byte {
+	t := newCFB()
+	t.add(0, "__substg1.0_0037001F", 2, utf16Prop("clear-subject"))
+	t.add(0, "__substg1.0_1000001F", 2, utf16Prop(clear))
+	t.add(0, "__substg1.0_1013001F", 2, utf16Prop(html))
+	b, err := encodeCFB(t.ents)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func msgEmbeddedOuter() []byte {
+	t := newCFB()
+	t.add(0, "__substg1.0_0037001F", 2, utf16Prop("outer-subject"))
+	t.add(0, "__substg1.0_1000001F", 2, utf16Prop("outer-body"))
+	st := t.add(0, "__attach_version1.0_#00000000", 1, nil)
+	emb := t.add(st, "__substg1.0_3701000D", 1, nil)
+	t.add(emb, "__substg1.0_0037001F", 2, utf16Prop("inner-subject"))
+	t.add(emb, "__substg1.0_1000001F", 2, utf16Prop("inner-body"))
+	nest := t.add(0, "__nameid_version1.0", 1, nil)
+	t.add(nest, "__substg1.0_0037001F", 2, utf16Prop("nested-subject"))
+	t.add(nest, "__substg1.0_1000001F", 2, utf16Prop("nested-body"))
+	b, err := encodeCFB(t.ents)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func writeSize(path string, n int64) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	buf := bytes.Repeat([]byte{0xA5}, 1<<20)
+	left := n
+	for left > 0 {
+		chunk := buf
+		if int64(len(chunk)) > left {
+			chunk = chunk[:left]
+		}
+		if _, err := f.Write(chunk); err != nil {
+			f.Close()
+			return err
+		}
+		left -= int64(len(chunk))
+	}
+	return f.Close()
+}

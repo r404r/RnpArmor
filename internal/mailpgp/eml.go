@@ -114,6 +114,11 @@ func parseEMLDepth(raw []byte, depth int, tree *mimeTree, top bool) (parsed, err
 	if len(raw) == 0 {
 		return doc, fail(ErrMalformed, "empty message")
 	}
+	// A clearsign has its own blank line. That is not a mail header.
+	if looksLikeArmor(raw) {
+		armed := parseArmorBody(raw)
+		return armed, nil
+	}
 	header, body, ok := splitHeader(raw)
 	if !ok {
 		if looksLikeArmor(raw) {
@@ -266,6 +271,15 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 		return doc, nil
 	}
 
+	// Parse every sibling first. Adopting the first protected part and then
+	// copying a later HTML part or attachment would put uncovered bytes on
+	// the signature view.
+	type mimePart struct {
+		raw   []byte
+		child parsed
+		att   *Attachment
+	}
+	var parsedParts []mimePart
 	for _, p := range parts {
 		child, cerr := parseEMLDepth(p, depth+1, tree, false)
 		if cerr != nil {
@@ -284,29 +298,69 @@ func parseMultipart(doc parsed, body []byte, media string, params map[string]str
 					}
 				}
 			}
-			doc.attachments = append(doc.attachments, Attachment{Name: name, MediaType: mediaType, Bytes: payload})
+			parsedParts = append(parsedParts, mimePart{raw: p, att: &Attachment{Name: name, MediaType: mediaType, Bytes: payload}})
 			continue
 		}
-		if protectedCoverage(child) && !partIsForward(p) {
-			// A declared signed or encrypted part keeps its coverage.
-			// A second one, or one beside an existing preface, is its own layer.
-			if outerDisplay(doc) || protectedCoverage(doc) {
-				doc.nested = append(doc.nested, nestedMsg{raw: p, subject: child.header.Subject})
-			} else {
-				adoptProtected(&doc, child)
+		parsedParts = append(parsedParts, mimePart{raw: p, child: child})
+	}
+	nProtected := 0
+	uncovered := false
+	showForward := false
+	for _, part := range parsedParts {
+		if part.att != nil {
+			uncovered = true
+			if plainAttachment(*part.att) {
+				showForward = true
 			}
 			continue
 		}
-		if len(child.body) > 0 && len(doc.body) == 0 {
-			doc.body = child.body
+		if protectedCoverage(part.child) && !partIsForward(part.raw) {
+			nProtected++
+			continue
 		}
-		if len(child.html) > 0 && len(doc.html) == 0 {
-			doc.html = child.html
+		if contributesUncovered(part.raw, part.child) {
+			uncovered = true
 		}
-		doc.attachments = append(doc.attachments, child.attachments...)
-		doc.nested = append(doc.nested, child.nested...)
-		if child.header.Subject != "" && doc.header.Subject == "" {
-			doc.header.Subject = child.header.Subject
+		if outerDisplay(part.child) {
+			showForward = true
+		}
+		for _, at := range part.child.attachments {
+			if plainAttachment(at) {
+				showForward = true
+			}
+		}
+	}
+	// One protected part with nothing beside it keeps a single signed result.
+	// Any uncovered sibling stays on the outer layer instead.
+	adoptOnly := nProtected == 1 && !uncovered
+	for _, part := range parsedParts {
+		if part.att != nil {
+			doc.attachments = append(doc.attachments, *part.att)
+			continue
+		}
+		if protectedCoverage(part.child) && !partIsForward(part.raw) {
+			if adoptOnly {
+				adoptProtected(&doc, part.child)
+			} else {
+				doc.nested = append(doc.nested, nestedMsg{raw: part.raw, subject: part.child.header.Subject})
+			}
+			continue
+		}
+		if len(part.child.body) > 0 && len(doc.body) == 0 {
+			doc.body = part.child.body
+		}
+		if len(part.child.html) > 0 && len(doc.html) == 0 {
+			doc.html = part.child.html
+		}
+		doc.attachments = append(doc.attachments, part.child.attachments...)
+		doc.nested = append(doc.nested, part.child.nested...)
+		if part.child.header.Subject != "" && doc.header.Subject == "" {
+			doc.header.Subject = part.child.header.Subject
+		}
+		if showForward {
+			if at, ok := forwardAttachment(part.raw, part.child); ok {
+				doc.attachments = append(doc.attachments, at)
+			}
 		}
 	}
 	return doc, nil
@@ -318,6 +372,66 @@ func protectedCoverage(doc parsed) bool {
 
 func outerDisplay(doc parsed) bool {
 	return len(bytes.TrimSpace(doc.body)) > 0 || len(bytes.TrimSpace(doc.html)) > 0
+}
+
+// uncoveredOuter is an ordinary view that must not be dropped when a
+// protected attachment is also present. Forwarded messages alone are layers,
+// not a third plain wrapper.
+func uncoveredOuter(doc parsed) bool {
+	if outerDisplay(doc) {
+		return true
+	}
+	for _, at := range doc.attachments {
+		if plainAttachment(at) {
+			return true
+		}
+	}
+	return false
+}
+
+func plainAttachment(at Attachment) bool {
+	if strings.EqualFold(at.MediaType, "message/rfc822") {
+		return false
+	}
+	return !strings.HasSuffix(strings.ToLower(at.Name), ".eml")
+}
+
+func contributesUncovered(part []byte, child parsed) bool {
+	if protectedCoverage(child) && !partIsForward(part) {
+		return false
+	}
+	if partIsForward(part) || len(child.nested) > 0 {
+		return true
+	}
+	if len(bytes.TrimSpace(child.body)) > 0 || len(bytes.TrimSpace(child.html)) > 0 {
+		return true
+	}
+	return len(child.attachments) > 0
+}
+
+// forwardAttachment keeps an attached message on the outer view. The nested
+// copy is what the layer chooser opens.
+func forwardAttachment(part []byte, child parsed) (Attachment, bool) {
+	if !partIsForward(part) || len(child.nested) == 0 || len(child.attachments) > 0 {
+		return Attachment{}, false
+	}
+	name := "message.eml"
+	mediaType := "message/rfc822"
+	if header, _, ok := splitHeader(part); ok {
+		if h, err := readMIMEHeader(header); err == nil {
+			if mt, params, err := mime.ParseMediaType(h.Get("Content-Type")); err == nil && mt != "" {
+				mediaType = mt
+				if n := fileName(h, params); n != "" {
+					name = n
+				}
+			}
+		}
+	}
+	return Attachment{
+		Name:      name,
+		MediaType: mediaType,
+		Bytes:     append([]byte(nil), child.nested[0].raw...),
+	}, true
 }
 
 func adoptProtected(dst *parsed, child parsed) {

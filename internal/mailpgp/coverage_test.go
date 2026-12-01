@@ -79,12 +79,35 @@ func TestReencryptedSignedKeepsStatus(t *testing.T) {
 			t.Fatalf("%s body kept the MIME boundary: %q", tc.file, res.PlainText)
 		}
 		res.Clear()
-		res, err = Process(ctx, Request{Path: writeFile(t, tc.file+".mix.eml", clearEML(string(mixedCipher))), Workspace: dir, LibraryPath: lib}, Callbacks{})
-		if err != nil || !sigStatus(res, tc.want) || !hasAtt(res, "extra.txt", "HELLO") {
-			t.Fatalf("%s mixed err %v sig %+v atts %v body %q", tc.file, err, res.Signatures, names(res), res.PlainText)
+		mixPath := writeFile(t, tc.file+".mix.eml", clearEML(string(mixedCipher)))
+		res, err = Process(ctx, Request{Path: mixPath, Workspace: dir, LibraryPath: lib}, Callbacks{})
+		if !errors.Is(err, ErrChooseLayer) || len(res.Layers) < 2 {
+			t.Fatalf("%s mixed choose %v layers %+v", tc.file, err, res.Layers)
 		}
+		var signedPath, otherPath []int
+		for _, layer := range res.Layers {
+			if layer.Protection == ProtectionSigned || layer.Protection == ProtectionEncryptedSigned {
+				signedPath = append([]int(nil), layer.Path...)
+			} else if otherPath == nil {
+				otherPath = append([]int(nil), layer.Path...)
+			}
+		}
+		if signedPath == nil || otherPath == nil {
+			t.Fatalf("%s mixed layers %+v", tc.file, res.Layers)
+		}
+		signedRes, serr := Process(ctx, Request{Path: mixPath, Workspace: dir, LibraryPath: lib, Layer: signedPath}, Callbacks{})
+		if serr != nil || !sigStatus(signedRes, tc.want) || !bytes.Contains(signedRes.PlainText, []byte(tc.body)) || hasAtt(signedRes, "extra.txt", "HELLO") {
+			t.Fatalf("%s signed view %v sig %+v atts %v body %q", tc.file, serr, signedRes.Signatures, names(signedRes), signedRes.PlainText)
+		}
+		otherRes, oerr := Process(ctx, Request{Path: mixPath, Workspace: dir, LibraryPath: lib, Layer: otherPath}, Callbacks{})
+		if oerr != nil || !hasAtt(otherRes, "extra.txt", "HELLO") || sigStatus(otherRes, tc.want) {
+			t.Fatalf("%s other view %v sig %+v atts %v", tc.file, oerr, otherRes.Signatures, names(otherRes))
+		}
+		signedRes.Clear()
+		otherRes.Clear()
 		res.Clear()
 		wipe(raw)
+		wipe(mixedCipher)
 	}
 }
 

@@ -65,8 +65,9 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 			continue
 		}
 		name := f.Name
+		root := len(f.Path) == 0
 		group := directAttach(f.Path)
-		if !neededMSGStream(name, group) {
+		if !neededMSGStream(name, root, group != "") {
 			continue
 		}
 		if f.Size > int64(maxMailBytes) {
@@ -123,9 +124,11 @@ func parseMSG(raw []byte, job *jobLimit) (parsed, error) {
 			}
 			continue
 		}
-		if id, typ, ok := propName(name); ok {
-			props[strings.ToUpper(id)+"/"+strings.ToUpper(typ)] = buf
-			continue
+		if root {
+			if id, typ, ok := propName(name); ok {
+				props[strings.ToUpper(id)+"/"+strings.ToUpper(typ)] = buf
+				continue
+			}
 		}
 		low := strings.ToLower(name)
 		if strings.EqualFold(name, gpgOLOriginal) || strings.EqualFold(name, gpgOLMIME) || strings.Contains(low, "gpgol") {
@@ -245,7 +248,13 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	if len(display) > 0 {
 		doc.body = display
 	}
-	if len(html) > 0 {
+	if doc.inlineSign != nil && len(html) > 0 {
+		// PidTagHtml is a separate display property. It is not covered by the
+		// clearsigned body, so it stays on its own layer.
+		doc.nested = append(doc.nested, nestedMsg{raw: append([]byte(nil), doc.inlineSign...), subject: doc.header.Subject})
+		doc.inlineSign = nil
+		doc.html = html
+	} else if len(html) > 0 {
 		doc.html = html
 	}
 	for _, at := range rest {
@@ -262,12 +271,12 @@ func applyMSGAttachments(doc parsed, props map[string][]byte, atts []msgAttach) 
 	return doc
 }
 
-func neededMSGStream(name, group string) bool {
+func neededMSGStream(name string, root, attach bool) bool {
 	if strings.EqualFold(name, gpgOLOriginal) || strings.EqualFold(name, gpgOLMIME) || strings.Contains(strings.ToLower(name), "gpgol") {
-		return true
+		return root || attach
 	}
 	if strings.EqualFold(name, "__properties_version1.0") {
-		return group != ""
+		return attach
 	}
 	id, _, ok := propName(name)
 	if !ok {
@@ -275,9 +284,9 @@ func neededMSGStream(name, group string) bool {
 	}
 	switch strings.ToUpper(id) {
 	case "3701", "3704", "3705", "3707", "370E":
-		return group != ""
+		return attach
 	case "007D", "0037", "1000", "1013":
-		return group == ""
+		return root
 	default:
 		return false
 	}
@@ -354,15 +363,16 @@ func methodFromPropertyStream(b []byte) (uint32, bool) {
 }
 
 // directAttach is the attachment storage that immediately owns this stream.
-// Recipient, embedded-message, and root property streams are not attachments.
+// The key is the full parent path. Recipient, embedded-message, and root
+// property streams are not attachments. mscfb Path is the parent storages
+// and does not include this stream.
 func directAttach(path []string) string {
-	// mscfb Path is the parent storages. It does not include this stream.
 	if len(path) == 0 {
 		return ""
 	}
 	parent := path[len(path)-1]
 	if strings.Contains(parent, "__attach_version1.0_") {
-		return parent
+		return strings.Join(path, "/")
 	}
 	return ""
 }

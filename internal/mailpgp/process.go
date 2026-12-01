@@ -137,7 +137,8 @@ func layersOf(doc parsed, raw []byte) []layerBlob {
 		}
 	}
 	// An ordinary outer message and a protected attachment are different layers.
-	if outerDisplay(doc) && len(out) > 0 && !protectedCoverage(doc) {
+	// An uncovered attachment counts even when the outer has no text of its own.
+	if uncoveredOuter(doc) && len(out) > 0 && !protectedCoverage(doc) {
 		for i := range out {
 			if len(out[i].path) == 1 {
 				out[i].path = []int{out[i].path[0] + 1}
@@ -178,7 +179,7 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 		res.PlainText = append([]byte(nil), validText(out.plain)...)
 		wipe(out.plain)
 		out.plain = nil
-		res.HTML = append([]byte(nil), doc.html...)
+		// HTML beside a clearsign is not inside the signed text.
 		return res, nil
 	}
 	if doc.signedEntity != nil && doc.cipher == nil {
@@ -211,72 +212,42 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 			res.Header = doc.header
 			return res, err
 		}
+		if mailDocument(dec.plain) {
+			// The ciphertext was one layer. Choices inside the plaintext,
+			// including a selected path, belong to that document.
+			next := req
+			next.Path = ""
+			next.limits = &jobLimit{}
+			inner, ierr := processRaw(ctx, dec.plain, next, cb, lib, depth+1, false)
+			wipe(dec.plain)
+			dec.plain = nil
+			if ierr != nil && !errors.Is(ierr, ErrChooseLayer) {
+				inner.Clear()
+				return Result{}, ierr
+			}
+			if doc.header.Subject != "" {
+				inner.Header = doc.header
+			} else if inner.Header.Subject == "" {
+				inner.Header = doc.header
+			}
+			inner.Recipients = dec.recipients
+			inner.UsedKey = dec.used
+			if len(dec.sigs) > 0 {
+				inner.Signatures = append(append([]Signature{}, dec.sigs...), inner.Signatures...)
+			}
+			inner.Protection = withEncryption(inner.Protection, inner.Signatures)
+			if errors.Is(ierr, ErrChooseLayer) {
+				return inner, ErrChooseLayer
+			}
+			return inner, nil
+		}
 		res.Recipients = dec.recipients
 		res.UsedKey = dec.used
 		res.Signatures = dec.sigs
-		inner, ierr := parseMaybe(dec.plain, req.limits)
-		if ierr != nil {
-			wipe(dec.plain)
-			dec.plain = nil
-			return Result{}, ierr
-		}
-		if inner.signedEntity != nil || inner.inlineSign != nil || len(inner.body) > 0 || len(inner.attachments) > 0 || len(inner.html) > 0 {
-			if inner.signedEntity != nil || inner.inlineSign != nil {
-				stage(cb, StageVerify)
-				var vout verified
-				var verr error
-				if inner.inlineSign != nil {
-					vout, verr = verifyBlob(ctx, req, cb, lib, signatureMaterial(inner.inlineSign), nil)
-				} else {
-					vout, verr = verifyBlob(ctx, req, cb, lib, inner.signedEntity, signatureMaterial(inner.sig))
-				}
-				if verr != nil {
-					wipe(dec.plain)
-					wipe(vout.plain)
-					return Result{}, verr
-				}
-				res.Signatures = append(res.Signatures, vout.sigs...)
-				if len(inner.body) == 0 && len(vout.plain) > 0 {
-					inner.body = append([]byte(nil), vout.plain...)
-				}
-				wipe(vout.plain)
-				vout.plain = nil
-			}
-			if res.Header.Subject == "" {
-				res.Header = inner.header
-			}
-			res.PlainText = append([]byte(nil), validText(inner.body)...)
-			res.HTML = append([]byte(nil), inner.html...)
-			res.Attachments = copyAtts(inner.attachments)
-			if len(inner.nested) > 1 {
-				layers := layersOf(inner, dec.plain)
-				if req.Layer == nil && len(layers) > 1 {
-					wipe(dec.plain)
-					wipe(res.PlainText)
-					wipe(res.HTML)
-					for i := range res.Attachments {
-						wipe(res.Attachments[i].Bytes)
-					}
-					res.PlainText = nil
-					res.HTML = nil
-					res.Attachments = nil
-					res.Layers = make([]Layer, len(layers))
-					for i, layer := range layers {
-						res.Layers[i] = Layer{Path: layer.path, Subject: layer.subject, Protection: layer.prot}
-					}
-					return res, ErrChooseLayer
-				}
-			}
-		} else {
-			res.PlainText = append([]byte(nil), validText(dec.plain)...)
-		}
+		res.PlainText = append([]byte(nil), validText(dec.plain)...)
 		wipe(dec.plain)
 		dec.plain = nil
-		if len(res.Signatures) > 0 {
-			res.Protection = ProtectionEncryptedSigned
-		} else {
-			res.Protection = ProtectionEncrypted
-		}
+		res.Protection = withEncryption(ProtectionPlain, res.Signatures)
 		stage(cb, StageAttachments)
 		return res, nil
 	}
@@ -288,22 +259,29 @@ func finishDoc(ctx context.Context, doc parsed, req Request, cb Callbacks, lib s
 	return res, nil
 }
 
-func parseMaybe(plain []byte, job *jobLimit) (parsed, error) {
+func mailDocument(plain []byte) bool {
 	trim := bytes.TrimSpace(plain)
 	if len(trim) == 0 {
-		return parsed{}, nil
+		return false
 	}
-	if looksLikeArmor(trim) {
-		return parseArmorBody(trim), nil
+	return looksLikeArmor(trim) || declaredMIME(trim)
+}
+
+func withEncryption(p Protection, sigs []Signature) Protection {
+	switch p {
+	case ProtectionSigned, ProtectionEncryptedSigned:
+		return ProtectionEncryptedSigned
+	case ProtectionEncrypted:
+		if len(sigs) > 0 {
+			return ProtectionEncryptedSigned
+		}
+		return ProtectionEncrypted
+	default:
+		if len(sigs) > 0 {
+			return ProtectionEncryptedSigned
+		}
+		return ProtectionEncrypted
 	}
-	if !declaredMIME(trim) {
-		return parsed{body: plain}, nil
-	}
-	if job == nil {
-		job = &jobLimit{}
-	}
-	// Decrypted text is an inner entity. It may have no envelope headers.
-	return parseEMLDepth(plain, 0, &mimeTree{job: job}, false)
 }
 
 type verified struct {
@@ -321,7 +299,7 @@ type decrypted struct {
 
 func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data, sig []byte) (verified, error) {
 	var out verified
-	ring, _, err := openRing(ctx, lib, req.Workspace)
+	ring, _, err := openRing(ctx, lib, req.Workspace, false)
 	if err != nil {
 		return out, err
 	}
@@ -352,7 +330,7 @@ func verifyBlob(ctx context.Context, req Request, cb Callbacks, lib string, data
 
 func decryptBlob(ctx context.Context, req Request, cb Callbacks, lib string, data []byte) (decrypted, error) {
 	var out decrypted
-	ring, secretUnreadable, err := openRing(ctx, lib, req.Workspace)
+	ring, secretUnreadable, err := openRing(ctx, lib, req.Workspace, true)
 	if err != nil {
 		return out, err
 	}
@@ -760,7 +738,7 @@ func fillKey(k *Key, keys []rnp.KeySummary) {
 	}
 }
 
-func openRing(ctx context.Context, lib, workspace string) (*rnp.Session, bool, error) {
+func openRing(ctx context.Context, lib, workspace string, needSecret bool) (*rnp.Session, bool, error) {
 	s, err := rnp.OpenOptionalPass(lib, nil)
 	if err != nil {
 		return nil, false, fail(ErrFileType, "library could not be opened")
@@ -772,7 +750,7 @@ func openRing(ctx context.Context, lib, workspace string) (*rnp.Session, bool, e
 		s.Close()
 		return nil, false, fail(ErrFileType, "workspace path must be absolute")
 	}
-	secretUnreadable, err := loadMailRings(ctx, s, workspace)
+	secretUnreadable, err := loadMailRings(ctx, s, workspace, needSecret)
 	if err != nil {
 		s.Close()
 		return nil, false, err
@@ -780,12 +758,14 @@ func openRing(ctx context.Context, lib, workspace string) (*rnp.Session, bool, e
 	return s, secretUnreadable, nil
 }
 
-// loadMailRings reads pubring.gpg and secring.gpg with the existing
-// regular-file limit of 32 MiB each. A directory with neither file is an
-// empty ring. A ring file that exists but cannot be read is ErrKeyring,
-// except a bad secret ring beside a readable public ring: verification can
-// continue and decryption reports the secret ring.
-func loadMailRings(ctx context.Context, s *rnp.Session, dir string) (bool, error) {
+// loadMailRings reads pubring.gpg and, when a secret is required, secring.gpg.
+// Each file keeps the 32 MiB regular-file cap. A directory with neither file
+// is an empty ring. A ring file that exists but cannot be read is ErrKeyring,
+// except a bad secret ring beside a readable public ring: verification does
+// not read that secret ring, and decryption reports it. An oversized secret
+// ring is ErrTooLarge for decryption and is ignored once the public ring
+// imported.
+func loadMailRings(ctx context.Context, s *rnp.Session, dir string, needSecret bool) (bool, error) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
 		return false, fail(ErrKeyring, "workspace is not a key ring directory")
@@ -822,6 +802,9 @@ func loadMailRings(ctx context.Context, s *rnp.Session, dir string) (bool, error
 		pubOK = true
 	}
 	if !secExists {
+		return false, nil
+	}
+	if pubOK && !needSecret {
 		return false, nil
 	}
 	b, rerr := rnp.ReadRegularLimited(secPath)
