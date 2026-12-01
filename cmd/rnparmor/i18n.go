@@ -1144,6 +1144,26 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "没有可导入的内容。",
 		LangJA: "インポートする内容がありません。",
 	},
+	"err.import_none": {
+		LangEN: "No key file was imported: %s",
+		LangZH: "没有导入任何密钥文件：%s",
+		LangJA: "鍵ファイルはインポートされませんでした：%s",
+	},
+	"err.import_aborted": {
+		LangEN: "Could not merge %s, so this batch was not saved.",
+		LangZH: "无法并入 %s，这一批没有保存。",
+		LangJA: "%s を合流できなかったため、この一括は保存されていません。",
+	},
+	"err.import_workspace": {
+		LangEN: "The keyring folder changed. Nothing was imported.",
+		LangZH: "钥匙圈文件夹已更换，没有导入。",
+		LangJA: "鍵リングのフォルダが変わったため、インポートしませんでした。",
+	},
+	"note.import_partial": {
+		LangEN: "Imported %d key file(s). Skipped: %s",
+		LangZH: "已导入 %d 个密钥文件。已跳过：%s",
+		LangJA: "%d 件の鍵ファイルをインポートしました。スキップ：%s",
+	},
 	"empty.keys": {
 		LangEN: "No keys in this folder. Choose a folder or create a key.",
 		LangZH: "此文件夹没有密钥。请选择文件夹或新建密钥。",

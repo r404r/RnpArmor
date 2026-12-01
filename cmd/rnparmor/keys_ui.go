@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -302,35 +304,105 @@ func (s *uiState) chooseWorkspace() {
 	}()
 }
 
+// importFile is one key file chosen for this batch. Name is the base name
+// shown if the file is skipped. Data is wiped after the attempt.
+type importFile struct {
+	Name string
+	Data []byte
+}
+
+// keyImportDialogOptions is the keyring Import File picker.
+// Multiple is MyGo's existing flag. GTK, AppKit, and the Windows
+// IFileOpenDialog already honor it. One selected file still imports.
+// The mail public-key check keeps its own single-file dialog.
+func keyImportDialogOptions(parent *mygo.Window, title string) mygo.OpenDialogOptions {
+	return mygo.OpenDialogOptions{
+		Parent:   parent,
+		Title:    title,
+		Multiple: true,
+		Filters: []mygo.FileFilter{{
+			Name:       "OpenPGP",
+			Extensions: []string{"asc", "pgp", "gpg", "key"},
+		}},
+	}
+}
+
 func (s *uiState) chooseImportFile() {
 	parent := s.mainWin
 	title := s.tr("dlg.import_file")
+	captured := s.workspace
+	capturedGen := s.wsGen
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: parent,
-			Title:  title,
-			Filters: []mygo.FileFilter{{
-				Name:       "OpenPGP",
-				Extensions: []string{"asc", "pgp", "gpg", "key"},
-			}},
-		})
+		paths, err := mygo.Dialog.Open(keyImportDialogOptions(parent, title))
 		if err != nil {
 			s.reportAsyncErr(err)
 			return
 		}
-		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+		files, rerr := readImportFiles(paths)
+		if rerr != nil {
+			wipeImportFiles(files)
+			s.reportAsyncErr(rerr)
 			return
 		}
-		b, err := os.ReadFile(paths[0])
-		if err != nil {
-			s.reportAsyncErr(err)
+		if len(files) == 0 {
 			return
 		}
 		mygo.RunOnMain(func() {
-			s.importBytes = b
+			if !importWorkspaceCurrent(captured, capturedGen, s.workspace, s.wsGen) {
+				wipeImportFiles(files)
+				s.reportAsyncErr(errors.New(s.tr("err.import_workspace")))
+				return
+			}
+			s.importFiles = files
 			s.run("action.import_keys", s.importKeyBytes)
 		})
 	}()
+}
+
+// importWorkspaceCurrent reports whether the folder captured when the
+// files were chosen is still the folder this import may write.
+func importWorkspaceCurrent(captured string, capturedGen uint64, current string, currentGen uint64) bool {
+	return strings.TrimSpace(captured) == strings.TrimSpace(current) && capturedGen == currentGen
+}
+
+// readImportFiles loads each chosen path once. An empty selection is cancel
+// and returns no files and no error. A read error returns no files.
+func readImportFiles(paths []string) ([]importFile, error) {
+	var out []importFile
+	seen := map[string]bool{}
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		b, err := os.ReadFile(clean)
+		if err != nil {
+			wipeImportFiles(out)
+			return nil, err
+		}
+		out = append(out, importFile{Name: filepath.Base(clean), Data: b})
+	}
+	return out, nil
+}
+
+func wipeImportFiles(files []importFile) {
+	for i := range files {
+		wipeBytes(files[i].Data)
+		files[i].Data = nil
+	}
+}
+
+func importFileLabel(name string) string {
+	base := filepath.Base(strings.TrimSpace(name))
+	if base == "" || base == "." || base == ".." || strings.Contains(strings.ToUpper(base), "BEGIN PGP") {
+		return "file"
+	}
+	return base
 }
 
 func (s *uiState) exportArmored(kind, pass string) {
@@ -652,18 +724,77 @@ func (s *uiState) bindKeyTable(rows []keyTableRow) {
 }
 
 func (s *uiState) importKeyBytes(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {
+	if len(in.importFiles) > 0 {
+		return importNamedKeyFiles(sess, ctx, in)
+	}
 	if strings.TrimSpace(string(in.importData)) == "" {
 		return actionResult{}, fmt.Errorf("%s", in.tr("err.import_empty"))
 	}
-	defer func() {
-		for i := range in.importData {
-			in.importData[i] = 0
-		}
-	}()
+	defer wipeBytes(in.importData)
 	if _, err := sess.ImportKeys(ctx, in.importData); err != nil {
 		return actionResult{}, err
 	}
 	return actionResult{persist: persistUpdate}, nil
+}
+
+// errImportOpen means the library could not be opened. It is not a bad file.
+var errImportOpen = errors.New("import open")
+
+// importNamedKeyFiles checks each file in its own empty session, then imports
+// only the accepted files into the workspace session and lets the caller save
+// once. librnp cannot roll back one ImportKeys call. A failure while merging
+// an accepted file returns before persist, and closing that session leaves
+// the keyring files unchanged.
+func importNamedKeyFiles(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {
+	defer wipeImportFiles(in.importFiles)
+	if err := ctx.Err(); err != nil {
+		return actionResult{}, err
+	}
+	var good []importFile
+	var skipped []string
+	for i := range in.importFiles {
+		file := in.importFiles[i]
+		err := keyFileImports(ctx, in.libPath, file.Data)
+		if err == nil {
+			good = append(good, file)
+			continue
+		}
+		if errors.Is(err, errImportOpen) || ctx.Err() != nil {
+			if ctx.Err() != nil {
+				return actionResult{}, ctx.Err()
+			}
+			return actionResult{}, err
+		}
+		skipped = append(skipped, importFileLabel(file.Name))
+	}
+	if len(good) == 0 {
+		return actionResult{}, fmt.Errorf(in.tr("err.import_none"), strings.Join(skipped, ", "))
+	}
+	for _, file := range good {
+		if _, err := sess.ImportKeys(ctx, file.Data); err != nil {
+			return actionResult{}, fmt.Errorf(in.tr("err.import_aborted"), importFileLabel(file.Name))
+		}
+	}
+	res := actionResult{persist: persistUpdate}
+	if len(skipped) > 0 {
+		res.importNote = fmt.Sprintf(in.tr("note.import_partial"), len(good), strings.Join(skipped, ", "))
+	}
+	return res, nil
+}
+
+func keyFileImports(ctx context.Context, lib string, data []byte) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return errors.New("empty")
+	}
+	probe, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		return fmt.Errorf("%w", errImportOpen)
+	}
+	defer probe.Close()
+	if _, err := probe.ImportKeys(ctx, data); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *uiState) exportPublicFile(sess *rnp.Session, ctx context.Context, in actionInput) (actionResult, error) {

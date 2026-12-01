@@ -155,6 +155,7 @@ type uiState struct {
 	importText           string
 	importErr            string
 	importBytes          []byte
+	importFiles          []importFile
 	closeImportOnSuccess bool
 
 	// Keyserver dialog state. ksToken is the keys.openpgp.org verify
@@ -1075,6 +1076,7 @@ type actionInput struct {
 	featureQuery       string
 	langIdx            int
 	importData         []byte
+	importFiles        []importFile
 	exportPath         string
 	exportKind         string
 	subReq             rnp.SubkeyGenRequest
@@ -1150,6 +1152,9 @@ type actionResult struct {
 	// certNoExport is set when a certification was saved but this page
 	// cannot name it for export. The save itself still stands.
 	certNoExport bool
+	// importNote names key files that were skipped while others were saved.
+	// It is empty when every selected file was imported or none were.
+	importNote string
 }
 
 type actionOutcome struct {
@@ -1197,6 +1202,7 @@ func (s *uiState) snapshot() actionInput {
 		featureQuery:       s.featureQuery,
 		langIdx:            s.langIdx,
 		importData:         s.importBytes,
+		importFiles:        s.importFiles,
 		exportPath:         s.exportPath,
 		exportKind:         s.exportKind,
 		subReq:             s.subReq,
@@ -1231,6 +1237,7 @@ func (s *uiState) snapshot() actionInput {
 	in.certPreview.NewCerts = append([]rnp.IncomingCert(nil), s.certPreview.NewCerts...)
 	in.certPreview.Changes = append([]rnp.CertChange(nil), s.certPreview.Changes...)
 	s.importBytes = nil
+	s.importFiles = nil
 	s.exportPath = ""
 	s.exportKind = ""
 	return in
@@ -1260,6 +1267,10 @@ func (s *uiState) startRun(title string, fn sessionAction, silent bool) {
 		s.pendingEncRecipients = ""
 		s.pendingEncPassword = ""
 		s.pendingOpPass = ""
+		wipeBytes(s.importBytes)
+		s.importBytes = nil
+		wipeImportFiles(s.importFiles)
+		s.importFiles = nil
 		s.mu.Unlock()
 		return
 	}
@@ -1657,6 +1668,8 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 		for i := range pass {
 			pass[i] = 0
 		}
+		wipeBytes(in.importData)
+		wipeImportFiles(in.importFiles)
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
