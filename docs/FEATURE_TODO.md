@@ -83,3 +83,4 @@
 - **范围**：第一期同时支持 `.eml` 和经典 Outlook 的 `.msg`，包括离线解密与验签、按密钥匹配和重试、可取消的后台进度，以及系统级附件拖出和单个、所选、全部保存。
 - **方案**：保留签名覆盖的 MIME 字节，MSG 通过 CFB/MAPI 提取可无损取得的内容。密码学沿用固定 librnp，附件明文只在用户主动保存或完成外部拖放时写出。参见[实现方案](openpgp-mail-v4-design.md)。
 - **验收**：按原版样本 README 的预期运行 8 封邮件，补充异常与跨平台交互用例，逐条记录 v4 全部 14 项的预期、实际和结果。
+- **原生拖放**：Wayland KIO COPY 已通过隔离 D-Bus 和本地文件测试，仍待 Dolphin 实窗验收。Windows Explorer 和 macOS Finder 的附件拖出已交叉构建，仍需到原生桌面验证悬停、落盘、取消、关窗及接收失败。见[原生交付说明](openpgp-mail-native-delivery.md)。

@@ -12,6 +12,8 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 
 After a user ID certification is saved, a page you can close exports that target's whole public key without replacing an existing file. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. That merge is the only place these preview rules apply, and it does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
 
+The OpenPGP mail workbench has a Wayland attachment COPY adapter for KDE’s KIO destination protocol. Local session-bus tests cover actual file creation, naming conflicts, and cancellation. Dolphin desktop verification is pending. See the [native delivery notes](docs/openpgp-mail-native-delivery.md).
+
 ## Screenshots
 
 Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace / Language / Help` menu bar, light Fluent two-layer cards, pinned bottom status bar showing `librnp 0.18.1` and `3 keys · Ready`), seeded with a 3-key demo keyring (`Alice Chen` with 2 subkeys, `Carol Smith`, and `Bob Tanaka` public-only) via [`.github/workflows/linux-screenshot.yml`](.github/workflows/linux-screenshot.yml), `cmd/seeddemo` (screenshot-CI only, excluded from release builds), and [`scripts/capture-linux-screenshots.sh`](scripts/capture-linux-screenshots.sh):

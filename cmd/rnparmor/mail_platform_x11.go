@@ -19,15 +19,17 @@ import (
 
 const mailXDSFormat = "XdndDirectSave0"
 
-// MyGo's GTK backend owns the drag gesture and selection. This bridge
-// supplies the XDS property handshake missing from DragData.
-type mailX11 struct {
-	window     uintptr
-	xds, text  uintptr
-	dragSignal uint32
-	hookID     uintptr
-	active     *mailX11Drag
-	hover      *mailX11HoverAdapter
+// MyGo owns the GTK drag gesture. This bridge supplies X Direct Save
+// on X11 and the KIO directory promise on Wayland.
+type mailGTK struct {
+	window         uintptr
+	xds, text      uintptr
+	dragSignal     uint32
+	hookID         uintptr
+	active         *mailGTKDrag
+	hover          *mailGTKHoverAdapter
+	kio            *mailKIO
+	selectedAction func(uintptr) int32
 
 	getObject       func(*mailGValue) uintptr
 	getTopLevel     func(uintptr) uintptr
@@ -55,7 +57,7 @@ type mailGValue struct {
 	data  [2]uintptr
 }
 
-type mailX11Drag struct {
+type mailGTKDrag struct {
 	promise     *mailFilePromise
 	name        string
 	gdkWindow   uintptr
@@ -74,15 +76,15 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 	if w == nil || w.NativeHandle() == 0 {
 		return nil
 	}
-	x := &mailX11{window: w.NativeHandle()}
+	x := &mailGTK{window: w.NativeHandle()}
 	var atom func(string, int32) uintptr
-	var defaultDisplay, x11DisplayType, widgetType func() uintptr
+	var defaultDisplay, widgetType func() uintptr
 	var isType func(uintptr, uintptr) int32
 	var signalLookup func(string, uintptr) uint32
 	var addHook mailAddSignalHook
 	bindings := []mailGTKBinding{
 		{&atom, "gdk_atom_intern"}, {&defaultDisplay, "gdk_display_get_default"},
-		{&x11DisplayType, "gdk_x11_display_get_type"}, {&isType, "g_type_check_instance_is_a"},
+		{&isType, "g_type_check_instance_is_a"},
 		{&widgetType, "gtk_widget_get_type"}, {&signalLookup, "g_signal_lookup"},
 		{&addHook, "g_signal_add_emission_hook"}, {&x.removeHook, "g_signal_remove_emission_hook"},
 		{&x.connectSignal, "g_signal_connect_data"}, {&x.disconnect, "g_signal_handler_disconnect"},
@@ -91,7 +93,7 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 		{&x.unref, "g_object_unref"}, {&x.free, "g_free"},
 		{&x.writeProperty, "gdk_property_change"}, {&x.readProperty, "gdk_property_get"},
 		{&x.deleteProperty, "gdk_property_delete"}, {&x.selectionTarget, "gtk_selection_data_get_target"},
-		{&x.setSelection, "gtk_selection_data_set"}, {&x.mainContext, "g_main_context_default"},
+		{&x.setSelection, "gtk_selection_data_set"}, {&x.selectedAction, "gdk_drag_context_get_selected_action"}, {&x.mainContext, "g_main_context_default"},
 		{&x.iterate, "g_main_context_iteration"}, {&x.wake, "g_main_context_wakeup"},
 	}
 	// MyGo loaded GTK when creating the window. Use the same runtime.
@@ -104,22 +106,52 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 		return nil
 	}
 	display := defaultDisplay()
-	if display == 0 || isType(display, x11DisplayType()) == 0 {
+	if display == 0 {
 		return nil
 	}
-	x.xds, x.text = atom(mailXDSFormat, 0), atom("text/plain", 0)
+	var x11Type, waylandType func() uintptr
+	switch {
+	case bindMailGTK(lib, []mailGTKBinding{{&x11Type, "gdk_x11_display_get_type"}}) && isType(display, x11Type()) != 0:
+		x.xds, x.text = atom(mailXDSFormat, 0), atom("text/plain", 0)
+		if x.xds == 0 || x.text == 0 {
+			return nil
+		}
+	case bindMailGTK(lib, []mailGTKBinding{{&waylandType, "gdk_wayland_display_get_type"}}) && isType(display, waylandType()) != 0:
+		x.kio = newMailKIO(lib, atom(mailKIOServiceFormat, 0), atom(mailKIOPathFormat, 0))
+	default:
+		return nil
+	}
 	x.dragSignal = signalLookup("drag-begin", widgetType())
-	if x.dragSignal == 0 || x.xds == 0 || x.text == 0 {
+	if x.dragSignal == 0 {
+		if x.kio != nil {
+			x.kio.close()
+		}
 		return nil
 	}
 	x.onDropPerformed = purego.NewCallback(func(ctx uintptr, _ uint32, _ uintptr) {
 		if active := x.active; active != nil && active.context == ctx {
 			active.accepted = true
+			if x.kio != nil && x.selectedAction(ctx) == 2 { // GDK_ACTION_COPY
+				x.kio.accept(active.promise)
+			}
 		}
 	})
 	x.onSelection = purego.NewCallback(func(_ uintptr, ctx, selection uintptr, _, _ uint32, _ uintptr) {
 		d := x.active
-		if d == nil || d.context != ctx || selection == 0 || x.selectionTarget(selection) != x.xds {
+		if d == nil || d.context != ctx || selection == 0 {
+			return
+		}
+		target := x.selectionTarget(selection)
+		if x.kio != nil && target == x.kio.pathTarget {
+			// GTK has already provided the empty placeholder. Only a fresh
+			// selection request after native COPY obtains the capability.
+			if path := x.kio.path(d.promise); path != "" {
+				data := []byte(path)
+				x.setSelection(selection, target, 8, &data[0], int32(len(data)))
+			}
+			return
+		}
+		if target != x.xds || x.xds == 0 {
 			return
 		}
 		reply := byte('F')
@@ -145,15 +177,16 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 			widget := x.getObject(&args[0])
 			if widget != 0 && x.getTopLevel(widget) == x.window {
 				ctx := x.getObject(&args[1])
-				if window := x.dragSource(ctx); window != 0 {
-					active.context, active.gdkWindow = x.ref(ctx), x.ref(window)
+				if ctx != 0 {
+					active.context = x.ref(ctx)
 					active.handler = x.connectSignal(ctx, "drop-performed", x.onDropPerformed, 0, 0, 0)
 					active.widget = x.ref(widget)
-					// G_CONNECT_AFTER lets the bridge answer each request
-					// after the default MyGo placeholder selection.
 					active.dataHandler = x.connectSignal(widget, "drag-data-get", x.onSelection, 0, 0, 1)
-					name := []byte(active.name)
-					x.writeProperty(window, x.xds, x.text, 8, 0, &name[0], int32(len(name)))
+					if window := x.dragSource(ctx); x.xds != 0 && window != 0 {
+						active.gdkWindow = x.ref(window)
+						name := []byte(active.name)
+						x.writeProperty(window, x.xds, x.text, 8, 0, &name[0], int32(len(name)))
+					}
 				}
 			}
 		}
@@ -161,37 +194,57 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 	})
 	x.hookID = addHook(x.dragSignal, 0, hook, 0, 0)
 	if x.hookID == 0 {
+		if x.kio != nil {
+			x.kio.close()
+		}
 		return nil
 	}
-	x.hover = newMailX11Hover(w, x, lib, atom("text/uri-list", 0), widgetType(), signalLookup, addHook)
+	x.hover = newMailGTKHover(w, x, lib, atom("text/uri-list", 0), widgetType(), signalLookup, addHook)
 	w.OnClosed(func() {
 		if x.hover != nil {
 			x.hover.close()
 		}
-		x.finish()
+		x.finish(transfer.Result{Canceled: true})
+		if x.kio != nil {
+			x.kio.close()
+		}
 		x.removeHook(x.dragSignal, x.hookID)
 	})
 	return x
 }
 
-func (x *mailX11) HoverFiles(ui.Element) ([]string, bool) {
+func (x *mailGTK) HoverFiles(ui.Element) ([]string, bool) {
 	if x.hover == nil {
 		return nil, false
 	}
 	return x.hover.files()
 }
 
-func (x *mailX11) BindAttachmentDrag(w *mygo.Window, row ui.Element, source mailDragSource) {
-	var started *mailX11Drag
+func (x *mailGTK) BindAttachmentDrag(w *mygo.Window, row ui.Element, source mailDragSource) {
+	if x.xds == 0 && x.kio == nil {
+		return
+	}
+	var started *mailGTKDrag
 	row.DragDataFrom(func() transfer.Data {
-		if x.active != nil {
+		if x.active != nil || (x.kio != nil && x.kio.offer != nil) {
 			return transfer.Data{}
 		}
 		promise := source.Begin()
 		if promise == nil {
 			return transfer.Data{}
 		}
-		d := &mailX11Drag{promise: promise, name: source.Name, report: source.ReportFailure}
+		var data transfer.Data
+		if x.kio != nil {
+			data = x.kio.begin(promise, source.ReportFailure)
+			if len(data.Formats()) == 0 {
+				promise.Release()
+				source.ReportFailure("drag_failed")
+				return data
+			}
+		} else {
+			data = transfer.New(transfer.NewItem(transfer.Bytes(mailXDSFormat, []byte{'F'})))
+		}
+		d := &mailGTKDrag{promise: promise, name: source.Name, report: source.ReportFailure}
 		x.active, started = d, d
 		d.stop = context.AfterFunc(promise.Context, func() {
 			mygo.RunOnMain(func() {
@@ -200,17 +253,17 @@ func (x *mailX11) BindAttachmentDrag(w *mygo.Window, row ui.Element, source mail
 				}
 			})
 		})
-		return transfer.New(transfer.NewItem(transfer.Bytes(mailXDSFormat, []byte{'F'})))
-	}, transfer.DragOptions{Operations: transfer.Copy, Done: func(transfer.Result) {
+		return data
+	}, transfer.DragOptions{Operations: transfer.Copy, Done: func(result transfer.Result) {
 		if started != nil && x.active == started {
-			x.finish()
+			x.finish(result)
 		}
 	}})
 }
 
 // GTK needs the selection reply before its native callback returns. The
 // write runs off-thread while the GLib context dispatches UI/cancel events.
-func (x *mailX11) writeNegotiated(d *mailX11Drag) error {
+func (x *mailGTK) writeNegotiated(d *mailGTKDrag) error {
 	main := x.mainContext()
 	if d.writeDone == nil {
 		path := x.destination(d)
@@ -240,7 +293,7 @@ func (x *mailX11) writeNegotiated(d *mailX11Drag) error {
 	}
 }
 
-func (x *mailX11) destination(d *mailX11Drag) string {
+func (x *mailGTK) destination(d *mailGTKDrag) string {
 	var format, size int32
 	var data *byte
 	ok := x.readProperty(d.gdkWindow, x.xds, x.text, 0, 8192, 0, nil, &format, &size, &data)
@@ -263,7 +316,7 @@ func localMailXDSPath(destination, name string) string {
 	return u.Path
 }
 
-func (x *mailX11) finish() {
+func (x *mailGTK) finish(result transfer.Result) {
 	d := x.active
 	if d == nil {
 		return
@@ -286,5 +339,9 @@ func (x *mailX11) finish() {
 		}
 		x.unref(d.context)
 	}
-	d.promise.Release()
+	if x.kio == nil {
+		d.promise.Release()
+	} else {
+		x.kio.endDrag(d.promise, result)
+	}
 }

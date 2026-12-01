@@ -18,7 +18,13 @@ The [Windows metadata patch](../third_party/patches/mygo-v0.10.0-file-drag-paths
 
 KIO already has a destination-directory protocol for file promises from Ark. Its `DropJob` detects the two formats `application/x-kde-ark-dndextract-service` and `application/x-kde-ark-dndextract-path`, then calls `org.kde.ark.DndExtract.extractSelectedFilesTo` over the local session bus with the drop location. It sends a directory and waits for the method reply. [KIO DropJob source](https://github.com/KDE/kio/blob/be4883bd816fa5737ee8cf5153936a771e8c8270/src/widgets/dropjob.cpp)
 
-A GTK/Wayland adapter can reuse the current native drag hook and expose a one-shot object on the existing GLib session-bus connection. Announce the MIME formats during negotiation. Return the random, per-gesture bus-object path only after the compositor reports an accepted drop, using a fresh native selection response. Require a clean absolute local directory, consume the object once, and reply only after exclusive file creation and close. Unregister the object on completion, cancellation, window close, or an expired delivery window. Keep the Save action available on desktops that have no compatible receiver. Enable the adapter only after Dolphin accepts a real drop, creates the correct file, and leaves the target untouched when the drag is canceled. Receiver interoperability and incoming hover on Wayland still require verification on a live compositor.
+On Wayland, the application offers COPY and exports a short-lived, one-shot destination request on the local session bus. The MIME negotiation exposes the bus name, and a native COPY drop is required before GTK supplies the unlisted object path. The receiver sends a local directory. The adapter uses the same sanitization, exclusive file creation, and numeric suffixes as Save, then returns the actual write result. A canceled or rejected drop expires the offer. Closing waits for any pending filesystem cleanup. The Save action remains available without a compatible drop target.
+
+The protocol tests use a private D-Bus session and synthetic attachments. The compositor and Dolphin or another KIO receiver still need desktop verification. Run the protocol test with:
+
+```sh
+RNPARMOR_TEST_KIO_BUS=1 dbus-run-session -- go test -mod=readonly ./cmd/rnparmor -run '^TestMailKIOBus$'
+```
 
 ## Passphrase input boundary
 

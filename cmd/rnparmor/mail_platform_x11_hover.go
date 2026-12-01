@@ -33,12 +33,12 @@ type mailGTKList struct {
 	next, prev *mailGTKList
 }
 
-type mailX11HoverAdapter struct {
+type mailGTKHoverAdapter struct {
 	window *mygo.Window
-	x11    *mailX11
+	gtk    *mailGTK
 	uri    uintptr
 	hooks  map[uint32]uintptr
-	drag   *mailX11Hover
+	drag   *mailGTKHover
 
 	getTime     func(*mailGValue) uint32
 	getBoxed    func(*mailGValue) uintptr
@@ -49,17 +49,17 @@ type mailX11HoverAdapter struct {
 	dataBytes   func(uintptr) *byte
 }
 
-type mailX11Hover struct {
+type mailGTKHover struct {
 	widget, context uintptr
 	time, request   uint32
 	asked, known    bool
 	paths           []string
 }
 
-func newMailX11Hover(w *mygo.Window, x *mailX11, lib, uri, widgetType uintptr,
+func newMailGTKHover(w *mygo.Window, x *mailGTK, lib, uri, widgetType uintptr,
 	lookup func(string, uintptr) uint32, addHook mailAddSignalHook,
-) *mailX11HoverAdapter {
-	h := &mailX11HoverAdapter{window: w, x11: x, uri: uri, hooks: make(map[uint32]uintptr)}
+) *mailGTKHoverAdapter {
+	h := &mailGTKHoverAdapter{window: w, gtk: x, uri: uri, hooks: make(map[uint32]uintptr)}
 	if uri == 0 || !bindMailGTK(lib, []mailGTKBinding{
 		{&h.getTime, "g_value_get_uint"},
 		{&h.getBoxed, "g_value_get_boxed"},
@@ -106,7 +106,7 @@ func newMailX11Hover(w *mygo.Window, x *mailX11, lib, uri, widgetType uintptr,
 	return h
 }
 
-func (h *mailX11HoverAdapter) motion(widget, ctx uintptr, args []mailGValue) {
+func (h *mailGTKHoverAdapter) motion(widget, ctx uintptr, args []mailGValue) {
 	if ctx == 0 {
 		return
 	}
@@ -117,13 +117,13 @@ func (h *mailX11HoverAdapter) motion(widget, ctx uintptr, args []mailGValue) {
 	h.clear()
 	for target := h.getTargets(ctx); target != nil; target = target.next {
 		if target.data == h.uri {
-			h.drag = &mailX11Hover{widget: widget, context: h.x11.ref(ctx), time: h.getTime(&args[4])}
+			h.drag = &mailGTKHover{widget: widget, context: h.gtk.ref(ctx), time: h.getTime(&args[4])}
 			return
 		}
 	}
 }
 
-func (h *mailX11HoverAdapter) files() ([]string, bool) {
+func (h *mailGTKHoverAdapter) files() ([]string, bool) {
 	d := h.drag
 	if d == nil {
 		return nil, false
@@ -135,7 +135,7 @@ func (h *mailX11HoverAdapter) files() ([]string, bool) {
 	return d.paths, d.known
 }
 
-func (h *mailX11HoverAdapter) receive(widget, ctx uintptr, args []mailGValue) {
+func (h *mailGTKHoverAdapter) receive(widget, ctx uintptr, args []mailGValue) {
 	d := h.drag
 	if d == nil || d.widget != widget || d.context != ctx || !d.asked || d.known ||
 		h.getTime(&args[6]) != d.request {
@@ -155,22 +155,22 @@ func (h *mailX11HoverAdapter) receive(widget, ctx uintptr, args []mailGValue) {
 	h.window.Invalidate()
 }
 
-func (h *mailX11HoverAdapter) leave(_ uintptr, ctx uintptr, _ []mailGValue) {
+func (h *mailGTKHoverAdapter) leave(_ uintptr, ctx uintptr, _ []mailGValue) {
 	if h.drag != nil && h.drag.context == ctx {
 		h.clear()
 	}
 }
 
-func (h *mailX11HoverAdapter) clear() {
+func (h *mailGTKHoverAdapter) clear() {
 	if h.drag != nil {
-		h.x11.unref(h.drag.context)
+		h.gtk.unref(h.drag.context)
 		h.drag = nil
 	}
 }
 
-func (h *mailX11HoverAdapter) close() {
+func (h *mailGTKHoverAdapter) close() {
 	h.clear()
 	for signal, id := range h.hooks {
-		h.x11.removeHook(signal, id)
+		h.gtk.removeHook(signal, id)
 	}
 }
