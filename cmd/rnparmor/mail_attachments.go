@@ -30,6 +30,7 @@ type mailDragSource struct {
 	Name, MediaType string
 	Size            int64
 	Begin           func() *mailFilePromise
+	ReportFailure   func(string)
 }
 
 // Call delivery only after the system has accepted a drop. Native format
@@ -38,6 +39,7 @@ type mailFilePromise struct {
 	Context context.Context
 	mu      sync.Mutex
 	item    mailpgp.Attachment
+	set     *mailAttachmentSet
 	release func()
 }
 
@@ -55,6 +57,29 @@ func (p *mailFilePromise) WriteAtDrop(ctx context.Context, dir string) (string, 
 	}
 	defer dirRoot.Close()
 	return saveMailAttachment(ctx, dirRoot, p.item)
+}
+
+// writeAtExactDrop implements native receivers which have already selected
+// the complete destination name. Only the explicit Save workflow numbers a
+// conflicting filename.
+func (p *mailFilePromise) writeAtExactDrop(ctx context.Context, path string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.release == nil {
+		return context.Canceled
+	}
+	name := filepath.Base(path)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || safeMailName(name) != name {
+		return os.ErrInvalid
+	}
+	ctx, cancel := p.deliveryContext(ctx)
+	defer cancel()
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return writeNewMailFile(ctx, root, name, p.item.Bytes)
 }
 
 func (p *mailFilePromise) WriteContentsAtDrop(ctx context.Context, dst io.Writer) error {
@@ -98,6 +123,7 @@ type mailAttachmentSet struct {
 	mu     sync.Mutex
 	items  []mailpgp.Attachment
 	users  int
+	writes sync.WaitGroup
 }
 
 func newMailAttachmentSet(items []mailpgp.Attachment) *mailAttachmentSet {
@@ -128,6 +154,23 @@ func (a *mailAttachmentSet) retire() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.clearIfRetired()
+}
+
+// Lock Add against retire before Wait begins. A completed writer signals
+// before dispatching its report to the main thread.
+func (a *mailAttachmentSet) beginWrite() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx.Err() != nil {
+		return false
+	}
+	a.writes.Add(1)
+	return true
+}
+
+func (a *mailAttachmentSet) retireAndWait() {
+	a.retire()
+	a.writes.Wait()
 }
 
 func (a *mailAttachmentSet) clearIfRetired() {
@@ -257,21 +300,36 @@ func saveMailAttachment(ctx context.Context, root *os.Root, item mailpgp.Attachm
 		if n > 1 {
 			name = fmt.Sprintf("%s (%d)%s", base, n, ext)
 		}
-		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		err := writeNewMailFile(ctx, root, name, item.Bytes)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
-		err = writeMailBytes(ctx, f, item.Bytes)
-		closeErr := f.Close()
-		if err = errors.Join(err, closeErr); err != nil {
-			return "", errors.Join(err, root.Remove(name))
-		}
 		return name, nil
 	}
 	return "", os.ErrExist
+}
+
+func writeNewMailFile(ctx context.Context, root *os.Root, name string, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := writeMailBytes(ctx, f, data); err != nil {
+		// Empty the open inode before removing the output. If the target
+		// directory becomes non-writable while saving, removing the name
+		// can fail even though the open file can still be truncated.
+		return errors.Join(err, f.Truncate(0), f.Close(), root.Remove(name))
+	}
+	if err := f.Close(); err != nil {
+		return errors.Join(err, root.Remove(name))
+	}
+	return nil
 }
 
 func writeMailBytes(ctx context.Context, dst io.Writer, data []byte) error {
@@ -323,7 +381,14 @@ func (s *uiState) makeMailDragSource(index int, item mailpgp.Attachment) mailDra
 				return nil
 			}
 			m.dragArmed = 0
-			return &mailFilePromise{Context: set.ctx, item: items[index], release: release}
+			m.dragProblem = ""
+			return &mailFilePromise{Context: set.ctx, item: items[index], set: set, release: release}
+		},
+		ReportFailure: func(key string) {
+			if s.mail.attachments == set {
+				s.mail.dragProblem = key
+				s.invalidateAll()
+			}
 		},
 	}
 }
@@ -345,17 +410,23 @@ func (s *uiState) startMailSave(dir string, indices []int) {
 	if m.attachments == nil || m.save != nil {
 		return
 	}
-	items, release := m.attachments.borrow()
+	set := m.attachments
+	items, release := set.borrow()
 	if release == nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(m.attachments.ctx)
+	if !set.beginWrite() {
+		release()
+		return
+	}
+	ctx, cancel := context.WithCancel(set.ctx)
 	job := &mailSaveJob{cancel: cancel, total: len(indices)}
 	m.save, m.saveReport = job, nil
 	go func() {
 		defer cancel()
 		report := saveMailItems(ctx, dir, items, indices, job.advance)
 		release()
+		set.writes.Done()
 		s.mailOnMain(func() {
 			if s.mail.save == job {
 				s.mail.save, s.mail.saveReport = nil, &report

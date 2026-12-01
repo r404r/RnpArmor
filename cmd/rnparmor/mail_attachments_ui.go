@@ -17,6 +17,9 @@ func (s *uiState) viewMailAttachments(c *ui.Context) {
 		if m.platform != nil {
 			ui.Text(c, s.mailText("drag_hint")).FontSize(12).TextColor(t.TextMuted)
 		}
+		if m.dragProblem != "" {
+			ui.Text(c, s.mailText(m.dragProblem)).TextColor(t.Danger)
+		}
 		if len(items) > 1 {
 			s.viewMailAttachmentActions(c, canSave)
 		}

@@ -24,8 +24,7 @@ type mailWorkbench struct {
 	req          mailpgp.Request
 	job          *mailJob
 	prompt       *mailPassphrase
-	pass         string
-	showPass     bool
+	pass         mailPassphraseInput
 	result       mailpgp.Result
 	resultReady  bool
 	problem      string
@@ -41,6 +40,7 @@ type mailWorkbench struct {
 	warnOpen     bool
 	warnAccepted bool
 	afterWarning func()
+	dragProblem  string
 	dragArmed    int // index + 1, for the first drag after the warning
 }
 
@@ -136,7 +136,7 @@ func (s *uiState) mailOnMain(fn func()) {
 
 func (s *uiState) closeMailPrompt(err error) {
 	m := &s.mail
-	m.pass, m.showPass = "", false
+	m.pass.clear()
 	if m.prompt != nil {
 		if m.job != nil {
 			m.job.resume()
@@ -156,7 +156,7 @@ func (s *uiState) resetMail() {
 	}
 	s.closeMailPrompt(context.Canceled)
 	if m.attachments != nil {
-		m.attachments.retire()
+		m.attachments.retireAndWait()
 	}
 	m.result.Clear()
 	m.body.clear()
@@ -191,10 +191,12 @@ func mailFingerprint(v string) string {
 
 func (s *uiState) openMail(paths []string) {
 	if len(paths) != 1 {
+		s.resetMail()
 		s.mail.problem = "one_file"
 		return
 	}
 	if !validMailSelection(paths) {
+		s.resetMail()
 		s.mail.problem = "file_type"
 		return
 	}

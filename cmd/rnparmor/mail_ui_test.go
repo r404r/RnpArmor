@@ -140,16 +140,14 @@ func TestMailPassphraseRetryAndWorkspaceChange(t *testing.T) {
 	if state.mail.prompt == nil || state.mail.prompt.key.PacketID != signer.PacketID {
 		t.Fatal("passphrase request was not displayed")
 	}
-	state.mail.pass = string(expected)
-	state.mail.showPass = true
-	state.mail.prompt.answer([]byte(state.mail.pass), nil)
-	state.closeMailPrompt(nil)
+	state.mail.pass.replace(string(expected))
+	state.submitMailPassphrase(state.mail.prompt)
 	cursor()
 	if !awaitMailValue(t, answered) {
 		t.Fatal("processor did not receive the entered bytes")
 	}
 	cursor()
-	if state.mail.pass != "" || state.mail.showPass || state.mail.problem != "bad_passphrase" ||
+	if state.mail.pass.bytes != nil || state.mail.problem != "bad_passphrase" ||
 		state.mail.resultReady || len(state.mail.body.plain) != 0 {
 		t.Fatal("passphrase or partial body survived the failed attempt")
 	}

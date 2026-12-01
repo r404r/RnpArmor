@@ -76,6 +76,8 @@ func init() {
 		"page":                {"%d of %d", "第 %d 页，共 %d 页", "%d / %d ページ"},
 		"attachments":         {"Attachments", "附件", "添付ファイル"},
 		"drag_hint":           {"Drag to a supported file manager to save a copy.", "可将附件拖到支持此操作的文件管理器以保存副本。", "対応するファイルマネージャーにドラッグすると、コピーを保存できます。"},
+		"drag_failed":         {"Could not deliver the attachment to this folder. Use Save to choose a destination.", "无法将附件交付到此文件夹。请用「保存」选择位置。", "このフォルダーに添付ファイルを渡せませんでした。「保存」から保存先を選んでください。"},
+		"drag_collision":      {"A file with this name already exists. Use Save to keep both files.", "同名文件已存在。可用「保存」保留两个文件。", "同じ名前のファイルが既にあります。「保存」を使うと両方のファイルを保持できます。"},
 		"drag_again":          {"Drag this attachment again to deliver the file.", "请再次拖动此附件以交付文件。", "ファイルを渡すには、この添付ファイルをもう一度ドラッグしてください。"},
 		"select_attachment":   {"Select %s", "选择 %s", "%s を選択"},
 		"save_attachment":     {"Save %s", "保存 %s", "%s を保存"},

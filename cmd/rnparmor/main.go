@@ -66,6 +66,9 @@ type uiState struct {
 	mail          mailWorkbench
 	mailDefaultFP string
 	mailDispatch  func(func())
+	// Mail receives keys only from a successful refresh of the current
+	// workspace generation. Other tabs may keep their last key list.
+	mailKeys []rnp.KeySummary
 
 	fileSrc      string
 	fileDst      string
@@ -382,6 +385,7 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		mygo.App.OnBeforeQuit(st.handleBeforeQuit)
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { st.resetMail() })
 		mygo.App.OnQuitCanceled(st.handleQuitCanceled)
 		if runtime.GOOS == "darwin" {
 			if err := mygo.App.Dock.SetIcon(icons.AppIconPNG); err != nil {
@@ -416,6 +420,7 @@ func main() {
 		st.autoLoadKeyring()
 	})
 	if err := mygo.App.Run(); err != nil {
+		st.resetMail()
 		fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(1)
 	}
@@ -1425,6 +1430,9 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		s.badgesSuspended = false
 		kept := s.selected
 		s.keys = out.keys
+		if s.wsGen == out.wsGen {
+			s.mailKeys = out.keys
+		}
 		if res.hasForceSelect {
 			s.selected = res.forceSelect
 		} else {
@@ -1449,6 +1457,9 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 	}
 	if sameWorkspace(s.workspace, out.workspace) && out.suspendBadges {
 		s.badgesSuspended = true
+		if s.wsGen == out.wsGen {
+			s.mailKeys = nil
+		}
 	}
 	if res.hasSessionLoaded {
 		s.sessionLoaded = res.sessionLoaded
@@ -1767,6 +1778,7 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	changed := s.workspace != dir
 	if changed {
 		s.workspace = dir
+		s.mailKeys = nil
 		s.badgesSuspended = true
 		s.wsGen++
 		s.pickEpoch++

@@ -6,8 +6,8 @@ import "testing"
 
 func TestMailXDSUsesOnlyTheLocalNegotiatedDestination(t *testing.T) {
 	tests := map[string]string{
-		"file:///tmp/selected%20folder/report.txt": "/tmp/selected folder",
-		"file://localhost/tmp/report.txt":          "/tmp",
+		"file:///tmp/selected%20folder/report.txt": "/tmp/selected folder/report.txt",
+		"file://localhost/tmp/report.txt":          "/tmp/report.txt",
 		"report.txt":                               "",
 		"https://example.invalid/report.txt":       "",
 		"file://remote.invalid/tmp/report.txt":     "",
@@ -17,7 +17,7 @@ func TestMailXDSUsesOnlyTheLocalNegotiatedDestination(t *testing.T) {
 		"file:///tmp/other.txt":                    "",
 	}
 	for destination, want := range tests {
-		if got := localMailXDSDirectory(destination, "report.txt"); got != want {
+		if got := localMailXDSPath(destination, "report.txt"); got != want {
 			t.Errorf("%q -> %q, want %q", destination, got, want)
 		}
 	}

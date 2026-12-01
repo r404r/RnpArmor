@@ -142,7 +142,7 @@ func (s *uiState) viewMailDefault(c *ui.Context) {
 	labels := []string{s.mailText("auto")}
 	values := []string{""}
 	current := labels[0]
-	for _, k := range s.keys {
+	for _, k := range s.mailKeys {
 		if k.IsSub {
 			continue
 		}
@@ -161,7 +161,7 @@ func (s *uiState) viewMailDefault(c *ui.Context) {
 		}
 	}
 	if s.mailDefaultFP != "" && current == labels[0] {
-		current = s.mailText("default_unavailable") + " · " + s.mailDefaultFP
+		current = s.mailText("default_unavailable")
 		labels, values = append(labels, current), append(values, s.mailDefaultFP)
 	}
 	ui.Field(c, s.mailText("default_key"), func() {
@@ -504,15 +504,14 @@ func (s *uiState) viewMailDialogs(c *ui.Context) {
 				ui.Text(c, s.mailText("pass_title")).FontSize(18).Bold()
 				ui.Text(c, mailKeyLabel(prompt.key.UserID, mailKeyFingerprint(prompt.key))).Selectable()
 				ui.Field(c, s.mailText("pass_title"), func() {
-					s.passphraseRow(c, &m.pass, &m.showPass, s.tr("placeholder.unlock_pass"))
+					s.viewMailPassphraseField(c, prompt)
 				})
 				ui.Row(c).Gap(8).Children(func() {
 					if rnpButton(c, s.tr("btn.cancel")).Clicked() {
 						open = false
 					}
 					if rnpPrimaryButton(c, s.mailText("unlock")).Clicked() {
-						prompt.answer([]byte(m.pass), nil)
-						s.closeMailPrompt(nil)
+						s.submitMailPassphrase(prompt)
 					}
 				})
 			})
