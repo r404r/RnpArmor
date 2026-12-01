@@ -128,23 +128,27 @@ func mailVerifySummary(m *mailWorkbench) []mailStatus {
 
 func (s *uiState) viewMailResultSummary(c *ui.Context) {
 	m := &s.mail
-	decrypt := func() {
-		s.mailStatusPanel(c, "decryption", func() {
+	decrypt := func() ui.Element {
+		return s.mailStatusPanel(c, "decryption", func() {
 			s.viewMailStatus(c, mailDecryptStatus(m))
 			if mailDecrypted(m) && m.result.UsedKey != nil {
 				key := m.result.UsedKey
 				ui.Text(c, s.mailText("used_key")).FontSize(12).TextColor(c.Theme().TextMuted)
 				if key.UserID != "" {
-					ui.Text(c, key.UserID).Selectable()
+					ui.Text(c, key.UserID).FillWidth().MinWidth(0).Selectable()
 				}
 				if fp := mailKeyFingerprint(*key); fp != "" {
-					ui.Text(c, groupFingerprint(fp)).Selectable()
+					label := "fingerprint"
+					if mailFingerprint(key.PrimaryFingerprint) != "" {
+						label = "primary_fingerprint"
+					}
+					s.viewMailFingerprint(c, label, fp)
 				}
 			}
 		})
 	}
-	verify := func() {
-		s.mailStatusPanel(c, "signature", func() {
+	verify := func() ui.Element {
+		return s.mailStatusPanel(c, "signature", func() {
 			for _, status := range mailVerifySummary(m) {
 				s.viewMailStatus(c, status)
 				if status.key == "verify_missing" {
@@ -158,8 +162,8 @@ func (s *uiState) viewMailResultSummary(c *ui.Context) {
 	width, _ := c.Size()
 	if width >= 740*max(1, c.Preferences().TextScale) {
 		ui.Row(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(decrypt)
-			ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(verify)
+			decrypt().Basis(0).Grow(1).MinWidth(0)
+			verify().Basis(0).Grow(1).MinWidth(0)
 		})
 	} else {
 		decrypt()
@@ -167,9 +171,9 @@ func (s *uiState) viewMailResultSummary(c *ui.Context) {
 	}
 }
 
-func (s *uiState) mailStatusPanel(c *ui.Context, title string, show func()) {
+func (s *uiState) mailStatusPanel(c *ui.Context, title string, show func()) ui.Element {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Grow(1).Gap(4).Padding(10).Radius(7).Border(1, t.Border).
+	return ui.Column(c).FillWidth().Gap(4).Padding(10).Radius(7).Border(1, t.Border).
 		Background(t.SurfaceHover).Children(func() {
 		ui.Text(c, s.mailText(title)).Bold()
 		show()

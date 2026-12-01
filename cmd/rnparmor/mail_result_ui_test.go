@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -91,6 +92,7 @@ func TestMailResultNarrowCopyAndScrollBoundaries(t *testing.T) {
 	state := &uiState{tab: 2, fileOp: studioOpMail, langIdx: LangIndex(LangJA)}
 	m := &state.mail
 	fp := strings.Repeat("01ABCDEF", 8)
+	primary := strings.Repeat("DEADBEEF", 8)
 	m.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
 		return mailpgp.Result{}, errors.New("unexpected test call")
 	}
@@ -98,7 +100,7 @@ func TestMailResultNarrowCopyAndScrollBoundaries(t *testing.T) {
 	m.result = mailpgp.Result{
 		Protection: mailpgp.ProtectionEncryptedSigned,
 		Header:     mailpgp.Header{Subject: strings.Repeat("長い件名 / Long mail subject ", 12), Date: "Tue, 01 Dec 2026 08:15:00 +0800"},
-		UsedKey:    &mailpgp.Key{Fingerprint: fp},
+		UsedKey:    &mailpgp.Key{PrimaryFingerprint: primary},
 		Candidates: []mailpgp.Key{{Fingerprint: fp}},
 		Signatures: []mailpgp.Signature{{Status: mailpgp.SignatureValid, Signer: mailpgp.Key{Fingerprint: fp},
 			CreatedUnix: uint64(time.Date(2026, 12, 1, 0, 15, 0, 0, time.UTC).Unix())}},
@@ -115,7 +117,6 @@ func TestMailResultNarrowCopyAndScrollBoundaries(t *testing.T) {
 		}
 	}
 	tt.SetZoom(1.25)
-	copyButton := state.tr("btn.copy_fingerprint")
 	if slices.Contains(tt.Texts(), state.mailText("retry")) {
 		t.Fatal("successful decryption unexpectedly expanded the retry controls")
 	}
@@ -143,18 +144,91 @@ func TestMailResultNarrowCopyAndScrollBoundaries(t *testing.T) {
 		t.Fatal("the complete fingerprint is not present in the result")
 	}
 
-	// A normal Tab walk brings the copy action into view and Enter invokes it.
-	copied := false
-	for i := 0; i < 24; i++ {
-		tt.Key(0, ui.KeyTab)
-		if tt.Focused(copyButton) {
-			tt.Key(0, ui.KeyEnter)
-			copied = tt.Clipboard() == fp
-			break
+	// A normal Tab walk brings each copy action into view and Enter invokes it.
+	for _, copy := range []struct{ label, value string }{
+		{state.mailText("copy_primary_fingerprint"), primary},
+		{state.tr("btn.copy_fingerprint"), fp},
+	} {
+		for i := 0; i < 24 && !tt.Focused(copy.label); i++ {
+			tt.Key(0, ui.KeyTab)
+		}
+		if !tt.Focused(copy.label) {
+			t.Fatalf("could not reach %q by keyboard", copy.label)
+		}
+		tt.Key(0, ui.KeyEnter)
+		if tt.Clipboard() != copy.value {
+			t.Fatalf("%q did not copy the complete, ungrouped fingerprint", copy.label)
 		}
 	}
-	if !copied {
-		t.Fatal("keyboard could not copy the complete, ungrouped fingerprint")
+}
+
+func TestMailResultPanelsContainWrappedContent(t *testing.T) {
+	state := &uiState{tab: 2, fileOp: studioOpMail}
+	fp := strings.Repeat("01ABCDEF", 8)
+	uid := strings.Repeat("中文 日本語 QA Long UID ", 8) + "<decrypt@example.test>"
+	date := strings.Repeat("01 Dec 2026 00:15:00 ", 9) + "QA-DATE-END"
+	state.mail.resultReady = true
+	state.mail.result = mailpgp.Result{
+		Protection: mailpgp.ProtectionEncryptedSigned,
+		UsedKey:    &mailpgp.Key{PrimaryFingerprint: fp, UserID: uid},
+		Signatures: []mailpgp.Signature{{Status: mailpgp.SignatureValid}},
+		Header: mailpgp.Header{Fields: mailpgp.HeaderFields{
+			From: mailpgp.HeaderField{Value: "Sender <outside@example.test>", Origin: mailpgp.HeaderOriginOuter},
+			To:   mailpgp.HeaderField{Value: "Recipient <covered@example.test>", Origin: mailpgp.HeaderOriginMessage, Covered: true},
+			Date: mailpgp.HeaderField{Value: date, Origin: mailpgp.HeaderOriginOuter},
+		}},
+	}
+
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		state.langIdx = LangIndex(lang)
+		for _, width := range []float32{680, 1120} {
+			for _, zoom := range []float32{1, 1.25, 1.5} {
+				t.Run(fmt.Sprintf("%s/%g/%g", lang, width, zoom), func(t *testing.T) {
+					// Give the viewport enough height to sample the painted card edges.
+					tt := ui.NewTester(state.view, int(width), 1900)
+					tt.SetPreferences(ui.Preferences{HighContrast: zoom > 1, TextScale: 1.15})
+					tt.SetZoom(zoom)
+					find := func(label string) ui.Rect {
+						t.Helper()
+						box, ok := tt.Find(label)
+						if !ok || box.W <= 0 || box.H <= 0 {
+							t.Fatalf("no painted box for %q: %+v", label, box)
+						}
+						return box
+					}
+					checkCard := func(title string, content ui.Rect) {
+						t.Helper()
+						heading := find(state.mailText(title))
+						// Sample the inner left padding along the height of the text.
+						// AX/text box bounds alone still report content painted outside a card.
+						x := int(heading.X - 4*zoom)
+						start := int(heading.Y + heading.H/2)
+						end := int(content.Y + content.H + 3*zoom)
+						frame := tt.Image()
+						if x < 0 || start < 0 || end >= frame.Bounds().Dy() || end <= start ||
+							content.X < heading.X-1 || content.X+content.W > width-10*zoom {
+							t.Fatalf("%s: content %+v outside the visible area of heading %+v", title, content, heading)
+						}
+						background := frame.RGBAAt(x, start)
+						for y := start + 1; y <= end; y++ {
+							if frame.RGBAAt(x, y) != background {
+								t.Fatalf("%s: card ends at y=%d before content and padding at y=%d", title, y, end)
+							}
+						}
+					}
+					decrypt := find(state.mailText("decryption"))
+					verify := find(state.mailText("signature"))
+					used := find(groupFingerprint(fp))
+					if verify.Y > decrypt.Y && used.Y+used.H >= verify.Y-8*zoom {
+						t.Errorf("decryption fingerprint overlaps verification: %+v, %+v", used, verify)
+					}
+					checkCard("decryption", find(uid))
+					checkCard("decryption", used)
+					checkCard("header.outside", find("Sender <outside@example.test>"))
+					checkCard("header.outside", find(date))
+				})
+			}
+		}
 	}
 }
 
