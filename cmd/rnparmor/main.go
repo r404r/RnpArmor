@@ -129,6 +129,7 @@ type uiState struct {
 	keyFilter     int
 	keyIDMode     int
 	keySearch     string
+	keySearchFold keySearchFold
 	keySplitPct   float32
 	keyTable      ui.ListState
 	keySel        int
@@ -857,13 +858,7 @@ func (s *uiState) view(c *ui.Context) {
 				ui.Text(c, s.tr("title.app")).FontSize(24).Bold()
 			}
 			prevTab := s.tab
-			ui.Tabs(c, &s.tab,
-				s.tr("tab.keys"),
-				s.tr("tab.text"),
-				s.tr("tab.file"),
-				s.tr("tab.packet"),
-				s.tr("tab.portable"),
-			).Value("workspaces")
+			s.viewWorkspaceTabs(c)
 			if s.tab != prevTab {
 				s.applyMainMenu()
 			}

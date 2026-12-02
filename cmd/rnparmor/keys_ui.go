@@ -57,18 +57,19 @@ func (s *uiState) viewKeys(c *ui.Context) {
 			})
 			s.workspaceChooser(c)
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Segmented(c, &s.keyFilter, s.tr("seg.all"), s.tr("seg.mine"), s.tr("seg.public"))
+		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+			s.viewKeyScope(c)
 			ui.Segmented(c, &s.keyIDMode, s.tr("seg.id16"), s.tr("seg.fp40"))
-			ui.SearchField(c, &s.keySearch).Placeholder(s.tr("placeholder.search")).Grow(1)
+			ui.SearchField(c, &s.keySearch).Placeholder(s.tr("placeholder.search")).Grow(1).MinWidth(225)
 		})
 
 		primaries := filterPrimaryKeys(s.keys, s.keyFilter, s.keySearch)
 		if s.keyTable.Sort != nil {
 			sortKeyRows(primaries, *s.keyTable.Sort, s.keyIDMode)
 		}
-		rows := buildKeyTableRows(primaries, s.collapsedKeys)
-		s.bindKeyTable(rows)
+		collapsed := s.effectiveKeyFolds(primaries)
+		rows := buildKeyTableRows(primaries, collapsed)
+		s.bindKeyTable(rows, collapsed)
 		detailIdx := -1
 		for i := range primaries {
 			if s.selected != "" && primaries[i].Fingerprint == s.selected {
@@ -81,8 +82,9 @@ func (s *uiState) viewKeys(c *ui.Context) {
 		if s.keyFilter == keyFilterMine && s.keyIDMode == keyIDModeShort {
 			statusWidth = 86 // Room for the bold status and selection edge.
 		}
+		typeWidth := float32(120) + max(0, c.Preferences().TextScale-1)*64
 		cols := []ui.TableColumn{
-			{Title: s.tr("col.type"), ID: "type", Width: 120, MinWidth: 100, Sortable: true},
+			{Title: s.tr("col.type"), ID: "type", Width: typeWidth, MinWidth: 100, Sortable: true},
 			{Title: s.tr("col.name"), ID: "name", Width: 170, MinWidth: 120, Sortable: true},
 			{Title: s.tr(titleKey), ID: "id", Width: idWidth, MinWidth: 120, Sortable: true},
 			{Title: s.tr("col.algorithm"), ID: "alg", Width: 110, MinWidth: 96, Sortable: true},
@@ -97,7 +99,7 @@ func (s *uiState) viewKeys(c *ui.Context) {
 					}
 					ui.Text(c, s.tr(key)).TextColor(t.TextMuted).Padding(8, 0, 8, 0)
 				}
-				s.viewKeyTable(c, cols, rows)
+				s.viewKeyTable(c, cols, rows, collapsed)
 			})
 		}, func() {
 			rnpCard(c).Fill().Children(func() {
@@ -648,13 +650,16 @@ func (s *uiState) ensureKeyTable() {
 	}
 }
 
-func (s *uiState) bindKeyTable(rows []keyTableRow) {
+func (s *uiState) bindKeyTable(rows []keyTableRow, collapsed map[string]bool) {
 	s.ensureKeyTable()
+	if keyCollapsed(collapsed, s.selected) {
+		s.selectedSubkey = ""
+	}
 	sort := ui.SortOrder{}
 	if s.keyTable.Sort != nil {
 		sort = *s.keyTable.Sort
 	}
-	sig := fmt.Sprintf("%d\x00%s\x00%s\x00%t\x00%s", s.keyFilter, s.keySearch, sort.Column, sort.Descending, collapseSig(s.collapsedKeys))
+	sig := fmt.Sprintf("%d\x00%s\x00%s\x00%t\x00%s", s.keyFilter, s.keySearch, sort.Column, sort.Descending, collapseSig(collapsed))
 	picked := -1
 	if s.keyTable.Selected != nil {
 		picked = *s.keyTable.Selected
@@ -957,7 +962,7 @@ func isPrimaryRow(k rnp.KeySummary) bool {
 }
 
 func filterPrimaryKeys(keys []rnp.KeySummary, filter int, query string) []rnp.KeySummary {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := normalizeKeyQuery(query)
 	out := make([]rnp.KeySummary, 0, len(keys))
 	for _, k := range keys {
 		if !isPrimaryRow(k) {
@@ -982,9 +987,14 @@ func filterPrimaryKeys(keys []rnp.KeySummary, filter int, query string) []rnp.Ke
 }
 
 func keyMatchesQuery(k rnp.KeySummary, q string) bool {
-	if keyBlobMatch(k, q) {
-		return true
-	}
+	return keyBlobMatch(k, q) || keySubkeyMatchesQuery(k, q)
+}
+
+func normalizeKeyQuery(query string) string {
+	return strings.ToLower(strings.TrimSpace(query))
+}
+
+func keySubkeyMatchesQuery(k rnp.KeySummary, q string) bool {
 	for i := range k.Subkeys {
 		if keyBlobMatch(k.Subkeys[i], q) {
 			return true
