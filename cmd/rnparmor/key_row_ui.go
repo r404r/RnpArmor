@@ -71,7 +71,7 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 		cell.Children(func() {
 			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 		})
-	}).Height(500)
+	}).Grow(1).MinHeight(0)
 	// The native cells cover the complete table even when the split pane
 	// is wider than the columns. The split pane itself keeps its width.
 	// Full fingerprints stay capped only for My Keys, as before.
@@ -163,7 +163,7 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 	switch col {
 	case 0:
 		if item.Sub {
-			ui.Text(c, subkeyTypeText(s.lang()))
+			keyTableLabel(c, subkeyTypeText(s.lang()))
 			return
 		}
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -174,25 +174,33 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 			if k.HasSecret {
 				badge = "badge.secret"
 			}
-			label := ui.Text(c, s.tr(badge))
+			label := keyTableLabel(c, s.tr(badge))
 			if style.grouped {
 				label.Bold()
 			}
 		})
 	case 1:
 		if item.Sub {
-			ui.Text(c, subkeyUsageText(s.lang(), k))
+			keyTableLabel(c, subkeyUsageText(s.lang(), k))
 			return
 		}
 		ui.Text(c, k.PrimaryUID).SingleLine()
 	case 2:
-		ui.Text(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
+		keyTableLabel(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
 	case 3:
-		ui.Text(c, k.Algorithm)
+		keyTableLabel(c, k.Algorithm)
 	default:
-		label := ui.Text(c, s.tr("badge."+status))
+		label := keyTableLabel(c, s.tr("badge."+status))
 		if style.invalid {
 			label.Bold()
 		}
 	}
+}
+
+func keyTableLabel(c *ui.Context, text string) ui.Element {
+	label := ui.Text(c, text)
+	if c.Preferences().TextScale > 1.25 {
+		label.SingleLine()
+	}
+	return label
 }

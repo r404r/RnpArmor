@@ -27,9 +27,9 @@ func (s *uiState) flushPendingToasts(c *ui.Context) {
 	}
 }
 
-func (s *uiState) viewStatusBar(c *ui.Context) {
+func (s *uiState) viewStatusBar(c *ui.Context) ui.Element {
 	t := c.Theme()
-	ui.Row(c).Shrink(0).Padding(6, 12).Gap(12).AlignItems(ui.Center).
+	return ui.Row(c).Shrink(0).Padding(6, 12).Gap(12).AlignItems(ui.Center).
 		Background(ui.RGBA(255, 255, 255, 0.82)).
 		BorderWidth(1, 0, 0, 0).BorderColor(ui.Hex("#d8dfe9")).
 		Role(ui.RoleStatus).Children(func() {

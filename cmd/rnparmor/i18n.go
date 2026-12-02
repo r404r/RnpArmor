@@ -819,6 +819,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "+ 新建密钥",
 		LangJA: "+ 新しい鍵",
 	},
+	"btn.more_key_actions": {
+		LangEN: "More actions",
+		LangZH: "更多操作",
+		LangJA: "その他の操作",
+	},
 	"btn.import_file": {
 		LangEN: "Import File...",
 		LangZH: "导入文件...",
