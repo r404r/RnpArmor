@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
@@ -229,21 +230,21 @@ func CommitDecrypt(dst string, data []byte) error {
 		return err
 	}
 	if err := st.Publish(); err != nil {
-		st.Abort()
+		if aerr := st.Abort(); aerr != nil {
+			return fmt.Errorf("%w; cleanup: %v", err, aerr)
+		}
 		return err
 	}
 	return nil
 }
 
 // DecryptStage is a temp file in the destination directory.
-// Publish takes the destination name only when it is still absent.
-// Abort removes the temp file through the directory handle captured at
-// stage time, so a later rename of that directory still drops the plaintext.
+// Create, exclusive rename, and cleanup all use the directory handle
+// captured at stage time. A later path does not name that directory.
 // Data is not logged.
 type DecryptStage struct {
-	tmp       string
-	dst       string
 	leaf      string
+	destLeaf  string
 	dir       *os.File
 	held      *os.File
 	dirID     FileID
@@ -267,25 +268,25 @@ func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
 	if !filepath.IsAbs(dst) {
 		return nil, fmt.Errorf("%w: %s", ErrRelative, dst)
 	}
+	destLeaf := filepath.Base(dst)
+	if destLeaf == "" || destLeaf == "." || destLeaf == ".." || strings.ContainsAny(destLeaf, `/\`) {
+		return nil, fmt.Errorf("%w: %s", ErrRelative, dst)
+	}
 	if _, err := os.Lstat(dst); err == nil {
-		return nil, fmt.Errorf("%w: %s", ErrExists, filepath.Base(dst))
+		return nil, fmt.Errorf("%w: %s", ErrExists, destLeaf)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	dirPath := filepath.Dir(dst)
-	dir, dirID, err := openDirectory(dirPath)
+	dir, dirID, err := openStageDirectory(filepath.Dir(dst))
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.CreateTemp(dirPath, ".rnparmor-*")
+	f, leaf, err := createStaged(dir)
 	if err != nil {
 		dir.Close()
 		return nil, err
 	}
-	st := &DecryptStage{
-		tmp: f.Name(), dst: dst, leaf: filepath.Base(f.Name()),
-		dir: dir, dirID: dirID,
-	}
+	st := &DecryptStage{leaf: leaf, destLeaf: destLeaf, dir: dir, dirID: dirID}
 	fileOpen := true
 	ok := false
 	defer func() {
@@ -295,7 +296,7 @@ func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
 		if fileOpen && st.held == nil {
 			f.Close()
 		}
-		st.Abort()
+		_ = st.Abort()
 	}()
 	if err := f.Chmod(0o600); err != nil {
 		return nil, err
@@ -316,23 +317,21 @@ func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
 	return st, nil
 }
 
-// Publish moves the temp file onto dst. A second call is an error.
-// An open temp handle is closed first so the exclusive rename can proceed.
+// Publish moves the temp file onto the destination name. A second call is
+// an error. The rename uses the directory handle from StageDecrypt.
 func (st *DecryptStage) Publish() error {
-	if st == nil || st.tmp == "" || st.published {
+	if st == nil || st.leaf == "" || st.dir == nil || st.published {
 		return errors.New("decrypt output is not staged")
 	}
-	if st.held != nil {
-		if err := st.held.Close(); err != nil {
-			return err
-		}
-		st.held = nil
-	}
-	if err := publishDecrypt(st.tmp, st.dst); err != nil {
+	if err := publishStaged(st.dir, st.held, st.leaf, st.destLeaf); err != nil {
 		return err
 	}
 	st.published = true
-	st.tmp = ""
+	st.leaf = ""
+	if st.held != nil {
+		_ = st.held.Close()
+		st.held = nil
+	}
 	if st.dir != nil {
 		_ = st.dir.Sync()
 		st.dir.Close()
@@ -342,28 +341,32 @@ func (st *DecryptStage) Publish() error {
 }
 
 // Abort removes the temp file. It does nothing after a successful Publish.
-// The directory handle from StageDecrypt is used, so renaming that
-// directory does not leave the staged plaintext behind.
-func (st *DecryptStage) Abort() {
+// Cleanup uses the held file and the directory handle only. A path delete
+// is not used, so a directory that later reuses the old path is left alone.
+// A cleanup failure is returned.
+func (st *DecryptStage) Abort() error {
 	if st == nil || st.published {
-		return
+		return nil
 	}
+	var err error
 	if st.held != nil {
-		_ = deleteHeld(st.held)
-		st.held.Close()
+		if derr := deleteHeld(st.held); derr != nil {
+			err = derr
+		}
+		_ = st.held.Close()
 		st.held = nil
 	}
 	if st.dir != nil && st.leaf != "" {
-		_ = unlinkLeaf(st.dir, st.leaf)
+		if uerr := unlinkLeaf(st.dir, st.leaf); uerr != nil && err == nil {
+			err = uerr
+		}
 	}
-	if st.tmp != "" {
-		os.Remove(st.tmp)
-		st.tmp = ""
-	}
+	st.leaf = ""
 	if st.dir != nil {
-		st.dir.Close()
+		_ = st.dir.Close()
 		st.dir = nil
 	}
+	return err
 }
 
 func commitWith(dst string, data []byte, mode os.FileMode, pub func(tmp, dst string) error) error {

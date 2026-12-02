@@ -19,8 +19,6 @@ import (
 	"github.com/r404r/RnpArmor/internal/rnp"
 )
 
-const decryptShotDir = "/data/OpenBot/Shared/RnpArmor/out/feat-studio-decrypt-key-selection"
-
 func decPair(pair string, n int) string { return strings.Repeat(pair, n) }
 
 func decSecretKey(name, pair string, sub bool) rnp.KeySummary {
@@ -85,10 +83,14 @@ func renderDecrypt(s *uiState, w, h int) *ui.Tester {
 
 func saveDecryptShot(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
-	if err := os.MkdirAll(decryptShotDir, 0o755); err != nil {
+	dir := t.TempDir()
+	if explicit := os.Getenv("RNPARMOR_DECRYPT_SHOTS"); explicit != "" {
+		dir = explicit
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Create(filepath.Join(decryptShotDir, name))
+	f, err := os.Create(filepath.Join(dir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +264,8 @@ func TestDecryptPasswordSwitchClearsUnused(t *testing.T) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		t.Fatal(err)
 	}
-	s.textDecryptPass = string(raw[:])
-	s.textDec.unlockPass = string(raw[:])
+	s.textDecryptPass.replace(string(raw[:]))
+	s.textDec.unlockPass.replace(string(raw[:]))
 	tt.Frame()
 	if s.textDec.method != decMethodPrivate {
 		t.Fatal("mixed input did not stay on the private key")
@@ -271,13 +273,13 @@ func TestDecryptPasswordSwitchClearsUnused(t *testing.T) {
 	if err := tt.Click(s.tr("mode.decrypt_message")); err != nil {
 		t.Fatal(err)
 	}
-	if s.textDec.method != decMethodMessage || s.textDec.unlockPass != "" {
+	if s.textDec.method != decMethodMessage || !s.textDec.unlockPass.blank() {
 		t.Fatal("switching to the message password kept the key passphrase")
 	}
 	if err := tt.Click(s.tr("mode.decrypt_private")); err != nil {
 		t.Fatal(err)
 	}
-	if s.textDecryptPass != "" {
+	if !s.textDecryptPass.blank() {
 		t.Fatal("switching back to the private key kept the message password")
 	}
 }
@@ -361,10 +363,10 @@ func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		t.Fatal(err)
 	}
-	s.textDecryptPass = string(raw[:])
+	s.textDecryptPass.replace(string(raw[:]))
 	s.textDecryptInput = "OTHER-LABEL"
 	s.syncTextDecrypt()
-	if s.textOutput != "" || s.textDec.result.kind != "" || s.textDecryptPass != "" {
+	if s.textOutput != "" || s.textDec.result.kind != "" || !s.textDecryptPass.blank() {
 		t.Fatal("editing the input kept the old result or password")
 	}
 
@@ -534,8 +536,15 @@ func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
 	}
 	fileUI.fileDec.epoch++
 	fileUI.finishDecrypt(pre, done)
-	if !strings.Contains(fileUI.fileOutput, done.published) {
+	if !fileUI.fileDec.committed || fileUI.fileDec.receipt != done.published || !strings.Contains(fileUI.fileOutput, done.published) {
 		t.Fatal("cancel after publish dropped the receipt")
+	}
+	fileUI.cancelDecrypt(true)
+	if !fileUI.fileDec.committed || fileUI.fileDec.canceled || fileUI.fileDec.receipt != done.published || !strings.Contains(fileUI.fileOutput, done.published) {
+		t.Fatal("cancel after commit replaced the success receipt")
+	}
+	if strings.Contains(fileUI.fileOutput, fileUI.tr("status.decrypt_canceled")) {
+		t.Fatal("success receipt also said canceled")
 	}
 	got, err = os.ReadFile(done.published)
 	if err != nil || string(got) != "synthetic-body" {
@@ -558,9 +567,11 @@ func TestDecryptUnlockCancel(t *testing.T) {
 	if !found || !ok.Disabled || !tt.HasText(s.tr("label.unlock_sub")) {
 		t.Fatal("empty unlock passphrase was acceptable")
 	}
+	s.decryptFocus = "unlock-pass"
+	tt.Frame()
 	focused := false
 	for _, item := range tt.AccessAll() {
-		if item.Password && item.Focused {
+		if item.Focused && item.Role == ui.RoleTextField {
 			focused = true
 		}
 	}
@@ -571,8 +582,14 @@ func TestDecryptUnlockCancel(t *testing.T) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		t.Fatal(err)
 	}
-	s.textDec.unlockPass = string(raw[:])
+	secret := string(raw[:])
+	s.textDec.unlockPass.replace(secret)
 	tt.Frame()
+	for _, item := range tt.AccessAll() {
+		if strings.Contains(item.Value, secret) || strings.Contains(item.Name, secret) {
+			t.Fatal("unlock field exposed the passphrase")
+		}
+	}
 	ok, found = accessExact(tt, s.tr("btn.ok"))
 	if !found || ok.Disabled {
 		t.Fatal("unlock OK stayed disabled after a passphrase")
@@ -580,7 +597,7 @@ func TestDecryptUnlockCancel(t *testing.T) {
 	if err := tt.Click(s.tr("btn.cancel")); err != nil {
 		t.Fatal(err)
 	}
-	if s.textDec.unlock || s.textDec.unlockPass != "" || !s.textDec.canceled {
+	if s.textDec.unlock || !s.textDec.unlockPass.blank() || !s.textDec.canceled {
 		t.Fatal("unlock cancel kept the passphrase")
 	}
 }
@@ -702,9 +719,12 @@ func TestDecryptSubmitLive(t *testing.T) {
 	s.textDec.chosenFP = strings.ToUpper(beta.Fingerprint)
 	s.textDec.mismatch = false
 	s.textOutput = ""
+	if s.decryptCanRun(false) || !knownKeyMismatch(&s.textDec, s.decryptMatches(&s.textDec)) {
+		t.Fatal("named mismatch was still allowed to decrypt")
+	}
 	s.submitDecrypt(false, decActDecrypt)
-	if s.textOutput != "" || !s.textDec.mismatch || !strings.EqualFold(s.textDec.chosenFP, beta.Fingerprint) {
-		t.Fatalf("wrong key switched or published out=%d mismatch=%v", len(s.textOutput), s.textDec.mismatch)
+	if s.textOutput != "" || !strings.EqualFold(s.textDec.chosenFP, beta.Fingerprint) || s.textDec.method != decMethodPrivate {
+		t.Fatalf("wrong key switched or published out=%d method=%d", len(s.textOutput), s.textDec.method)
 	}
 	_ = other
 
@@ -729,9 +749,9 @@ func TestDecryptSubmitLive(t *testing.T) {
 		t.Fatalf("password class %v skesk %d", passUI.textDec.insp.Class, passUI.textDec.insp.SKESK)
 	}
 	passUI.textDec.method = decMethodMessage
-	passUI.textDecryptPass = msgPass
+	passUI.textDecryptPass.replace(msgPass)
 	passUI.submitDecrypt(false, decActDecrypt)
-	if passUI.textOutput != plain || passUI.textDec.result.kind != "pass" || passUI.textDecryptPass != "" {
+	if passUI.textOutput != plain || passUI.textDec.result.kind != "pass" || !passUI.textDecryptPass.blank() {
 		t.Fatalf("password decrypt kind=%s err=%s out=%d", passUI.textDec.result.kind, passUI.textFormErr, len(passUI.textOutput))
 	}
 
@@ -788,4 +808,199 @@ func waitDecryptReady(t *testing.T, s *uiState, file bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("decrypt inspect did not finish")
+}
+
+func TestDecryptNamedMismatchDisablesFirstClick(t *testing.T) {
+	s := newDecryptStudio(LangZH, 1)
+	alpha, beta, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-NAMED", rnp.Inspection{
+		Class: rnp.ClassEncrypted, NamedKeyIDs: []string{alpha.Subkeys[0].KeyID},
+	})
+	s.textDec.mode = decModeSpecify
+	s.textDec.chosenFP = beta.Fingerprint
+	tt := renderDecrypt(s, 1120, 780)
+	if !tt.HasText(s.tr("note.decrypt_mismatch")) {
+		t.Fatal("known mismatch waited for a click")
+	}
+	btn, found := accessExact(tt, s.tr("btn.decrypt_text"))
+	if !found || !btn.Disabled || s.decryptCanRun(false) {
+		t.Fatal("known mismatch left decrypt enabled")
+	}
+	plantTextDecrypt(s, "SYNTHETIC-HIDDEN", rnp.Inspection{
+		Class: rnp.ClassEncrypted, Anonymous: 1,
+	})
+	s.textDec.mode = decModeSpecify
+	s.textDec.chosenFP = alpha.Fingerprint
+	tt.Frame()
+	if tt.HasText(s.tr("note.decrypt_mismatch")) || !s.decryptCanRun(false) {
+		t.Fatal("hidden recipient was treated as a known mismatch")
+	}
+}
+
+func TestDecryptLeaveClearsPlaintext(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	s.textOutput = "synthetic-body"
+	s.textDec.result.kind = "key"
+	s.textDec.committed = true
+	s.textDec.receipt = "kept"
+	s.textOp = studioOpSign
+	s.noteTextOpChanged()
+	if s.textOutput != "" || s.textDec.result.kind != "" || s.textDec.committed || s.textDec.receipt != "" {
+		t.Fatal("leaving decrypt restored the plaintext")
+	}
+	s.textOp = studioOpDecrypt
+	s.textOutput = "synthetic-body"
+	s.noteTextOpChanged()
+	if s.textOutput != "synthetic-body" {
+		t.Fatal("staying on decrypt cleared the result")
+	}
+}
+
+func TestDecryptMessagePlaceholder(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		s := newDecryptStudio(lang, 1)
+		plantTextDecrypt(s, "SYNTHETIC-PASS", rnp.Inspection{Class: rnp.ClassEncrypted, SKESK: 1})
+		tt := renderDecrypt(s, 680, 780)
+		if !tt.HasText(s.tr("placeholder.decrypt_message")) || tt.HasText(s.tr("placeholder.unlock_pass")) {
+			t.Fatalf("%v message field reused the key passphrase placeholder", lang)
+		}
+	}
+}
+
+func TestDecryptFailureClearsCredentials(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	plantTextDecrypt(s, "SYNTHETIC-LABEL", rnp.Inspection{Class: rnp.ClassEncrypted, SKESK: 1})
+	s.textDec.epoch = 4
+	s.textDec.inputID = decryptInputKey(s.textDecryptInput)
+	secret := "synthetic-field"
+	s.textDecryptPass.replace(secret)
+	s.textDec.unlockPass.replace(secret)
+	s.textDec.unlock = true
+	s.textDec.unlockFP = "FINGER"
+	s.finishDecrypt(decryptJob{epoch: 4, inputID: s.textDec.inputID, lang: s.langIdx}, decryptDone{err: rnp.ErrDecryptMismatch})
+	if !s.textDecryptPass.blank() || !s.textDec.unlockPass.blank() || s.textDec.unlock || s.textOutput != "" {
+		t.Fatal("mismatch kept a credential or plaintext")
+	}
+	s.textDecryptPass.replace(secret)
+	method := s.textDec.method
+	s.textDec.mismatch = true
+	s.finishDecrypt(decryptJob{epoch: 4, inputID: s.textDec.inputID, lang: s.langIdx}, decryptDone{err: rnp.ErrDecryptIntegrity})
+	if !s.textDecryptPass.blank() || s.textOutput != "" || s.textFormErr != s.tr("err.decrypt_integrity") || s.textDec.method != method || s.textDec.mismatch {
+		t.Fatal("integrity failure was classified as a password or key error")
+	}
+	s.textDec.method = decMethodMessage
+	s.textDecryptPass.replace(secret)
+	s.finishDecrypt(decryptJob{epoch: 4, inputID: s.textDec.inputID, lang: s.langIdx, method: decMethodMessage}, decryptDone{err: rnp.ErrDecryptUndetermined})
+	if !s.textDecryptPass.blank() || !s.textDec.mismatch || s.textFormErr != s.tr("note.decrypt_undetermined") {
+		t.Fatal("undetermined failure left the method or the password")
+	}
+	s.textDec.method = decMethodMessage
+	s.textDecryptPass.replace(secret)
+	s.finishDecrypt(decryptJob{epoch: 4, inputID: s.textDec.inputID, lang: s.langIdx}, decryptDone{err: rnp.ErrMessagePassword})
+	if !s.textDecryptPass.blank() || s.textFormErr != s.tr("err.decrypt_message_pass") || s.textDec.method != decMethodMessage {
+		t.Fatal("message password failure changed method or kept the field")
+	}
+	s.textDec.unlockFP = "FINGER"
+	s.textDec.unlockSub = true
+	s.textDec.unlockPass.replace(secret)
+	s.finishDecrypt(decryptJob{epoch: 4, inputID: s.textDec.inputID, lang: s.langIdx}, decryptDone{badPass: true})
+	if !s.textDec.unlock || !s.textDec.unlockBad || s.textDec.unlockFP != "FINGER" || !s.textDec.unlockPass.blank() || !s.textDecryptPass.blank() {
+		t.Fatal("rejected key passphrase kept the field or dropped the key")
+	}
+}
+
+func TestDecryptPickerGenerationClearsReceipt(t *testing.T) {
+	s := newDecryptStudio(LangEN, 2)
+	s.fileOp = studioOpDecrypt
+	s.fileDst = "/demo/old-out.bin"
+	s.fileDec.receipt = s.fileDst
+	s.fileDec.committed = true
+	s.fileOutput = "receipt " + s.fileDst
+	s.fileDec.epoch = 7
+	ws, pick, op := s.capturePathPick()
+	s.fileDec.epoch++
+	s.applyPickedPath(&s.fileDst, "/demo/new-out.bin", ws, pick, op)
+	if s.fileDst != "/demo/old-out.bin" || s.fileDec.receipt == "" {
+		t.Fatal("stale picker return changed the destination")
+	}
+	s.wsGen++
+	s.applyPickedPath(&s.fileDst, "/demo/other-out.bin", ws, pick, s.fileDec.epoch)
+	if s.fileDst != "/demo/old-out.bin" {
+		t.Fatal("stale workspace return changed the destination")
+	}
+	s.wsGen = ws
+	s.applyPickedPath(&s.fileDst, "/demo/new-out.bin", ws, pick, s.fileDec.epoch)
+	if s.fileDst != "/demo/new-out.bin" || s.fileDec.receipt != "" || s.fileDec.committed || s.fileOutput != "" {
+		t.Fatal("picker destination kept the old receipt")
+	}
+}
+
+func TestDecryptPostStageRewrite(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "out.bin")
+	body := []byte("synthetic-input")
+	if err := os.WriteFile(src, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, id, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirID, err := rnp.DirectoryID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileUI := &uiState{fileSrc: src, fileDst: dst}
+	fileUI.fileDec.epoch = 1
+	fileUI.fileDec.inputID = src
+	job := decryptJob{
+		file: true, act: decActDecrypt, epoch: 1, inputID: src,
+		srcPath: src, dest: dst, srcDigest: sha256.Sum256(data), srcID: id, hasSrc: true,
+		dirID: dirID, hasDir: true,
+	}
+	decryptBeforePublishLock = func() {
+		f, err := os.OpenFile(src, os.O_WRONLY|os.O_TRUNC, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = f.Write([]byte("changed-after-stage"))
+		_ = f.Close()
+	}
+	t.Cleanup(func() { decryptBeforePublishLock = nil })
+	done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, errDecryptStale) {
+		t.Fatalf("post-stage rewrite %v", done.err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("post-stage rewrite published plaintext")
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, ".rnparmor-*"))
+	if len(matches) != 0 {
+		t.Fatalf("temp left %v", matches)
+	}
+}
+
+func TestExtractFailureIsVisible(t *testing.T) {
+	s := newDecryptStudio(LangEN, 2)
+	s.fileDst = "/demo/synthetic-out.bin"
+	plantFileDecrypt(s, "/demo/synthetic-clear.asc", rnp.Inspection{Class: rnp.ClassClearSigned})
+	s.fileFormErr = "synthetic extract failed"
+	tt := renderDecrypt(s, 1120, 780)
+	if !tt.HasText("synthetic extract failed") || !tt.HasText(s.tr("note.extract_unverified")) {
+		t.Fatal("extract failure was not shown")
+	}
+}
+
+func TestFormatVerifyMissingSigner(t *testing.T) {
+	in := actionInput{langIdx: LangIndex(LangEN)}
+	missing := formatVerify(in, rnp.VerifyResult{Status: 0x12000005})
+	if !strings.Contains(missing, "[Signer key: MISSING]") || strings.Contains(missing, "[Math: INVALID]") {
+		t.Fatal(missing)
+	}
+	bad := formatVerify(in, rnp.VerifyResult{Status: 0x12000002})
+	if !strings.Contains(bad, "[Math: INVALID]") || strings.Contains(bad, "MISSING") {
+		t.Fatal(bad)
+	}
 }

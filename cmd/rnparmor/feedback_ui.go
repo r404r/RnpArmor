@@ -257,13 +257,19 @@ func (s *uiState) childOwnsError(title string) bool {
 func (s *uiState) safeNotice(msg string) string {
 	for _, sec := range []string{
 		s.passphrase, s.pendingOpPass, s.opPass, s.newKeyPass, s.newKeyPass2, s.encPassword, s.encPassword2,
-		s.fileEncPassword, s.fileEncPassword2, s.textDecryptPass, s.textSignPass,
-		s.fileDecryptPass, s.fileSignPass, s.subPass, s.expiryPass, s.revokePass, s.certPass,
+		s.fileEncPassword, s.fileEncPassword2, s.textSignPass,
+		s.fileSignPass, s.subPass, s.expiryPass, s.revokePass, s.certPass,
 	} {
 		if len(sec) < 4 {
 			continue
 		}
 		msg = strings.ReplaceAll(msg, sec, "••••")
+	}
+	for _, field := range []*mailPassphraseInput{&s.textDecryptPass, &s.fileDecryptPass, &s.textDec.unlockPass, &s.fileDec.unlockPass} {
+		if len(field.bytes) < 4 {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, string(field.bytes), "••••")
 	}
 	if strings.Contains(msg, "BEGIN PGP PRIVATE") || strings.Contains(msg, "BEGIN PGP SECRET") {
 		return s.tr("alert.redacted")

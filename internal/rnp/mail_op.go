@@ -101,6 +101,12 @@ func (s *Session) MailSecretBytes(ctx context.Context, fp string) ([]byte, error
 	return s.exportKeyBinaryFlags(ctx, fp, keyExportSecret|keyExportSubkeys)
 }
 
+// MailSecretOne exports one secret key and not its sibling subkeys.
+// An explicit decrypt choice uses this so librnp cannot try another subkey.
+func (s *Session) MailSecretOne(ctx context.Context, fp string) ([]byte, error) {
+	return s.exportKeyBinaryFlags(ctx, fp, keyExportSecret)
+}
+
 // MailEncrypt encrypts with the mail output cap. It does not change EncryptText.
 func (s *Session) MailEncrypt(ctx context.Context, plain []byte, opts EncryptOptions) ([]byte, error) {
 	var out []byte

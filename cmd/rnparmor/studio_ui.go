@@ -239,6 +239,7 @@ func (s *uiState) pickOpenPath(titleKey, def string, dst *string) {
 	parent := s.mainWin
 	title := s.tr(titleKey)
 	filters := fileDialogFilters(titleKey, s.tr("filter.openpgp"), s.tr("filter.all_files"))
+	ws, pick, op := s.capturePathPick()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      parent,
@@ -255,8 +256,7 @@ func (s *uiState) pickOpenPath(titleKey, def string, dst *string) {
 		}
 		path := paths[0]
 		mygo.RunOnMain(func() {
-			*dst = path
-			s.invalidateAll()
+			s.applyPickedPath(dst, path, ws, pick, op)
 		})
 	}()
 }
@@ -270,6 +270,7 @@ func (s *uiState) pickSavePath(titleKey, def string, dst *string) {
 	parent := s.mainWin
 	title := s.tr(titleKey)
 	filters := fileDialogFilters(titleKey, s.tr("filter.openpgp"), s.tr("filter.all_files"))
+	ws, pick, op := s.capturePathPick()
 	go func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      parent,
@@ -285,8 +286,47 @@ func (s *uiState) pickSavePath(titleKey, def string, dst *string) {
 			return
 		}
 		mygo.RunOnMain(func() {
-			*dst = path
-			s.invalidateAll()
+			s.applyPickedPath(dst, path, ws, pick, op)
 		})
 	}()
+}
+
+func (s *uiState) capturePathPick() (ws, pick, op uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wsGen, s.pickEpoch, s.fileDec.epoch
+}
+
+// applyPickedPath writes a dialog result only when the workspace and the
+// decrypt operation are still the ones that opened the dialog. A decrypt
+// destination also drops the previous receipt, matching a typed edit.
+func (s *uiState) applyPickedPath(dst *string, path string, ws, pick, op uint64) {
+	if dst == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.mainClosed || s.wsGen != ws || s.pickEpoch != pick {
+		s.mu.Unlock()
+		return
+	}
+	decryptPath := dst == &s.fileSrc || dst == &s.fileDst || dst == &s.fileSig
+	if decryptPath && s.fileOp == studioOpDecrypt && s.fileDec.epoch != op {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	if *dst == path {
+		s.invalidateAll()
+		return
+	}
+	*dst = path
+	if dst == &s.fileDst && s.fileOp == studioOpDecrypt {
+		s.bumpDecrypt(&s.fileDec)
+		s.fileDec.result = decryptResult{}
+		s.fileDec.committed = false
+		s.fileDec.receipt = ""
+		s.fileOutput = ""
+		s.fileFormErr = ""
+	}
+	s.invalidateAll()
 }

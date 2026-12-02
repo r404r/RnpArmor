@@ -54,11 +54,12 @@ func DecryptGroups(keys []KeySummary) []DecryptGroup {
 	return out
 }
 
-// decryptSecret is the decrypt candidate check. Revocation does not
-// exclude a secret that can still decrypt. UsableSecret stays stricter
-// for copy, export, sign, and certify.
+// decryptSecret is the decrypt candidate check. A revoked encrypt secret
+// stays listed: rnp_key_is_valid is false after revocation even when that
+// secret still opens ciphertext written before the revocation. UsableSecret
+// keeps the validity and revocation gates for copy, export, sign, and certify.
 func decryptSecret(k KeySummary) bool {
-	if !k.HasSecret || !k.KeyMaterialValid {
+	if !k.HasSecret {
 		return false
 	}
 	switch k.SecretProtection {

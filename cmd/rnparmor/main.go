@@ -85,7 +85,7 @@ type uiState struct {
 	encPassword2       string
 	showTextEncPass2   bool
 	textDecryptInput   string
-	textDecryptPass    string
+	textDecryptPass    mailPassphraseInput
 	showTextDecPass    bool
 	textDec            decryptPane
 	textSignPass       string
@@ -101,7 +101,7 @@ type uiState struct {
 	fileEncPassword    string
 	fileEncPassword2   string
 	showFileEncPass2   bool
-	fileDecryptPass    string
+	fileDecryptPass    mailPassphraseInput
 	showFileDecPass    bool
 	fileDec            decryptPane
 	fileSignPass       string
@@ -443,10 +443,10 @@ func main() {
 			st.mainClosed = true
 			cancel := st.decryptCancel
 			st.decryptCancel = nil
-			st.textDecryptPass = ""
-			st.fileDecryptPass = ""
-			wipeString(&st.textDec.unlockPass)
-			wipeString(&st.fileDec.unlockPass)
+			st.textDecryptPass.clear()
+			st.fileDecryptPass.clear()
+			st.textDec.unlockPass.clear()
+			st.fileDec.unlockPass.clear()
 			st.showDecryptUnlock = false
 			st.mu.Unlock()
 			if cancel != nil {
@@ -1368,14 +1368,15 @@ func (s *uiState) endDecryptJob() {
 // stage, without holding s.mu. The worker signals before it asks the
 // UI thread to apply the result, so this wait does not deadlock close.
 func (s *uiState) waitDecryptJobs() {
-	deadline := time.Now().Add(5 * time.Second)
 	for {
 		s.mu.Lock()
 		n := s.decryptLive
 		s.mu.Unlock()
-		if n == 0 || time.Now().After(deadline) {
+		if n == 0 {
 			return
 		}
+		// A stuck library call holds quit. The stage must finish or be
+		// removed before the process leaves this wait. Do not hold s.mu.
 		time.Sleep(20 * time.Millisecond)
 	}
 }
@@ -2151,6 +2152,8 @@ func formatVerify(in actionInput, v rnp.VerifyResult) string {
 	mathBadge := in.tr("verify.math_invalid")
 	if v.MathValid {
 		mathBadge = in.tr("verify.math_valid")
+	} else if v.Status == 0x12000005 {
+		mathBadge = in.tr("verify.key_missing")
 	}
 	identityBadge := in.tr("verify.identity_unverified")
 	if v.IdentityTrusted {

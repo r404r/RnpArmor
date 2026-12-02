@@ -112,7 +112,7 @@ func TestDecryptGroupsMatch(t *testing.T) {
 	subA := KeySummary{Fingerprint: "aa11", KeyID: "AAAA", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "None", IsSub: true}
 	subB := KeySummary{Fingerprint: "bb11", KeyID: "BBBB", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "Encrypted", IsLocked: true, IsProtected: true, IsSub: true}
 	signOnly := KeySummary{Fingerprint: "cc11", KeyID: "CCCC", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "GPG-None", IsSub: true}
-	revoked := KeySummary{Fingerprint: "ee11", KeyID: "EEEE", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "Encrypted", IsLocked: true, IsProtected: true, IsSub: true, IsRevoked: true}
+	revoked := KeySummary{Fingerprint: "ee11", KeyID: "EEEE", CanEncrypt: true, HasSecret: true, KeyMaterialValid: false, SecretProtection: "Encrypted", IsLocked: true, IsProtected: true, IsSub: true, IsRevoked: true}
 	a := KeySummary{Fingerprint: "AA", KeyID: "A1", PrimaryUID: "Alpha", IsPrimary: true, Subkeys: []KeySummary{subA}}
 	b := KeySummary{Fingerprint: "bb", KeyID: "B1", PrimaryUID: "Beta", IsPrimary: true, CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "None", Subkeys: []KeySummary{subB, signOnly, revoked}}
 	bare := KeySummary{Fingerprint: "DD", KeyID: "DDDD", IsSub: true, CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "None"}
@@ -723,12 +723,33 @@ func TestStageAbortAfterDirectoryRename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	matches, _ := filepath.Glob(filepath.Join(dir, ".rnparmor-*"))
+	if len(matches) != 1 {
+		st.Abort()
+		t.Fatalf("staged names %v", matches)
+	}
+	leaf := filepath.Base(matches[0])
 	renamed := filepath.Join(parent, "renamed")
 	if err := os.Rename(dir, renamed); err != nil {
 		st.Abort()
 		t.Fatal(err)
 	}
-	st.Abort()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		st.Abort()
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(dir, leaf)
+	if err := os.WriteFile(unrelated, []byte("keep-unrelated"), 0o600); err != nil {
+		st.Abort()
+		t.Fatal(err)
+	}
+	if err := st.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(unrelated)
+	if err != nil || string(got) != "keep-unrelated" {
+		t.Fatalf("replacement file %q %v", got, err)
+	}
 	entries, err := os.ReadDir(renamed)
 	if err != nil {
 		t.Fatal(err)
@@ -954,7 +975,7 @@ func TestTextSignatureMatchesDecryptText(t *testing.T) {
 	dmg, err := AttemptDecrypt(ctx, lib, AttemptRequest{
 		Data: damaged, Mode: AttemptPassword, Public: pub, UnlockPass: msgPass, TextStrict: true,
 	})
-	if err == nil || len(dmg.Plain) != 0 || errors.Is(err, ErrMessagePassword) {
+	if err == nil || len(dmg.Plain) != 0 || !errors.Is(err, ErrDecryptIntegrity) || errors.Is(err, ErrDecryptMismatch) || errors.Is(err, ErrMessagePassword) {
 		t.Fatalf("damaged password result %v len %d", err, len(dmg.Plain))
 	}
 }

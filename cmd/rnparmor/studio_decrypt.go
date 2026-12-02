@@ -56,9 +56,11 @@ type decryptPane struct {
 	unlock     bool
 	unlockFP   string
 	unlockSub  bool
-	unlockPass string
+	unlockPass mailPassphraseInput
 	unlockBad  bool
 	unlockOK   bool
+	committed  bool
+	receipt    string
 }
 
 type decryptResult struct {
@@ -139,13 +141,13 @@ func (s *uiState) bumpDecrypt(p *decryptPane) {
 
 func (s *uiState) clearDecryptSecret(p *decryptPane, file bool) {
 	if file {
-		s.fileDecryptPass = ""
+		s.fileDecryptPass.clear()
 		s.showFileDecPass = false
 	} else {
-		s.textDecryptPass = ""
+		s.textDecryptPass.clear()
 		s.showTextDecPass = false
 	}
-	wipeString(&p.unlockPass)
+	p.unlockPass.clear()
 	s.showDecryptUnlock = false
 	p.unlock = false
 	p.unlockBad = false
@@ -177,6 +179,8 @@ func (s *uiState) invalidateDecrypt(file bool) {
 	p.subSel = ""
 	p.mismatch = false
 	p.canceled = false
+	p.committed = false
+	p.receipt = ""
 	p.result = decryptResult{}
 	p.picker = false
 	p.pickerSel = ""
@@ -301,6 +305,8 @@ func (s *uiState) noteDecryptMethod(file bool, prev int) {
 	p.mismatch = false
 	p.result = decryptResult{}
 	p.canceled = false
+	p.committed = false
+	p.receipt = ""
 	if file {
 		s.fileOutput = ""
 		s.fileFormErr = ""
@@ -309,12 +315,12 @@ func (s *uiState) noteDecryptMethod(file bool, prev int) {
 		s.textFormErr = ""
 	}
 	if p.method == decMethodMessage {
-		wipeString(&p.unlockPass)
+		p.unlockPass.clear()
 		p.unlock = false
 	} else if file {
-		s.fileDecryptPass = ""
+		s.fileDecryptPass.clear()
 	} else {
-		s.textDecryptPass = ""
+		s.textDecryptPass.clear()
 	}
 }
 
@@ -328,7 +334,9 @@ func (s *uiState) noteDecryptMode(file bool, prev int) {
 	p.mismatch = false
 	p.result = decryptResult{}
 	p.canceled = false
-	wipeString(&p.unlockPass)
+	p.committed = false
+	p.receipt = ""
+	p.unlockPass.clear()
 	p.unlock = false
 	if file {
 		s.fileOutput = ""
@@ -337,11 +345,11 @@ func (s *uiState) noteDecryptMode(file bool, prev int) {
 	}
 }
 
-func (s *uiState) decryptMessage(file bool) string {
+func (s *uiState) decryptMessage(file bool) *mailPassphraseInput {
 	if file {
-		return s.fileDecryptPass
+		return &s.fileDecryptPass
 	}
-	return s.textDecryptPass
+	return &s.textDecryptPass
 }
 
 func (s *uiState) setDecryptFormErr(file bool, msg string) {
@@ -380,6 +388,8 @@ func (s *uiState) viewFileDecrypt(c *ui.Context) {
 		// source classification keeps its own generation.
 		s.bumpDecrypt(&s.fileDec)
 		s.fileDec.result = decryptResult{}
+		s.fileDec.committed = false
+		s.fileDec.receipt = ""
 		s.fileOutput = ""
 	}
 	s.viewDecryptForm(c, true)
@@ -446,6 +456,7 @@ func (s *uiState) viewSignedDecrypt(c *ui.Context, file bool) {
 	if file {
 		ui.Text(c, s.tr("note.signed_file"))
 		ui.Text(c, s.tr("note.extract_unverified")).Bold()
+		s.formError(c, s.fileFormErr)
 		if rnpPrimaryButton(c, s.tr("btn.goto_verify")).Clicked() {
 			s.fileOp = studioOpVerify
 			s.fileDetached = false
@@ -498,7 +509,11 @@ func (s *uiState) viewEncryptedDecrypt(c *ui.Context, file bool) {
 	passwordOnly := p.insp.SKESK > 0 && len(p.insp.NamedKeyIDs) == 0 && len(p.insp.NamedFPs) == 0 && p.insp.Anonymous == 0
 	ui.Text(c, s.tr("label.decrypt_with")).Bold()
 	if passwordOnly {
-		p.method = decMethodMessage
+		if p.method != decMethodMessage {
+			prev := p.method
+			p.method = decMethodMessage
+			s.noteDecryptMethod(file, prev)
+		}
 		s.viewMessagePass(c, file)
 	} else {
 		prev := p.method
@@ -512,7 +527,11 @@ func (s *uiState) viewEncryptedDecrypt(c *ui.Context, file bool) {
 		if p.method == decMethodMessage && p.insp.SKESK > 0 {
 			s.viewMessagePass(c, file)
 		} else {
-			p.method = decMethodPrivate
+			if p.method != decMethodPrivate {
+				prev = p.method
+				p.method = decMethodPrivate
+				s.noteDecryptMethod(file, prev)
+			}
 			s.viewPrivateDecrypt(c, file)
 		}
 	}
@@ -536,11 +555,16 @@ func (s *uiState) viewEncryptedDecrypt(c *ui.Context, file bool) {
 func (s *uiState) viewMessagePass(c *ui.Context, file bool) {
 	pass := &s.textDecryptPass
 	show := &s.showTextDecPass
+	focus := "text-msg-pass"
 	if file {
 		pass = &s.fileDecryptPass
 		show = &s.showFileDecPass
+		focus = "file-msg-pass"
 	}
-	s.optionalPassField(c, "label.decrypt_message", "hint.decrypt_message", pass, show)
+	ui.Field(c, s.tr("label.decrypt_message"), func() {
+		s.viewWipePass(c, pass, s.tr("placeholder.decrypt_message"), show, &s.decryptFocus, focus)
+	})
+	ui.Text(c, s.tr("hint.decrypt_message")).FontSize(12).TextColor(c.Theme().TextMuted)
 }
 
 func (s *uiState) viewPrivateDecrypt(c *ui.Context, file bool) {
@@ -552,8 +576,15 @@ func (s *uiState) viewPrivateDecrypt(c *ui.Context, file bool) {
 	}).Label(s.tr("label.decrypt_with"))
 	s.noteDecryptMode(file, prev)
 	matches := s.decryptMatches(p)
-	if p.mode == decModeAuto && len(matches) == 1 && !p.mismatch {
+	if p.mode == decModeAuto && len(matches) == 1 && !p.mismatch && p.chosenFP != matches[0].PrimaryFP {
+		s.bumpDecrypt(p)
 		p.chosenFP = matches[0].PrimaryFP
+	}
+	if p.mode == decModeSpecify && knownKeyMismatch(p, matches) {
+		ui.Text(c, s.tr("note.decrypt_mismatch")).TextColor(c.Theme().Danger)
+		s.viewDecryptKeyButton(c, file, matches)
+		s.viewDecryptKeyLine(c, file, matches)
+		return
 	}
 	// A wrong key shows the reselect action before the full fingerprint,
 	// so a narrow pane does not hide the retry under the wrapped print.
@@ -628,9 +659,12 @@ func (s *uiState) decryptCanRun(file bool) bool {
 		return false
 	}
 	if p.method == decMethodMessage {
-		return p.insp.SKESK > 0 && strings.TrimSpace(s.decryptMessage(file)) != ""
+		return p.insp.SKESK > 0 && !s.decryptMessage(file).blank()
 	}
 	if p.mismatch || p.chosenFP == "" {
+		return false
+	}
+	if knownKeyMismatch(p, s.decryptMatches(p)) {
 		return false
 	}
 	if _, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); !ok {
@@ -640,6 +674,16 @@ func (s *uiState) decryptCanRun(file bool) bool {
 		return groupIn(s.decryptMatches(p), p.chosenFP)
 	}
 	return true
+}
+
+func knownKeyMismatch(p *decryptPane, matches []rnp.DecryptGroup) bool {
+	if p == nil || p.chosenFP == "" {
+		return false
+	}
+	if len(p.insp.NamedKeyIDs) == 0 && len(p.insp.NamedFPs) == 0 {
+		return false
+	}
+	return !groupIn(matches, p.chosenFP)
 }
 
 func groupIn(groups []rnp.DecryptGroup, fp string) bool {
@@ -765,7 +809,7 @@ func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
 					p.unlockSub = true
 					p.unlock = true
 					p.unlockBad = false
-					p.unlockPass = ""
+					p.unlockPass.clear()
 					p.subHold = true
 					p.subPick = false
 					open = false
@@ -800,7 +844,7 @@ func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 				ui.Text(c, s.tr("label.unlock_sub")).TextColor(c.Theme().TextMuted)
 			}
 			ui.Field(c, s.tr("label.decrypt_key_pass"), func() {
-				s.passphraseField(c, &p.unlockPass, &s.showDecryptUnlock, "", &s.decryptFocus, "unlock-pass")
+				s.viewWipePass(c, &p.unlockPass, s.tr("placeholder.unlock_pass"), &s.showDecryptUnlock, &s.decryptFocus, "unlock-pass")
 			})
 			if p.unlockBad {
 				ui.Text(c, s.tr("err.unlock_pass")).TextColor(c.Theme().Danger)
@@ -809,7 +853,7 @@ func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 				if rnpButton(c, s.tr("btn.cancel")).Clicked() {
 					open = false
 				}
-				ok := strings.TrimSpace(p.unlockPass) != ""
+				ok := !p.unlockPass.blank()
 				if rnpPrimaryButton(c, s.tr("btn.ok")).Disabled(!ok).Clicked() && ok {
 					p.unlockOK = true
 					open = false
@@ -823,7 +867,7 @@ func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 		p.unlockOK = false
 		if !accepted {
 			p.unlock = false
-			wipeString(&p.unlockPass)
+			p.unlockPass.clear()
 			if p.subHold {
 				p.subPick = true
 				p.subSel = ""
@@ -837,12 +881,18 @@ func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 
 func (s *uiState) cancelDecrypt(file bool) {
 	p := s.decryptPane(file)
+	s.mu.Lock()
+	if p.committed {
+		s.mu.Unlock()
+		return
+	}
 	p.canceled = true
 	p.result = decryptResult{}
 	p.subPick = false
 	p.subHold = false
 	p.subFPs = nil
 	p.subSel = ""
+	s.mu.Unlock()
 	s.clearDecryptSecret(p, file)
 	s.bumpDecrypt(p)
 	if file {
@@ -856,7 +906,7 @@ func (s *uiState) cancelDecrypt(file bool) {
 
 func (s *uiState) submitDecrypt(file bool, act int) {
 	p := s.decryptPane(file)
-	retry := p.unlockPass != ""
+	retry := !p.unlockPass.blank()
 	if !retry && !file {
 		s.syncTextDecrypt()
 	}
@@ -879,6 +929,9 @@ func (s *uiState) submitDecrypt(file bool, act int) {
 	}
 	job := s.captureDecryptJob(file, act)
 	p.canceled = false
+	p.committed = false
+	p.receipt = ""
+	p.result = decryptResult{}
 	p.epoch = job.epoch
 	s.busy = true
 	s.decryptLive++
@@ -948,13 +1001,17 @@ func (s *uiState) captureDecryptJob(file bool, act int) decryptJob {
 		srcDigest: p.srcDigest, srcID: p.srcID, hasSrc: p.hasSrc,
 	}
 	if act == decActDecrypt && p.method == decMethodMessage {
-		job.pass = []byte(s.decryptMessage(file))
+		job.pass = s.decryptMessage(file).take()
 	}
-	if p.unlockPass != "" {
-		job.pass = []byte(p.unlockPass)
+	if !p.unlockPass.blank() {
+		if len(job.pass) > 0 {
+			for i := range job.pass {
+				job.pass[i] = 0
+			}
+		}
+		job.pass = p.unlockPass.take()
 		job.unlockFP = p.unlockFP
 		job.retry = true
-		wipeString(&p.unlockPass)
 		p.unlock = false
 		p.subPick = false
 	}
@@ -972,12 +1029,6 @@ func (s *uiState) decryptJobCurrent(job decryptJob) bool {
 	if p.epoch != job.epoch || p.inputID != job.inputID || p.canceled {
 		return false
 	}
-	if job.act == decActDecrypt && (p.method != job.method || p.chosenFP != job.chosenFP) {
-		return false
-	}
-	if job.file && job.act == decActDecrypt && (s.fileDst != job.dest || s.fileSrc != job.srcPath) {
-		return false
-	}
 	return true
 }
 
@@ -990,19 +1041,35 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 		}
 	}()
 	current := s.decryptJobCurrent(job)
-	if !current && res.published == "" {
+	p := s.decryptPane(job.file)
+	if res.published != "" {
+		p.committed = true
+		p.canceled = false
+		p.receipt = res.published
+		s.clearDecryptSecret(p, job.file)
+		s.fileOutput = s.tr("status.file_done") + "\n" + res.published
+		if res.extract {
+			s.fileOutput += "\n" + s.tr("note.extract_unverified")
+			p.result = decryptResult{extract: true}
+		} else {
+			kind := "key"
+			if res.usedSym {
+				kind = "pass"
+			}
+			p.result = decryptResult{
+				kind: kind, name: res.name, primary: res.primaryFP, sub: res.subFP,
+				hasSub: res.hasSub, verify: res.verify, hasVer: res.sigs > 0,
+			}
+			if res.sigs > 0 {
+				p.result.report = formatVerify(actionInput{langIdx: job.lang}, res.verify)
+				p.result.hasVer = true
+			}
+		}
+		s.statusDone = true
 		return
 	}
-	p := s.decryptPane(job.file)
 	if !current {
 		s.clearDecryptSecret(p, job.file)
-		if job.file && res.published != "" {
-			s.fileOutput = s.tr("status.file_done") + "\n" + res.published
-			if res.extract {
-				s.fileOutput += "\n" + s.tr("note.extract_unverified")
-			}
-			s.statusDone = true
-		}
 		return
 	}
 	if res.needUnlock && len(res.unlockFPs) >= 2 {
@@ -1020,20 +1087,24 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 		p.unlockFP = res.unlockFP
 		p.unlockSub = res.unlockSub
 		p.unlockBad = false
-		p.unlockPass = ""
+		p.unlockPass.clear()
 		s.showDecryptUnlock = false
 		s.decryptFocus = "unlock-pass"
 		return
 	}
 	if res.badPass {
+		fp := p.unlockFP
+		sub := p.unlockSub
+		s.clearDecryptSecret(p, job.file)
 		p.unlock = true
 		p.unlockBad = true
-		p.unlockPass = ""
-		s.showDecryptUnlock = false
+		p.unlockFP = fp
+		p.unlockSub = sub
 		s.decryptFocus = "unlock-pass"
 		return
 	}
 	if res.err != nil {
+		s.clearDecryptSecret(p, job.file)
 		if errors.Is(res.err, errDecryptStale) {
 			return
 		}
@@ -1043,7 +1114,18 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 			s.setDecryptFormErr(job.file, s.tr("note.decrypt_mismatch"))
 			return
 		}
+		if errors.Is(res.err, rnp.ErrDecryptUndetermined) {
+			p.mismatch = true
+			s.setDecryptFormErr(job.file, s.tr("note.decrypt_undetermined"))
+			return
+		}
+		if errors.Is(res.err, rnp.ErrDecryptIntegrity) {
+			p.mismatch = false
+			s.setDecryptFormErr(job.file, s.tr("err.decrypt_integrity"))
+			return
+		}
 		if errors.Is(res.err, rnp.ErrMessagePassword) {
+			p.mismatch = false
 			s.setDecryptFormErr(job.file, s.tr("err.decrypt_message_pass"))
 			return
 		}
@@ -1098,6 +1180,10 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 
 var errDecryptStale = errors.New("decrypt request is no longer current")
 
+// decryptBeforePublishLock runs after the plaintext is staged and before
+// the publish decision takes s.mu. Tests rewrite the source there. Nil in the app.
+var decryptBeforePublishLock func()
+
 func runDecryptJob(ctx context.Context, job decryptJob, s *uiState) decryptDone {
 	if err := ctx.Err(); err != nil {
 		return decryptDone{err: err}
@@ -1121,11 +1207,8 @@ func runDecryptJob(ctx context.Context, job decryptJob, s *uiState) decryptDone 
 		}
 	}
 	if job.method == decMethodMessage {
-		var pub []byte
-		if !job.file {
-			pub = loadDecryptPublic(ctx, job)
-			defer wipeBytes(pub)
-		}
+		pub := loadDecryptPublic(ctx, job)
+		defer wipeBytes(pub)
 		res, err := rnp.AttemptDecrypt(ctx, job.lib, rnp.AttemptRequest{
 			Data: job.data, Mode: rnp.AttemptPassword, Public: pub,
 			UnlockPass: job.pass, TextStrict: !job.file,
@@ -1207,16 +1290,24 @@ func finishPlain(ctx context.Context, job decryptJob, s *uiState, res rnp.Attemp
 			return decryptDone{err: err}
 		}
 		if !st.DirID().Same(job.dirID) {
-			st.Abort()
+			if aerr := st.Abort(); aerr != nil {
+				wipeBytes(res.Plain)
+				return decryptDone{err: aerr}
+			}
 			wipeBytes(res.Plain)
 			return decryptDone{err: errDecryptStale}
+		}
+		if decryptBeforePublishLock != nil {
+			decryptBeforePublishLock()
 		}
 		s.mu.Lock()
 		current := s.decryptJobCurrent(job)
 		if current {
-			if id, ierr := rnp.FileIdentity(job.srcPath); ierr != nil || !id.Same(job.srcID) {
+			data, id, rerr := rnp.ReadRegularIdent(context.Background(), job.srcPath, rnp.MaxInput)
+			if rerr != nil || !id.Same(job.srcID) || sha256.Sum256(data) != job.srcDigest {
 				current = false
 			}
+			wipeBytes(data)
 			if id, ierr := rnp.DirectoryID(filepath.Dir(job.dest)); ierr != nil || !id.Same(job.dirID) {
 				current = false
 			}
@@ -1224,10 +1315,22 @@ func finishPlain(ctx context.Context, job decryptJob, s *uiState, res rnp.Attemp
 		var perr error
 		if current {
 			perr = st.Publish()
+			if perr == nil {
+				pane := s.decryptPane(job.file)
+				pane.committed = true
+				pane.canceled = false
+				pane.receipt = job.dest
+			}
 		}
 		s.mu.Unlock()
 		if !current || perr != nil {
-			st.Abort()
+			if aerr := st.Abort(); aerr != nil {
+				if perr != nil {
+					perr = errors.Join(perr, aerr)
+				} else {
+					perr = aerr
+				}
+			}
 			wipeBytes(res.Plain)
 			if perr != nil {
 				return decryptDone{err: perr}
@@ -1334,6 +1437,13 @@ func runExtractJob(ctx context.Context, job decryptJob, s *uiState) decryptDone 
 		return decryptDone{err: err}
 	}
 	defer sess.Close()
+	pub := loadDecryptPublic(ctx, job)
+	defer wipeBytes(pub)
+	if len(pub) > 0 {
+		if _, err := sess.ImportKeys(ctx, pub); err != nil {
+			return decryptDone{err: err}
+		}
+	}
 	plain, err := sess.ExtractLiteral(ctx, data)
 	if err != nil {
 		wipeBytes(plain)
@@ -1370,7 +1480,11 @@ func loadOneSecret(ctx context.Context, job decryptJob) (pub, sec []byte, group 
 	if !ok {
 		return nil, nil, group, rnp.ErrDecryptMismatch
 	}
-	sec, err = sess.MailSecretBytes(ctx, g.PrimaryFP)
+	if job.retry && job.unlockFP != "" {
+		sec, err = sess.MailSecretOne(ctx, job.unlockFP)
+	} else {
+		sec, err = sess.MailSecretBytes(ctx, g.PrimaryFP)
+	}
 	if err != nil {
 		return nil, nil, group, err
 	}
@@ -1437,7 +1551,7 @@ func (s *uiState) viewKeyResult(c *ui.Context, res decryptResult) {
 
 func (s *uiState) viewDecryptFileResult(c *ui.Context) {
 	p := &s.fileDec
-	if p.canceled {
+	if p.canceled && !p.committed {
 		ui.Text(c, s.tr("status.decrypt_canceled"))
 	}
 	if p.result.extract {

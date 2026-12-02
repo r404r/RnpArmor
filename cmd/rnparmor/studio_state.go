@@ -108,7 +108,10 @@ func (s *uiState) noteTextOpChanged() {
 	if s.textOp != studioOpDecrypt {
 		s.bumpDecrypt(&s.textDec)
 		s.textDec.result = decryptResult{}
+		s.textDec.committed = false
+		s.textDec.receipt = ""
 		s.clearDecryptSecret(&s.textDec, false)
+		s.textOutput = ""
 	}
 }
 

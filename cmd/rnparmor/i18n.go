@@ -634,6 +634,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "[数学有效: 否]",
 		LangJA: "[数学的有効: いいえ]",
 	},
+	"verify.key_missing": {
+		LangEN: "[Signer key: MISSING]",
+		LangZH: "[签名钥: 缺失]",
+		LangJA: "[署名鍵: なし]",
+	},
 	"verify.identity_unverified": {
 		LangEN: "[Identity: UNVERIFIED]",
 		LangZH: "[身份: 未验证]",
@@ -1113,6 +1118,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangEN: "Passphrase to unlock secret keys",
 		LangZH: "用于解锁私钥的口令",
 		LangJA: "秘密鍵を解除するパスフレーズ",
+	},
+	"placeholder.decrypt_message": {
+		LangEN: "Message password",
+		LangZH: "消息密码",
+		LangJA: "メッセージのパスワード",
 	},
 	"placeholder.search": {
 		LangEN: "Search UID, Key ID, fingerprint, algorithm",
@@ -2091,6 +2101,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "这把私钥与收件人不匹配。请重选或恢复自动匹配。",
 		LangJA: "この秘密鍵は受信者と一致しません。別の鍵を選ぶか、自動照合に戻してください。",
 	},
+	"note.decrypt_undetermined": {
+		LangEN: "Decryption failed, and the failure is not a proven passphrase error. Choose again in this same method.",
+		LangZH: "解密失败，且不能据此判定口令错误。请仍用当前方式重选。",
+		LangJA: "復号に失敗しました。パスフレーズの誤りとは断定できません。同じ方法で選び直してください。",
+	},
 	"note.decrypt_pass_result": {
 		LangEN: "Decrypted with the message password.",
 		LangZH: "已用消息密码解密。",
@@ -2133,6 +2148,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangEN: "Could not decrypt with this message password.",
 		LangZH: "无法使用此消息密码解密。",
 		LangJA: "このメッセージのパスワードでは復号できませんでした。",
+	},
+	"err.decrypt_integrity": {
+		LangEN: "The message failed its integrity check. No plaintext was kept. This is not a wrong password.",
+		LangZH: "消息完整性校验失败。没有保留明文。这不是密码错误。",
+		LangJA: "メッセージの完全性検査に失敗しました。平文は残していません。パスワードの誤りではありません。",
 	},
 	"err.dest_exists": {
 		LangEN: "The destination already exists. Choose a new file.",

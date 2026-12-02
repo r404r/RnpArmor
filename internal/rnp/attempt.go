@@ -61,6 +61,18 @@ var (
 	ErrDecryptMismatch = errors.New("private key does not match this message")
 	// ErrBadKeyPass means the passphrase offered for that key was rejected.
 	ErrBadKeyPass = errors.New("private key passphrase was not accepted")
+	// ErrDecryptIntegrity means a session key was used and the integrity
+	// check failed. It is not a wrong password and not a mismatched key.
+	ErrDecryptIntegrity = errors.New("message integrity check failed")
+	// ErrDecryptUndetermined means the attempt failed without a proven
+	// passphrase rejection, key mismatch, or integrity failure.
+	ErrDecryptUndetermined = errors.New("decrypt failed without a proven cause")
+)
+
+const (
+	// Measured on librnp 0.18.1: rnp_result_to_string of these codes.
+	rnpErrorBadPassword   uint32 = 0x12000004 // "Bad password"
+	rnpErrorNoSuitableKey uint32 = 0x12000006 // "No suitable key"
 )
 
 // AttemptDecrypt opens a disposable session and decrypts once.
@@ -120,7 +132,39 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 			}
 		}
 	}
-	return sess.finishAttempt(ctx, req)
+	res, err := sess.finishAttempt(ctx, req)
+	if err == nil || req.Mode != AttemptKey || len(req.UnlockPass) == 0 {
+		return res, err
+	}
+	if !errors.Is(err, ErrDecryptMismatch) && !errors.Is(err, ErrBadKeyPass) {
+		return res, err
+	}
+	// librnp 0.18.1 stops at the first anonymous PKESK. A later recipient
+	// in the same message is tried only as its own packet plus the body.
+	parts := soloPKESKMessages(req.Data)
+	if len(parts) < 2 {
+		return res, err
+	}
+	var bad, last error
+	for _, part := range parts {
+		one := req
+		one.Data = part
+		got, ferr := sess.finishAttempt(ctx, one)
+		if ferr == nil {
+			return got, nil
+		}
+		last = ferr
+		if errors.Is(ferr, ErrBadKeyPass) {
+			bad = ferr
+		}
+	}
+	if bad != nil {
+		return AttemptResult{}, bad
+	}
+	if last != nil {
+		return AttemptResult{}, last
+	}
+	return res, err
 }
 
 func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (AttemptResult, error) {
@@ -154,10 +198,6 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 			}
 		}
 		exec := bound.verExec(op)
-		execText := ""
-		if exec != 0 && bound.resultString != nil {
-			execText = bound.resultString(exec)
-		}
 		var prot MailOutcome
 		readProtection(op, &prot)
 		usedID, _ := readUsedRecipient(op)
@@ -184,11 +224,11 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 		success := exec == 0 && integrityOK
 		authFail := prot.Encrypted && !prot.Integrity
 		sessionUsed := usedSym || strings.TrimSpace(usedID) != ""
-		// A used session whose integrity failed is not a wrong password,
-		// unless the library itself names a rejected key passphrase.
-		keyPassRejected := req.Mode == AttemptKey && probe.Supplied > 0 && badKeyPassText(execText)
+		// 0x12000004 is the library's bad-password code. A generic failure
+		// string is not proof, and password mode never uses this error.
+		keyPassRejected := req.Mode == AttemptKey && probe.Supplied > 0 && exec == rnpErrorBadPassword
 		if authFail && sessionUsed && !keyPassRejected {
-			return ErrDecryptMismatch
+			return ErrDecryptIntegrity
 		}
 		if req.Mode == AttemptPassword {
 			if !success || !usedSym {
@@ -209,7 +249,10 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 				}
 				return unlock
 			}
-			return ErrDecryptMismatch
+			if exec == rnpErrorNoSuitableKey {
+				return ErrDecryptMismatch
+			}
+			return ErrDecryptUndetermined
 		} else if usedSym && strings.TrimSpace(usedID) == "" {
 			// The key path refused the symmetric callback. A password
 			// success must not be reported as the selected key.
@@ -241,9 +284,40 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 	return out, nil
 }
 
-func badKeyPassText(text string) bool {
-	t := strings.ToLower(text)
-	return strings.Contains(t, "password") || strings.Contains(t, "passphrase")
+// soloPKESKMessages returns one binary message per leading PKESK, each
+// followed by the same remaining packets. Fewer than two PKESKs returns nil.
+func soloPKESKMessages(data []byte) [][]byte {
+	raw := data
+	if armoredPrefix(data) {
+		raw = dearmorPrefix(data, MaxInput)
+		if len(raw) == 0 {
+			return nil
+		}
+	}
+	var spans [][2]int
+	end := 0
+	for end < len(raw) {
+		hdr, body, stop, ok := packetFrame(raw, end)
+		if !ok || stop || hdr <= 0 || body < 0 || end+hdr+body > len(raw) {
+			break
+		}
+		if packetTag(raw[end]) != 1 {
+			break
+		}
+		spans = append(spans, [2]int{end, end + hdr + body})
+		end += hdr + body
+	}
+	if len(spans) < 2 {
+		return nil
+	}
+	out := make([][]byte, 0, len(spans))
+	for _, sp := range spans {
+		one := make([]byte, 0, sp[1]-sp[0]+len(raw)-end)
+		one = append(one, raw[sp[0]:sp[1]]...)
+		one = append(one, raw[end:]...)
+		out = append(out, one)
+	}
+	return out
 }
 
 // VerifyInline verifies an unencrypted signature that carries its text.

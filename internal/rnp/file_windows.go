@@ -10,7 +10,7 @@ import (
 )
 
 func openRegular(path string) (*os.File, error) {
-	p, err := windows.UTF16PtrFromString(path)
+	p, err := windowsLongPath(path)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func fileIDOf(f *os.File) (FileID, error) {
 }
 
 func openDirectory(path string) (*os.File, FileID, error) {
-	p, err := windows.UTF16PtrFromString(path)
+	p, err := windowsLongPath(path)
 	if err != nil {
 		return nil, FileID{}, err
 	}
