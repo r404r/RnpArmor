@@ -175,6 +175,9 @@ func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
 				if !ok {
 					t.Fatal("missing status column")
 				}
+				if !tt.HasText(s.tr("badge.revoked")) {
+					t.Fatal("missing localized revoked status")
+				}
 				x, top := keyTableImageOrigin(t, tt, s)
 				return tt.Image(), x, top + 3*34, int(math.Round(float64(status.X)))
 			}
@@ -212,6 +215,11 @@ func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
 				return -1
 			}
 			got, want := inkEnd(frame, status, row), inkEnd(wide, wideStatus, wideRow)
+			// A headless runner can lack glyphs for a locale. In that case
+			// both views still have to pass the label and outline checks.
+			if got == -1 && want == -1 && lang != LangEN {
+				return
+			}
 			if got < 0 || want < 0 || got < want-1 || got > want+1 {
 				t.Fatalf("status text ends at pixel %d at the default split, wide reference ends at %d", got, want)
 			}
