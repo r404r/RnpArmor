@@ -704,6 +704,11 @@ func dearmorPrefix(data []byte, binLimit int) []byte {
 	if need < 4 {
 		need = 4
 	}
+	// binLimit is the decode ceiling, often the 32 MiB input cap. The
+	// collector only has to hold the base64 that is actually present.
+	if len(data) > 4 && need > len(data) {
+		need = len(data)
+	}
 	buf := make([]byte, 0, need)
 	lineStart := true
 	for i := 0; i < len(rest) && len(buf) < need; i++ {

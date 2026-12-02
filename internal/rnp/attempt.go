@@ -85,17 +85,25 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 	if len(req.Data) > MaxInput {
 		return AttemptResult{}, ErrTooLarge
 	}
-	// Standard outer markers are ignored before the library sees the
-	// message. Key mode also drops password packets so a symmetric
-	// rejection cannot be reported as this key's passphrase.
-	prepared, release := prepareDecryptInput(req.Data, req.Mode)
-	defer release()
-	req.Data = prepared
+	if err := ctx.Err(); err != nil {
+		return AttemptResult{}, err
+	}
 	sess, err := OpenOptionalPass(lib, nil)
 	if err != nil {
 		return AttemptResult{}, err
 	}
 	defer sess.Close()
+	// ASCII armor is decoded by librnp before any packet edit. A failed
+	// decode stops this attempt and is not a passphrase or key error.
+	// Key mode then drops password packets so a symmetric rejection cannot
+	// be reported as this key's passphrase. A verified marker is ignored
+	// anywhere before the encrypted data.
+	prepared, release, err := prepareDecryptInput(req.Data, req.Mode)
+	if err != nil {
+		return AttemptResult{}, err
+	}
+	defer release()
+	req.Data = prepared
 	switch req.Mode {
 	case AttemptPassword:
 		if len(req.Secret) > 0 {
@@ -355,29 +363,65 @@ func standardMarkerBody(body []byte) bool {
 }
 
 // prepareDecryptInput returns the bytes the library should read.
-// A verified standard marker anywhere before the encrypted data is removed
-// for both modes. Key mode also removes password session packets. The
-// encrypted data and everything after it are copied unchanged. The caller's
-// buffer is not modified. release wipes a copy; it is a no-op when the
-// original slice is returned.
-func prepareDecryptInput(data []byte, mode AttemptMode) (out []byte, release func()) {
+// Armor is accepted only after rnp_dearmor succeeds. A verified standard
+// marker anywhere before the encrypted data is then removed for both modes.
+// Key mode also removes password session packets. The encrypted data and
+// everything after it are copied unchanged. The caller's buffer is not
+// modified. release wipes a copy; it is a no-op when the original slice is
+// returned.
+func prepareDecryptInput(data []byte, mode AttemptMode) (out []byte, release func(), err error) {
 	release = func() {}
 	raw := data
 	var decoded []byte
 	if armoredPrefix(data) {
-		decoded = dearmorPrefix(data, MaxInput)
-		if len(decoded) == 0 {
-			return data, release
+		decoded, err = dearmorLibrary(data)
+		if err != nil {
+			return nil, release, err
 		}
 		raw = decoded
 	}
 	built, changed := outerSessionForLibrary(raw, mode == AttemptPassword)
 	if !changed {
-		wipe(decoded)
-		return data, release
+		if decoded != nil {
+			return decoded, func() { wipe(decoded) }, nil
+		}
+		return data, release, nil
 	}
 	wipe(decoded)
-	return built, func() { wipe(built) }
+	return built, func() { wipe(built) }, nil
+}
+
+// dearmorLibrary decodes one ASCII armor block with librnp. The output cap
+// is the input length, so a short message does not reserve the 32 MiB ceiling.
+// The caller wipes the returned bytes.
+func dearmorLibrary(data []byte) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, ErrEmpty
+	}
+	if len(data) > MaxInput {
+		return nil, ErrTooLarge
+	}
+	if bound.dearmor == nil {
+		return nil, errors.New("librnp dearmor is unavailable")
+	}
+	in, err := memInput(data)
+	if err != nil {
+		return nil, err
+	}
+	defer bound.inDestroy(in)
+	var output uintptr
+	if err := bound.check("output", bound.outMem(&output, uintptr(len(data)))); err != nil {
+		return nil, err
+	}
+	defer bound.outDestroy(output)
+	if err := bound.check("dearmor", bound.dearmor(in, output)); err != nil {
+		return nil, err
+	}
+	raw, err := takeOutputLimit(output, MaxInput)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 // outerSessionForLibrary drops verified markers, and password packets when
@@ -437,13 +481,9 @@ func outerSessionForLibrary(raw []byte, keepPassword bool) ([]byte, bool) {
 // two public-key packets returns 0 and does not call fn. The packet bytes
 // occupy one buffer that is wiped between calls. fn returns true to stop.
 func walkSoloPKESK(ctx context.Context, data []byte, fn func(part []byte) bool) (int, error) {
+	// data is the binary already accepted by prepareDecryptInput. Armor is
+	// not decoded again here.
 	raw := data
-	if armoredPrefix(data) {
-		raw = dearmorPrefix(data, MaxInput)
-		if len(raw) == 0 {
-			return 0, nil
-		}
-	}
 	var spans [][2]int
 	end := 0
 	for n := 0; n < maxDecryptRecips+8 && end < len(raw); n++ {

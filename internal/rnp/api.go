@@ -56,6 +56,7 @@ type api struct {
 	outCallback    func(out *uintptr, writer, closer, app uintptr) uint32
 	outGet         func(out uintptr, buf *uintptr, n *uintptr, copy bool) uint32
 	outDestroy     func(out uintptr) uint32
+	dearmor        func(in, out uintptr) uint32
 	encCreate      func(op *uintptr, ffi, in, out uintptr) uint32
 	encRecipient   func(op, key uintptr) uint32
 	encCipher      func(op uintptr, cipher string) uint32
@@ -215,6 +216,7 @@ func bind(handle uintptr) error {
 		reg(&bound.outCallback, "rnp_output_to_callback")
 		reg(&bound.outGet, "rnp_output_memory_get_buf")
 		reg(&bound.outDestroy, "rnp_output_destroy")
+		reg(&bound.dearmor, "rnp_dearmor")
 		reg(&bound.encCreate, "rnp_op_encrypt_create")
 		reg(&bound.encRecipient, "rnp_op_encrypt_add_recipient")
 		reg(&bound.encCipher, "rnp_op_encrypt_set_cipher")
