@@ -170,6 +170,8 @@ Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace 
 
 ### 1) Keys & generation
 
+In **My Keys**, expired or revoked secret keys have gray rows, and valid primary keys with subkeys have pale purple rows. An outline identifies the selected row while its status stays visible. High contrast uses the theme’s colors and marks expired or revoked rows with a line at the top.
+
 - Master-detail Key Manager workspace with top toolbar (`+ New Key`, `Import File...`, `Import Text...`, `Refresh`, and read-only Workspace + native `Choose Folder...`).
 - **Import File...** can select one or several key files in the same native dialog on Windows, macOS, and Linux. Each file is checked on its own. Files that pass are imported together and written once to the workspace that was current when the dialog closed. A file that is not a key is skipped and named, including an empty file and an armor file that contains no key. Cancel, a file that cannot be read, a file that is not a normal file, a file past the import size limit, and a workspace change write nothing. **Import Text...** stays one pasted block. The mail public-key check stays one file. Automated tests cover these rules with librnp on Linux. They do not open the native dialog, and they were not run on Windows or macOS.
 - Segmented filtering (`All` / `My Keys` / `Public`), `Key ID (16)` ↔ `Fingerprint (40)` column switch, live search across UID/Key ID/fingerprint/algorithm (matching primary keys and nested subkeys), and a sortable hierarchical collapsible key tree (`▾` / `▸`, expanded by default, rendering indented `  └ Subkey` rows with usage/ID/algorithm/status and highlighting the corresponding subkey card on selection).
@@ -403,6 +405,7 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 
 ## Repository Status Notes
 
+- `v0.1.7` shades expired or revoked secret-key rows gray and valid primary keys with subkeys light purple in **My Keys**. The selection outline preserves the row color, and high-contrast mode marks expired and revoked secret keys with a top rule. The status text stays visible at the default split in short key ID mode. The native interface was independently tested in all three languages on Linux. [PR #51](https://github.com/r404r/RnpArmor/pull/51)
 - `v0.1.6` lets you select several OpenPGP key files in one native import dialog. Accepted files are saved together. Empty or invalid key files are skipped and named. Cancel and file read errors leave the keyring unchanged. The native selection and import flow was independently verified on Linux. [PR #50](https://github.com/r404r/RnpArmor/pull/50)
 - `v0.1.5` decodes folded Outlook MSG headers, separates decryption and verification results, and lets you preview, import and verify a matching public key from the current message layer or a local file. Classic Outlook export still needs native retesting. [PR #48](https://github.com/r404r/RnpArmor/pull/48)
 - `v0.1.4` adds offline OpenPGP mail decryption and verification for `.eml` and `.msg` in the File Workbench, with key selection, cancelable processing, and attachment saving and drag-out. Linux desktop testing covered Thunar and Dolphin. Native verification in classic Outlook, Explorer, and Finder remains on the backlog. [PR #46](https://github.com/r404r/RnpArmor/pull/46) · [Native verification TODO](docs/FEATURE_TODO.md#待补原生环境手动验收)

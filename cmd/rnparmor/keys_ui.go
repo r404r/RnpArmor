@@ -77,12 +77,16 @@ func (s *uiState) viewKeys(c *ui.Context) {
 			}
 		}
 		titleKey, idWidth := idColumnSpec(s.keyIDMode)
+		statusWidth := float32(78)
+		if s.keyFilter == keyFilterMine && s.keyIDMode == keyIDModeShort {
+			statusWidth = 86 // Room for the bold status and selection edge.
+		}
 		cols := []ui.TableColumn{
 			{Title: s.tr("col.type"), ID: "type", Width: 120, MinWidth: 100, Sortable: true},
 			{Title: s.tr("col.name"), ID: "name", Width: 170, MinWidth: 120, Sortable: true},
 			{Title: s.tr(titleKey), ID: "id", Width: idWidth, MinWidth: 120, Sortable: true},
 			{Title: s.tr("col.algorithm"), ID: "alg", Width: 110, MinWidth: 96, Sortable: true},
-			{Title: s.tr("col.status"), ID: "status", Width: 78, MinWidth: 68, Sortable: true},
+			{Title: s.tr("col.status"), ID: "status", Width: statusWidth, MinWidth: 68, Sortable: true},
 		}
 		ui.SplitPercent(c, &s.keySplitPct, func() {
 			rnpCard(c).Fill().Padding(6).Children(func() {
@@ -93,49 +97,7 @@ func (s *uiState) viewKeys(c *ui.Context) {
 					}
 					ui.Text(c, s.tr(key)).TextColor(t.TextMuted).Padding(8, 0, 8, 0)
 				}
-				ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
-					if row < 0 || row >= len(rows) {
-						return
-					}
-					item := rows[row]
-					k := item.Key
-					switch col {
-					case 0:
-						if item.Sub {
-							ui.Text(c, subkeyTypeText(s.lang()))
-							return
-						}
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							if len(k.Subkeys) > 0 {
-								mark := "▾"
-								if keyCollapsed(s.collapsedKeys, k.Fingerprint) {
-									mark = "▸"
-								}
-								fp := k.Fingerprint
-								if rnpDisclosure(c, mark).Clicked() {
-									s.toggleCollapsed(fp)
-								}
-							}
-							if k.HasSecret {
-								ui.Text(c, s.tr("badge.secret"))
-							} else {
-								ui.Text(c, s.tr("badge.public"))
-							}
-						})
-					case 1:
-						if item.Sub {
-							ui.Text(c, subkeyUsageText(s.lang(), k))
-							return
-						}
-						ui.Text(c, k.PrimaryUID)
-					case 2:
-						ui.Text(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
-					case 3:
-						ui.Text(c, k.Algorithm)
-					default:
-						ui.Text(c, s.tr("badge."+keyStatusCode(k, time.Now().UTC())))
-					}
-				}).Height(500)
+				s.viewKeyTable(c, cols, rows)
 			})
 		}, func() {
 			rnpCard(c).Fill().Children(func() {
