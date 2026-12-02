@@ -18,8 +18,29 @@ func TestKeysToolbarAdaptsToAvailableHeight(t *testing.T) {
 	}
 
 	s := scrollingKeysFixture(LangJA)
-	tt := ui.NewTester(s.view, 680, 769)
+	const width = 680
+	low, high := 420, 1300
+	tt := ui.NewTester(s.view, width, high)
 	tt.SetPreferences(ui.Preferences{TextScale: 2, HighContrast: true})
+	assertKeyToolbar(t, tt, s, false)
+
+	// The installed fonts determine how many rows the full toolbar wraps to.
+	// Find the first height with the full toolbar, then use the tallest
+	// compact height to check that the controls and a full table row fit.
+	tt.SetSize(width, low)
+	if !s.keyToolbarCompact {
+		t.Fatalf("expected the toolbar to be compact at %d DIPs", low)
+	}
+	for high-low > 1 {
+		mid := (low + high) / 2
+		tt.SetSize(width, mid)
+		if s.keyToolbarCompact {
+			low = mid
+		} else {
+			high = mid
+		}
+	}
+	tt.SetSize(width, low)
 	assertKeyToolbar(t, tt, s, true)
 	newKey := requireKeyScrollBounds(t, tt, ui.RoleButton, s.tr("btn.new_key"))
 	more := requireKeyScrollBounds(t, tt, ui.RoleMenuButton, s.tr("btn.more_key_actions"))
@@ -47,22 +68,9 @@ func TestKeysToolbarAdaptsToAvailableHeight(t *testing.T) {
 	}
 	assertKeyToolbar(t, tt, s, true)
 
-	// Locate the actual one-DIP breakpoint with this test runner's fonts.
 	// Resize both ways at that boundary without changing any preferences.
-	low, high := 769, 1300
-	tt.SetSize(680, high)
-	assertKeyToolbar(t, tt, s, false)
-	for high-low > 1 {
-		mid := (low + high) / 2
-		tt.SetSize(680, mid)
-		if s.keyToolbarCompact {
-			low = mid
-		} else {
-			high = mid
-		}
-	}
 	for _, height := range []int{low, high, low, high + 1, high} {
-		tt.SetSize(680, height)
+		tt.SetSize(width, height)
 		assertKeyToolbar(t, tt, s, height < high)
 		for range 3 {
 			tt.Frame()
