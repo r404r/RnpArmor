@@ -79,7 +79,7 @@ func (s *uiState) viewKeys(c *ui.Context) {
 		}
 		titleKey, idWidth := idColumnSpec(s.keyIDMode)
 		statusWidth := float32(78)
-		if s.keyFilter == keyFilterMine && s.keyIDMode == keyIDModeShort {
+		if s.keyIDMode == keyIDModeShort {
 			statusWidth = 86 // Room for the bold status and selection edge.
 		}
 		typeWidth := float32(120) + max(0, c.Preferences().TextScale-1)*64

@@ -20,28 +20,40 @@ type keyRowAppearance struct {
 	selected bool
 }
 
-func keyRowStyle(filter int, item keyTableRow, status string, selected bool) keyRowAppearance {
-	if filter != keyFilterMine {
-		return keyRowAppearance{}
+// keyRowStyle is the same in All, My Keys, and Public. A public subkey
+// that has no secret material keeps the original fill when its primary
+// key does. groupSecret is that primary key's HasSecret.
+func keyRowStyle(item keyTableRow, groupSecret bool, status string, selected bool) keyRowAppearance {
+	if item.Sub && !item.Key.HasSecret && groupSecret {
+		return keyRowAppearance{selected: selected}
 	}
 	return keyRowAppearance{
-		grouped:  item.Key.HasSecret && !item.Sub && len(item.Key.Subkeys) > 0,
-		invalid:  item.Key.HasSecret && (status == "revoked" || status == "expired"),
+		grouped:  !item.Sub && len(item.Key.Subkeys) > 0,
+		invalid:  status == "revoked" || status == "expired",
 		selected: selected,
 	}
 }
 
-func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow, collapsed map[string]bool) {
-	mine := s.keyFilter == keyFilterMine
-	var width float32
-	var first, last int
-	if mine {
-		width, first, last = keyTableRowExtent(cols, s.keyTable.Columns)
-		if s.keyIDMode == keyIDModeShort {
-			// Let the name use the room left by fixed columns. Compute
-			// the cap first so it keeps its original width on wide panes.
-			cols[1].Width = 0
+func keyGroupHasSecret(rows []keyTableRow, item keyTableRow) bool {
+	if !item.Sub {
+		return item.Key.HasSecret
+	}
+	for _, row := range rows {
+		if !row.Sub && row.PrimaryFP == item.PrimaryFP {
+			return row.Key.HasSecret
 		}
+	}
+	return false
+}
+
+func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow, collapsed map[string]bool) {
+	// Measure the declared columns before the short-ID name flexes.
+	// A wide pane then keeps the original name width.
+	width, first, last := keyTableRowExtent(cols, s.keyTable.Columns)
+	// At larger text sizes, preserve the default name width and let the
+	// table scroll horizontally so short names still fit.
+	if s.keyIDMode == keyIDModeShort && c.Preferences().TextScale <= 1 {
+		cols[1].Width = 0
 	}
 	now := time.Now().UTC()
 	table := ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
@@ -50,7 +62,7 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 		}
 		item := rows[row]
 		status := keyStatusCode(item.Key, now)
-		style := keyRowStyle(s.keyFilter, item, status, row == s.keySel)
+		style := keyRowStyle(item, keyGroupHasSecret(rows, item), status, row == s.keySel)
 		if style == (keyRowAppearance{}) {
 			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 			return
@@ -62,7 +74,8 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 	}).Height(500)
 	// The native cells cover the complete table even when the split pane
 	// is wider than the columns. The split pane itself keeps its width.
-	if mine {
+	// Full fingerprints stay capped only for My Keys, as before.
+	if s.keyIDMode == keyIDModeShort || s.keyFilter == keyFilterMine {
 		table.MaxWidth(width)
 	}
 }
@@ -171,7 +184,7 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 			ui.Text(c, subkeyUsageText(s.lang(), k))
 			return
 		}
-		ui.Text(c, k.PrimaryUID)
+		ui.Text(c, k.PrimaryUID).SingleLine()
 	case 2:
 		ui.Text(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
 	case 3:
