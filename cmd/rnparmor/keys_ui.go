@@ -93,49 +93,7 @@ func (s *uiState) viewKeys(c *ui.Context) {
 					}
 					ui.Text(c, s.tr(key)).TextColor(t.TextMuted).Padding(8, 0, 8, 0)
 				}
-				ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
-					if row < 0 || row >= len(rows) {
-						return
-					}
-					item := rows[row]
-					k := item.Key
-					switch col {
-					case 0:
-						if item.Sub {
-							ui.Text(c, subkeyTypeText(s.lang()))
-							return
-						}
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							if len(k.Subkeys) > 0 {
-								mark := "▾"
-								if keyCollapsed(s.collapsedKeys, k.Fingerprint) {
-									mark = "▸"
-								}
-								fp := k.Fingerprint
-								if rnpDisclosure(c, mark).Clicked() {
-									s.toggleCollapsed(fp)
-								}
-							}
-							if k.HasSecret {
-								ui.Text(c, s.tr("badge.secret"))
-							} else {
-								ui.Text(c, s.tr("badge.public"))
-							}
-						})
-					case 1:
-						if item.Sub {
-							ui.Text(c, subkeyUsageText(s.lang(), k))
-							return
-						}
-						ui.Text(c, k.PrimaryUID)
-					case 2:
-						ui.Text(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
-					case 3:
-						ui.Text(c, k.Algorithm)
-					default:
-						ui.Text(c, s.tr("badge."+keyStatusCode(k, time.Now().UTC())))
-					}
-				}).Height(500)
+				s.viewKeyTable(c, cols, rows)
 			})
 		}, func() {
 			rnpCard(c).Fill().Children(func() {

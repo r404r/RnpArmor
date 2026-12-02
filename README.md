@@ -170,6 +170,8 @@ Linux runtime main-window screenshot (`1120×780`, integrated `File / Workspace 
 
 ### 1) Keys & generation
 
+In **My Keys**, expired or revoked secret keys have gray rows, and valid primary keys with subkeys have pale purple rows. An outline identifies the selected row while its status stays visible. High contrast uses the theme’s colors and marks expired or revoked rows with a line at the top.
+
 - Master-detail Key Manager workspace with top toolbar (`+ New Key`, `Import File...`, `Import Text...`, `Refresh`, and read-only Workspace + native `Choose Folder...`).
 - **Import File...** can select one or several key files in the same native dialog on Windows, macOS, and Linux. Each file is checked on its own. Files that pass are imported together and written once to the workspace that was current when the dialog closed. A file that is not a key is skipped and named, including an empty file and an armor file that contains no key. Cancel, a file that cannot be read, a file that is not a normal file, a file past the import size limit, and a workspace change write nothing. **Import Text...** stays one pasted block. The mail public-key check stays one file. Automated tests cover these rules with librnp on Linux. They do not open the native dialog, and they were not run on Windows or macOS.
 - Segmented filtering (`All` / `My Keys` / `Public`), `Key ID (16)` ↔ `Fingerprint (40)` column switch, live search across UID/Key ID/fingerprint/algorithm (matching primary keys and nested subkeys), and a sortable hierarchical collapsible key tree (`▾` / `▸`, expanded by default, rendering indented `  └ Subkey` rows with usage/ID/algorithm/status and highlighting the corresponding subkey card on selection).
