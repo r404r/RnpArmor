@@ -234,7 +234,13 @@ func classifyBinary(raw []byte, depth int) Inspection {
 		pkt := step.body
 		st.packets++
 		if tag == 10 {
-			continue
+			// RFC 9580 marker packets are the three octets "PGP".
+			// Anything else is not treated as a marker.
+			if standardMarkerBody(pkt) {
+				continue
+			}
+			st.unknown = true
+			break
 		}
 		if tag == 8 {
 			if depth > 0 {

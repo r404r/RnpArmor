@@ -85,6 +85,12 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 	if len(req.Data) > MaxInput {
 		return AttemptResult{}, ErrTooLarge
 	}
+	// Standard outer markers are ignored before the library sees the
+	// message. Key mode also drops password packets so a symmetric
+	// rejection cannot be reported as this key's passphrase.
+	prepared, release := prepareDecryptInput(req.Data, req.Mode)
+	defer release()
+	req.Data = prepared
 	sess, err := OpenOptionalPass(lib, nil)
 	if err != nil {
 		return AttemptResult{}, err
@@ -141,11 +147,12 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 	return retrySoloPKESK(ctx, sess, req, err)
 }
 
-// shouldSoloPKESK reports whether another session packet may still succeed.
-// A supplied passphrase retries only a mismatch or a proven bad passphrase.
-// With no passphrase, an unlock ask is not final until every session packet
-// for the selected secret has been tried. A password packet or a marker
-// does not end that scan. Cancel and a confirmed integrity failure stop it.
+// shouldSoloPKESK reports whether another public-key session packet may
+// still succeed. A supplied passphrase retries only a mismatch or a bad
+// passphrase proven on that same call. With no passphrase, an unlock ask
+// is not final until every public-key session packet has been tried.
+// Password packets are not retried here. Cancel and a confirmed integrity
+// failure stop the scan.
 func shouldSoloPKESK(ctx context.Context, req AttemptRequest, err error) bool {
 	if err == nil || ctx.Err() != nil || req.Mode != AttemptKey {
 		return false
@@ -249,6 +256,7 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 				return err
 			}
 		}
+		suppliedBefore := s.ProbePass().Supplied
 		exec := bound.verExec(op)
 		var prot MailOutcome
 		readProtection(op, &prot)
@@ -269,6 +277,10 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 			_ = bound.verCount(op, &n)
 		}
 		probe := s.ProbePass()
+		suppliedThis := probe.Supplied - suppliedBefore
+		if suppliedThis < 0 {
+			suppliedThis = 0
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -276,9 +288,10 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 		success := exec == 0 && integrityOK
 		authFail := prot.Encrypted && !prot.Integrity
 		sessionUsed := usedSym || strings.TrimSpace(usedID) != ""
-		// 0x12000004 is the library's bad-password code. A generic failure
-		// string is not proof, and password mode never uses this error.
-		keyPassRejected := req.Mode == AttemptKey && probe.Supplied > 0 && exec == rnpErrorBadPassword
+		// 0x12000004 is the library's bad-password code. It counts only
+		// when this call supplied the passphrase to the allowed fingerprint.
+		// An earlier call's supply, or a refused password packet, is not proof.
+		keyPassRejected := req.Mode == AttemptKey && suppliedThis > 0 && exec == rnpErrorBadPassword
 		if authFail && sessionUsed && !keyPassRejected {
 			return ErrDecryptIntegrity
 		}
@@ -336,12 +349,93 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 	return out, nil
 }
 
-// walkSoloPKESK calls fn with one public-key or password session packet
-// plus the shared encrypted body. Marker packets are skipped, matching
-// classification. The scan stops at the encrypted data, at the same packet
-// cap as classification, or when ctx is canceled. Fewer than two session
-// packets returns 0 and does not call fn. The packet bytes occupy one
-// buffer that is wiped between calls. fn returns true to stop.
+// standardMarkerBody reports the RFC 9580 marker body: the three octets PGP.
+func standardMarkerBody(body []byte) bool {
+	return len(body) == 3 && body[0] == 'P' && body[1] == 'G' && body[2] == 'P'
+}
+
+// prepareDecryptInput returns the bytes the library should read.
+// A verified standard marker anywhere before the encrypted data is removed
+// for both modes. Key mode also removes password session packets. The
+// encrypted data and everything after it are copied unchanged. The caller's
+// buffer is not modified. release wipes a copy; it is a no-op when the
+// original slice is returned.
+func prepareDecryptInput(data []byte, mode AttemptMode) (out []byte, release func()) {
+	release = func() {}
+	raw := data
+	var decoded []byte
+	if armoredPrefix(data) {
+		decoded = dearmorPrefix(data, MaxInput)
+		if len(decoded) == 0 {
+			return data, release
+		}
+		raw = decoded
+	}
+	built, changed := outerSessionForLibrary(raw, mode == AttemptPassword)
+	if !changed {
+		wipe(decoded)
+		return data, release
+	}
+	wipe(decoded)
+	return built, func() { wipe(built) }
+}
+
+// outerSessionForLibrary drops verified markers, and password packets when
+// keepPassword is false, using the classifier's outer packet cap. An
+// unverified marker stops the edit and stays in the tail. The bytes from
+// the first other packet onward are kept as they are.
+func outerSessionForLibrary(raw []byte, keepPassword bool) ([]byte, bool) {
+	type span struct{ a, b int }
+	var kept []span
+	end := 0
+	dropped := false
+	for n := 0; n < maxDecryptRecips+8 && end < len(raw); n++ {
+		hdr, body, partial, ok := packetFrame(raw, end)
+		if !ok || partial || hdr <= 0 || body < 0 || end+hdr+body > len(raw) {
+			break
+		}
+		next := end + hdr + body
+		switch packetTag(raw[end]) {
+		case 10:
+			if !standardMarkerBody(raw[end+hdr : next]) {
+				// An unverified marker stays where it is.
+				n = maxDecryptRecips + 8
+				continue
+			}
+			dropped = true
+			end = next
+		case 1:
+			kept = append(kept, span{end, next})
+			end = next
+		case 3:
+			if keepPassword {
+				kept = append(kept, span{end, next})
+			} else {
+				dropped = true
+			}
+			end = next
+		default:
+			n = maxDecryptRecips + 8
+		}
+	}
+	if !dropped {
+		return nil, false
+	}
+	out := make([]byte, 0, len(raw))
+	for _, sp := range kept {
+		out = append(out, raw[sp.a:sp.b]...)
+	}
+	out = append(out, raw[end:]...)
+	return out, true
+}
+
+// walkSoloPKESK calls fn with one public-key session packet plus the
+// shared encrypted body. Standard markers are skipped. A password packet
+// is not a candidate, so it cannot be judged as a private-key failure.
+// The scan stops at the encrypted data, at an unverified marker, at the
+// same packet cap as classification, or when ctx is canceled. Fewer than
+// two public-key packets returns 0 and does not call fn. The packet bytes
+// occupy one buffer that is wiped between calls. fn returns true to stop.
 func walkSoloPKESK(ctx context.Context, data []byte, fn func(part []byte) bool) (int, error) {
 	raw := data
 	if armoredPrefix(data) {
@@ -362,11 +456,19 @@ func walkSoloPKESK(ctx context.Context, data []byte, fn func(part []byte) bool) 
 		}
 		tag := packetTag(raw[end])
 		if tag == 10 {
+			if standardMarkerBody(raw[end+hdr : end+hdr+body]) {
+				end += hdr + body
+				continue
+			}
+			break
+		}
+		if tag == 1 {
+			spans = append(spans, [2]int{end, end + hdr + body})
 			end += hdr + body
 			continue
 		}
-		if tag == 1 || tag == 3 {
-			spans = append(spans, [2]int{end, end + hdr + body})
+		if tag == 3 {
+			// Leave the password packet out of the slice and out of the tail.
 			end += hdr + body
 			continue
 		}
