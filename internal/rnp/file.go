@@ -32,6 +32,10 @@ var (
 	ErrAtomicUnsupported = errors.New("atomic no-replace publish is not available on this system")
 )
 
+// stageBeforeBody runs after the temp handle is owned and before chmod,
+// write, or sync. Tests inject a failure there. Nil in the app.
+var stageBeforeBody func(st *DecryptStage) error
+
 func readLimited(path string) ([]byte, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("%w: %s", ErrRelative, path)
@@ -286,34 +290,33 @@ func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
 		dir.Close()
 		return nil, err
 	}
-	st := &DecryptStage{leaf: leaf, destLeaf: destLeaf, dir: dir, dirID: dirID}
-	fileOpen := true
-	ok := false
-	defer func() {
-		if ok {
-			return
+	// Own the DELETE handle before chmod, write, or sync. On Windows a
+	// closed handle cannot be unlinked by path, so a later failure has to
+	// delete through this handle.
+	held, rerr := retainStaged(f)
+	if held == nil {
+		held = f
+	}
+	st := &DecryptStage{leaf: leaf, destLeaf: destLeaf, dir: dir, dirID: dirID, held: held}
+	ownErr := rerr
+	if ownErr == nil && stageBeforeBody != nil {
+		ownErr = stageBeforeBody(st)
+	}
+	if ownErr == nil {
+		ownErr = held.Chmod(0o600)
+	}
+	if ownErr == nil {
+		_, ownErr = held.Write(data)
+	}
+	if ownErr == nil {
+		ownErr = held.Sync()
+	}
+	if ownErr != nil {
+		if aerr := st.Abort(); aerr != nil {
+			ownErr = errors.Join(ownErr, aerr)
 		}
-		if fileOpen && st.held == nil {
-			f.Close()
-		}
-		_ = st.Abort()
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		return nil, err
+		return nil, ownErr
 	}
-	if _, err := f.Write(data); err != nil {
-		return nil, err
-	}
-	if err := f.Sync(); err != nil {
-		return nil, err
-	}
-	held, err := retainStaged(f)
-	fileOpen = false
-	if err != nil {
-		return nil, err
-	}
-	st.held = held
-	ok = true
 	return st, nil
 }
 

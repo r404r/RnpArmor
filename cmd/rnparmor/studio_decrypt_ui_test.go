@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -582,7 +583,12 @@ func TestDecryptUnlockCancel(t *testing.T) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		t.Fatal(err)
 	}
-	secret := string(raw[:])
+	const abc = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	secretBytes := make([]byte, len(raw))
+	for i, b := range raw {
+		secretBytes[i] = abc[int(b)%len(abc)]
+	}
+	secret := string(secretBytes)
 	s.textDec.unlockPass.replace(secret)
 	tt.Frame()
 	for _, item := range tt.AccessAll() {
@@ -615,9 +621,19 @@ func TestDecryptSubkeyChooser(t *testing.T) {
 	s.textDec.subPick = true
 	s.textDec.subHold = true
 	s.textDec.subFPs = []string{a, b}
+	s.decryptFocus = "sub-filter"
 	tt := renderDecrypt(s, 680, 780)
 	if !tt.HasText(s.tr("btn.choose_subkey")) || !tt.HasText(s.tr("note.subkey_candidates")) || !tt.HasText(s.tr("label.needs_passphrase")) {
 		t.Fatal("subkey chooser did not explain the hidden recipient")
+	}
+	focused := false
+	for _, item := range tt.AccessAll() {
+		if item.Search && item.Focused {
+			focused = true
+		}
+	}
+	if !focused {
+		t.Fatal("subkey chooser did not focus the filter")
 	}
 	for _, item := range tt.AccessAll() {
 		if !strings.Contains(item.Name, a) && !strings.Contains(item.Name, b) {
@@ -628,23 +644,79 @@ func TestDecryptSubkeyChooser(t *testing.T) {
 		}
 	}
 	saveDecryptShot(t, tt, "text-subkey-680-zh.png")
-	confirm, found := accessExact(tt, s.tr("btn.confirm"))
+	confirm, found := accessExact(tt, s.tr("btn.unlock_subkey"))
 	if !found || !confirm.Disabled {
 		t.Fatal("empty subkey confirmation was accepted")
 	}
-	s.textDec.subSel = a
-	tt.Frame()
-	if err := tt.Click(s.tr("btn.confirm")); err != nil {
+	if _, found = accessExact(tt, s.tr("btn.confirm")); found {
+		t.Fatal("subkey chooser used the generic confirm button")
+	}
+	if err := tt.Click(a); err != nil {
 		t.Fatal(err)
 	}
-	if !s.textDec.unlock || s.textDec.unlockFP != a || s.textDec.chosenFP != alpha.Fingerprint || s.textDec.method != decMethodPrivate {
-		t.Fatalf("confirm fp=%q primary=%q unlock=%v", s.textDec.unlockFP, s.textDec.chosenFP, s.textDec.unlock)
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if s.textDec.subSel != b && s.textDec.subSel != a {
+		t.Fatalf("arrow left selection %q", s.textDec.subSel)
+	}
+	if s.textDec.subSel == a {
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+	}
+	if s.textDec.subSel != b {
+		t.Fatalf("arrow did not move to the next subkey, selection %q", s.textDec.subSel)
+	}
+	s.textDec.subSel = a
+	s.textDec.subQ = b[:8]
+	tt.Frame()
+	confirm, found = accessExact(tt, s.tr("btn.unlock_subkey"))
+	if !found || !confirm.Disabled || s.textDec.unlock {
+		t.Fatal("filtered-out subkey stayed confirmable")
+	}
+	s.textDec.subQ = ""
+	tt.Frame()
+	if err := tt.Click(s.tr("btn.unlock_subkey")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.textDec.unlock || s.textDec.unlockFP != a || s.decryptFocus != "unlock-pass" || s.textDec.chosenFP != alpha.Fingerprint || s.textDec.method != decMethodPrivate {
+		t.Fatalf("confirm fp=%q primary=%q unlock=%v focus=%s", s.textDec.unlockFP, s.textDec.chosenFP, s.textDec.unlock, s.decryptFocus)
 	}
 	if err := tt.Click(s.tr("btn.cancel")); err != nil {
 		t.Fatal(err)
 	}
-	if !s.textDec.subPick || s.textDec.unlock || s.textDec.chosenFP != alpha.Fingerprint {
+	if !s.textDec.subPick || s.textDec.unlock || s.textDec.chosenFP != alpha.Fingerprint || s.decryptFocus != "sub-filter" {
 		t.Fatal("passphrase cancel did not return to the subkey list")
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if s.textDec.subPick || s.decryptFocus != "key-trigger" {
+		t.Fatal("escape did not return focus to the key button")
+	}
+}
+
+func TestDecryptSubkeyButtonLanguages(t *testing.T) {
+	alpha, _, _ := decryptFixtureKeys()
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		s := newDecryptStudio(lang, 1)
+		plantTextDecrypt(s, "SYNTHETIC-HIDDEN", rnp.Inspection{Class: rnp.ClassEncrypted, Anonymous: 1})
+		s.textDec.chosenFP = alpha.Fingerprint
+		s.textDec.mode = decModeSpecify
+		s.textDec.subPick = true
+		s.textDec.subFPs = []string{alpha.Subkeys[0].Fingerprint, decPair("E5", 20)}
+		s.decryptFocus = "sub-filter"
+		tt := renderDecrypt(s, 680, 780)
+		if _, found := accessExact(tt, s.tr("btn.unlock_subkey")); !found {
+			t.Fatalf("%v missing the subkey button", lang)
+		}
+		focused := false
+		for _, item := range tt.AccessAll() {
+			if item.Search && item.Focused {
+				focused = true
+			}
+		}
+		if !focused {
+			t.Fatalf("%v filter was not focused", lang)
+		}
 	}
 }
 
@@ -932,6 +1004,174 @@ func TestDecryptPickerGenerationClearsReceipt(t *testing.T) {
 	s.applyPickedPath(&s.fileDst, "/demo/new-out.bin", ws, pick, s.fileDec.epoch)
 	if s.fileDst != "/demo/new-out.bin" || s.fileDec.receipt != "" || s.fileDec.committed || s.fileOutput != "" {
 		t.Fatal("picker destination kept the old receipt")
+	}
+}
+
+func TestExplicitAnonymousGroupStaysSelected(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	alpha, beta, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-MIXED", rnp.Inspection{
+		Class:       rnp.ClassEncrypted,
+		NamedKeyIDs: []string{alpha.Subkeys[0].KeyID},
+		Anonymous:   1,
+	})
+	s.textDec.mode = decModeSpecify
+	s.textDec.chosenFP = beta.Fingerprint
+	renderDecrypt(s, 1120, 780)
+	if s.textDec.chosenFP != beta.Fingerprint {
+		t.Fatal("named match replaced the anonymous group")
+	}
+	if !s.decryptCanRun(false) || knownKeyMismatch(&s.textDec, s.decryptMatches(&s.textDec)) {
+		t.Fatal("explicit anonymous group was disabled")
+	}
+	matches := s.decryptMatches(&s.textDec)
+	if len(matches) != 1 || matches[0].PrimaryFP != alpha.Fingerprint {
+		t.Fatalf("automatic matches %d", len(matches))
+	}
+	s.textDec.mode = decModeAuto
+	s.textDec.chosenFP = ""
+	renderDecrypt(s, 1120, 780)
+	if s.textDec.chosenFP != alpha.Fingerprint {
+		t.Fatalf("auto chose %s", s.textDec.chosenFP)
+	}
+}
+
+func TestDecryptNewSourceDropsStagedPublish(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "out.bin")
+	other := filepath.Join(dir, "other.bin")
+	if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("other-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, id, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirID, err := rnp.DirectoryID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileUI := &uiState{fileSrc: src, fileDst: dst, fileOp: studioOpDecrypt}
+	fileUI.fileDec.epoch = 1
+	fileUI.fileDec.inputID = src
+	ws, pick, op := fileUI.capturePathPick()
+	job := decryptJob{
+		file: true, act: decActDecrypt, epoch: 1, inputID: src, wsGen: ws,
+		srcPath: src, dest: dst, srcDigest: sha256.Sum256(data), srcID: id, hasSrc: true,
+		dirID: dirID, hasDir: true,
+	}
+	decryptBeforePublishLock = func() {
+		fileUI.applyPickedPath(&fileUI.fileSrc, other, ws, pick, op)
+	}
+	t.Cleanup(func() { decryptBeforePublishLock = nil })
+	done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, errDecryptStale) {
+		t.Fatalf("source change during stage %v", done.err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("old source still published plaintext")
+	}
+}
+
+func TestDecryptLateSuccessLeavesNewDestination(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "out.bin")
+	if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, id, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirID, err := rnp.DirectoryID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileUI := &uiState{fileSrc: src, fileDst: dst, fileOp: studioOpDecrypt}
+	fileUI.fileDec.epoch = 1
+	fileUI.fileDec.inputID = src
+	job := decryptJob{
+		file: true, act: decActDecrypt, epoch: 1, inputID: src,
+		srcPath: src, dest: dst, srcDigest: sha256.Sum256(data), srcID: id, hasSrc: true,
+		dirID: dirID, hasDir: true,
+	}
+	done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if done.err != nil || done.published == "" {
+		t.Fatalf("publish %v", done.err)
+	}
+	ws, pick, op := fileUI.capturePathPick()
+	next := filepath.Join(dir, "other-out.bin")
+	fileUI.applyPickedPath(&fileUI.fileDst, next, ws, pick, op)
+	fileUI.finishDecrypt(job, done)
+	if fileUI.fileDec.receipt != "" || strings.Contains(fileUI.fileOutput, done.published) || fileUI.fileDst != next {
+		t.Fatal("late success rewrote the new destination")
+	}
+	if _, err := os.Stat(next); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("new destination was created by the old receipt")
+	}
+	got, err := os.ReadFile(done.published)
+	if err != nil || string(got) != "synthetic-body" {
+		t.Fatal("original publish missing")
+	}
+}
+
+func TestDecryptRedrawDuringPublish(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "out.bin")
+	if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, id, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirID, err := rnp.DirectoryID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileUI := newDecryptStudio(LangEN, 2)
+	alpha, _, _ := decryptFixtureKeys()
+	fileUI.fileSrc = src
+	fileUI.fileDst = dst
+	fileUI.fileOp = studioOpDecrypt
+	fileUI.busy = true
+	fileUI.fileDec.epoch = 1
+	fileUI.fileDec.inputID = src
+	fileUI.fileDec.ready = true
+	fileUI.fileDec.chosenFP = alpha.Fingerprint
+	fileUI.fileDec.mode = decModeAuto
+	fileUI.fileDec.insp = rnp.Inspection{Class: rnp.ClassEncrypted, NamedKeyIDs: []string{alpha.KeyID}}
+	job := decryptJob{
+		file: true, act: decActDecrypt, epoch: 1, inputID: src,
+		srcPath: src, dest: dst, srcDigest: sha256.Sum256(data), srcID: id, hasSrc: true,
+		dirID: dirID, hasDir: true,
+	}
+	var wg sync.WaitGroup
+	started := false
+	decryptBeforePublishLock = func() {
+		started = true
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				renderDecrypt(fileUI, 1120, 780)
+			}
+		}()
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Cleanup(func() { decryptBeforePublishLock = nil })
+	done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if started {
+		wg.Wait()
+	}
+	if done.err != nil || done.published == "" {
+		t.Fatalf("publish during redraw %v", done.err)
 	}
 }
 

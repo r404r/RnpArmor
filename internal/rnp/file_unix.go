@@ -78,13 +78,14 @@ func openDirectory(path string) (*os.File, FileID, error) {
 	return f, id, nil
 }
 
-// retainStaged closes the temp file. Abort later unlinks it by the
-// directory handle, which still works after that directory is renamed.
+// retainStaged keeps the temp file open. Abort unlinks it by the directory
+// handle, which still works after that directory is renamed. Closing here
+// would make the following write fail.
 func retainStaged(f *os.File) (*os.File, error) {
-	if err := f.Close(); err != nil {
-		return nil, err
+	if f == nil {
+		return nil, errors.New("missing staged file")
 	}
-	return nil, nil
+	return f, nil
 }
 
 func deleteHeld(f *os.File) error { return nil }

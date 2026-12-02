@@ -320,7 +320,9 @@ func (s *uiState) applyPickedPath(dst *string, path string, ws, pick, op uint64)
 		return
 	}
 	*dst = path
-	if dst == &s.fileDst && s.fileOp == studioOpDecrypt {
+	if s.fileOp == studioOpDecrypt && (dst == &s.fileDst || dst == &s.fileSrc) {
+		// Same action as accepting the path: the old publish is already stale
+		// before the next frame. A late success callback sees the new path.
 		s.bumpDecrypt(&s.fileDec)
 		s.fileDec.result = decryptResult{}
 		s.fileDec.committed = false

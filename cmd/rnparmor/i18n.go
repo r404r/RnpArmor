@@ -2050,6 +2050,7 @@ var i18nCatalog = map[string]map[Lang]string{
 	"btn.goto_verify":        {LangEN: "Go to Verify", LangZH: "前往验签", LangJA: "検証へ移動"},
 	"btn.extract_original":   {LangEN: "Extract original", LangZH: "提取原文", LangJA: "原文を取り出す"},
 	"btn.choose_subkey":      {LangEN: "Choose a subkey to unlock…", LangZH: "选择要解锁的子钥…", LangJA: "ロックを解除する副鍵を選択…"},
+	"btn.unlock_subkey":      {LangEN: "Unlock this subkey", LangZH: "解锁这把子钥", LangJA: "この副鍵のロックを解除"},
 	"note.extract_unverified": {
 		LangEN: "Original text was not signature-verified",
 		LangZH: "原文未经签名验证",

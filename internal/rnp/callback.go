@@ -322,13 +322,18 @@ func readCString(p uintptr, max int) string {
 	if p == 0 || max <= 0 {
 		return ""
 	}
-	// unsafe.Slice of a C pointer is rejected by checkptr, which the race
-	// detector turns on. Run that detector with -d=checkptr=0; this is
-	// librnp's buffer, valid only for this call.
-	b := unsafe.Slice((*byte)(cPtr(p)), max)
-	n := 0
-	for n < len(b) && b[n] != 0 {
-		n++
+	// The password callback contract is a NUL-terminated C string of at most
+	// max bytes. Reading one byte at a time stays inside that buffer. A
+	// single slice of max bytes runs past a short Go allocation, which
+	// checkptr rejects when the race detector is on.
+	buf := make([]byte, 0, 16)
+	base := cPtr(p)
+	for i := 0; i < max; i++ {
+		b := *(*byte)(unsafe.Add(base, i))
+		if b == 0 {
+			break
+		}
+		buf = append(buf, b)
 	}
-	return string(b[:n])
+	return string(buf)
 }

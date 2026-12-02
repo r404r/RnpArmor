@@ -133,38 +133,87 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 		}
 	}
 	res, err := sess.finishAttempt(ctx, req)
-	if err == nil || req.Mode != AttemptKey || len(req.UnlockPass) == 0 {
+	if !shouldSoloPKESK(ctx, req, err) {
 		return res, err
 	}
-	if !errors.Is(err, ErrDecryptMismatch) && !errors.Is(err, ErrBadKeyPass) {
-		return res, err
+	// librnp 0.18.1 stops at the first anonymous PKESK. A later packet is
+	// tried only as that packet plus the body, reusing one buffer.
+	return retrySoloPKESK(ctx, sess, req, err)
+}
+
+// shouldSoloPKESK reports whether another leading PKESK may still succeed.
+// A supplied passphrase retries only a mismatch or a proven bad passphrase.
+// With no passphrase, an unlock ask is not final until every packet in the
+// selected secret has been tried. Cancel and a confirmed integrity failure
+// stop the attempt.
+func shouldSoloPKESK(ctx context.Context, req AttemptRequest, err error) bool {
+	if err == nil || ctx.Err() != nil || req.Mode != AttemptKey {
+		return false
 	}
-	// librnp 0.18.1 stops at the first anonymous PKESK. A later recipient
-	// in the same message is tried only as its own packet plus the body.
-	parts := soloPKESKMessages(req.Data)
-	if len(parts) < 2 {
-		return res, err
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrDecryptIntegrity) {
+		return false
 	}
-	var bad, last error
-	for _, part := range parts {
+	if len(req.UnlockPass) > 0 {
+		return errors.Is(err, ErrDecryptMismatch) || errors.Is(err, ErrBadKeyPass)
+	}
+	var unlock *UnlockError
+	if errors.As(err, &unlock) {
+		return true
+	}
+	return errors.Is(err, ErrDecryptMismatch)
+}
+
+func retrySoloPKESK(ctx context.Context, sess *Session, req AttemptRequest, first error) (AttemptResult, error) {
+	var bad, unlockErr, last, stopErr error
+	var won AttemptResult
+	ok := false
+	visited := walkSoloPKESK(req.Data, func(part []byte) bool {
+		if err := ctx.Err(); err != nil {
+			stopErr = err
+			return true
+		}
 		one := req
 		one.Data = part
 		got, ferr := sess.finishAttempt(ctx, one)
 		if ferr == nil {
-			return got, nil
+			won = got
+			ok = true
+			return true
+		}
+		wipe(got.Plain)
+		if errors.Is(ferr, ErrDecryptIntegrity) || errors.Is(ferr, context.Canceled) {
+			stopErr = ferr
+			return true
 		}
 		last = ferr
 		if errors.Is(ferr, ErrBadKeyPass) {
 			bad = ferr
 		}
+		var unlock *UnlockError
+		if errors.As(ferr, &unlock) {
+			unlockErr = ferr
+		}
+		return false
+	})
+	if visited == 0 {
+		return AttemptResult{}, first
 	}
-	if bad != nil {
+	if ok {
+		return won, nil
+	}
+	if stopErr != nil {
+		return AttemptResult{}, stopErr
+	}
+	if len(req.UnlockPass) > 0 && bad != nil {
 		return AttemptResult{}, bad
+	}
+	if len(req.UnlockPass) == 0 && unlockErr != nil {
+		return AttemptResult{}, unlockErr
 	}
 	if last != nil {
 		return AttemptResult{}, last
 	}
-	return res, err
+	return AttemptResult{}, first
 }
 
 func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (AttemptResult, error) {
@@ -284,14 +333,15 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 	return out, nil
 }
 
-// soloPKESKMessages returns one binary message per leading PKESK, each
-// followed by the same remaining packets. Fewer than two PKESKs returns nil.
-func soloPKESKMessages(data []byte) [][]byte {
+// walkSoloPKESK calls fn with one leading PKESK plus the shared tail.
+// Fewer than two PKESKs returns 0 and does not call fn. The packet bytes
+// occupy one buffer that is wiped between calls. fn returns true to stop.
+func walkSoloPKESK(data []byte, fn func(part []byte) bool) int {
 	raw := data
 	if armoredPrefix(data) {
 		raw = dearmorPrefix(data, MaxInput)
 		if len(raw) == 0 {
-			return nil
+			return 0
 		}
 	}
 	var spans [][2]int
@@ -308,16 +358,37 @@ func soloPKESKMessages(data []byte) [][]byte {
 		end += hdr + body
 	}
 	if len(spans) < 2 {
-		return nil
+		return 0
 	}
-	out := make([][]byte, 0, len(spans))
+	tail := raw[end:]
+	width := 0
 	for _, sp := range spans {
-		one := make([]byte, 0, sp[1]-sp[0]+len(raw)-end)
-		one = append(one, raw[sp[0]:sp[1]]...)
-		one = append(one, raw[end:]...)
-		out = append(out, one)
+		n := sp[1] - sp[0] + len(tail)
+		if n > width {
+			width = n
+		}
 	}
-	return out
+	if width > MaxInput {
+		width = MaxInput
+	}
+	buf := make([]byte, width)
+	defer wipe(buf)
+	visited := 0
+	for _, sp := range spans {
+		n := copy(buf, raw[sp[0]:sp[1]])
+		n += copy(buf[n:], tail)
+		if n == 0 || n > MaxInput {
+			continue
+		}
+		visited++
+		if fn(buf[:n]) {
+			return visited
+		}
+		for i := 0; i < n; i++ {
+			buf[i] = 0
+		}
+	}
+	return visited
 }
 
 // VerifyInline verifies an unencrypted signature that carries its text.

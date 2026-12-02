@@ -220,6 +220,96 @@ func TestHiddenTwoSubkeysEachOrder(t *testing.T) {
 	if err == nil || len(wrongSub.Plain) != 0 || errors.Is(err, ErrBadKeyPass) {
 		t.Fatalf("wrong subkey %v", err)
 	}
+	damaged := flipSeipd(t, hidden)
+	dmg, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: damaged, Mode: AttemptKey, Public: pub, Secret: secFirst,
+		AllowHidden: true, UnlockFP: first.Fingerprint, UnlockPass: pass, TextStrict: true,
+	})
+	if err == nil || len(dmg.Plain) != 0 || !errors.Is(err, ErrDecryptIntegrity) || errors.Is(err, ErrBadKeyPass) {
+		t.Fatalf("damaged hidden ciphertext %v", err)
+	}
+}
+
+func TestOutsiderAnonymousThenUnlockedSubkey(t *testing.T) {
+	lib := libPath(t)
+	pass := newPass(t)
+	s := openSession(t, pass)
+	ctx := context.Background()
+	selected, err := s.GenerateKeyWithSpec(ctx, KeyGenRequest{
+		UserID: "Selected <selected@example.invalid>", Unprotected: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSubkey(ctx, selected.Fingerprint, SubkeyGenRequest{
+		Usage: "encrypt", Algorithm: "ECDH", Curve: "Curve25519", Unprotected: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outsider, err := s.GenerateKeyWithSpec(ctx, KeyGenRequest{
+		UserID: "Outsider <outsider@example.invalid>", Unprotected: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := s.ListKeys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := repairPrimary(t, keys, selected.Fingerprint)
+	var unlocked KeySummary
+	locked := 0
+	for _, sub := range group.Subkeys {
+		if !sub.CanEncrypt || !sub.HasSecret {
+			continue
+		}
+		if sub.SecretProtection == "None" && unlocked.Fingerprint == "" {
+			unlocked = sub
+			continue
+		}
+		locked++
+	}
+	if unlocked.Fingerprint == "" || locked == 0 {
+		t.Fatalf("unlocked=%q locked=%d", unlocked.Fingerprint, locked)
+	}
+	other := repairEncryptSub(t, repairPrimary(t, keys, outsider.Fingerprint))
+	plain := "outsider-then-unlocked"
+	cipher, err := s.EncryptText(ctx, plain, EncryptOptions{
+		RecipientFprints: []string{other.Fingerprint, unlocked.Fingerprint},
+		Cipher:           "AES256", Armor: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, ok := zeroPKESKKeyID([]byte(cipher), other.KeyID)
+	if !ok {
+		t.Fatal("could not hide the outsider")
+	}
+	insp := Inspect(hidden)
+	if insp.Anonymous < 1 || len(insp.NamedKeyIDs)+len(insp.NamedFPs) < 1 {
+		t.Fatalf("mixed recipients %+v", insp)
+	}
+	pub, err := s.MailPublicBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(pub)
+	sec, err := s.MailSecretBytes(ctx, selected.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(sec)
+	orders := [][]byte{hidden, swapLeadingPKESK(t, hidden)}
+	for i, data := range orders {
+		res, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+			Data: data, Mode: AttemptKey, Public: pub, Secret: sec,
+			AllowHidden: true, TextStrict: true,
+		})
+		if err != nil || string(res.Plain) != plain {
+			t.Fatalf("order %d %v", i, err)
+		}
+		wipe(res.Plain)
+	}
 }
 
 func TestExtractAndPasswordVerifyUsePublic(t *testing.T) {

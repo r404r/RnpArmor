@@ -119,11 +119,18 @@ func publishStaged(dir, held *os.File, _, destLeaf string) error {
 		return err
 	}
 	nameLen := len(utf16)*2 - 2
-	if nameLen < 0 {
+	if nameLen < 2 {
 		return errors.New("decrypt output is not staged")
 	}
+	// FILE_RENAME_INFORMATION on 64-bit Windows is 24 bytes. That size already
+	// includes one WCHAR. The buffer is the structure size plus the remaining
+	// name bytes, not the name field's offset plus the name.
+	// https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information#remarks
 	var dummy fileRenameInformation
-	bufferSize := int(unsafe.Offsetof(dummy.FileName)) + nameLen
+	bufferSize := int(unsafe.Sizeof(dummy)) + nameLen - 2
+	if min := windowsRenameBytes(nameLen); bufferSize < min {
+		bufferSize = min
+	}
 	buffer := make([]byte, bufferSize)
 	info := (*fileRenameInformation)(unsafe.Pointer(&buffer[0]))
 	info.ReplaceIfExists = 0

@@ -48,6 +48,7 @@ type decryptPane struct {
 	subHold    bool
 	subFPs     []string
 	subSel     string
+	subQ       string
 	result     decryptResult
 	picker     bool
 	pickerSel  string
@@ -91,6 +92,7 @@ type decryptJob struct {
 	pass      []byte
 	unlockFP  string
 	retry     bool
+	explicit  bool
 	dest      string
 	srcPath   string
 	srcDigest [32]byte
@@ -177,6 +179,7 @@ func (s *uiState) invalidateDecrypt(file bool) {
 	p.subHold = false
 	p.subFPs = nil
 	p.subSel = ""
+	p.subQ = ""
 	p.mismatch = false
 	p.canceled = false
 	p.committed = false
@@ -680,6 +683,11 @@ func knownKeyMismatch(p *decryptPane, matches []rnp.DecryptGroup) bool {
 	if p == nil || p.chosenFP == "" {
 		return false
 	}
+	// A named mismatch rejects a hand-picked group only when every recipient
+	// is named. An anonymous recipient keeps the explicitly chosen group.
+	if p.insp.Anonymous > 0 {
+		return false
+	}
 	if len(p.insp.NamedKeyIDs) == 0 && len(p.insp.NamedFPs) == 0 {
 		return false
 	}
@@ -727,16 +735,15 @@ func (s *uiState) viewDecryptPicker(c *ui.Context, file bool) {
 			if !p.pickerAll {
 				list = s.decryptMatches(p)
 			}
-			q := strings.ToLower(strings.TrimSpace(p.pickerQ))
 			ui.Scroll(c).Height(220).Children(func() {
 				ui.RadioGroup(c, func() {
 					for _, g := range list {
-						if q != "" && !strings.Contains(strings.ToLower(g.Name+" "+g.PrimaryFP), q) {
-							continue
-						}
 						label := g.PrimaryFP
 						if strings.TrimSpace(g.Name) != "" {
 							label = g.Name + " " + g.PrimaryFP
+						}
+						if !decryptQueryHit(p.pickerQ, label) {
+							continue
 						}
 						ui.Radio(c, &p.pickerSel, g.PrimaryFP, label)
 					}
@@ -746,7 +753,7 @@ func (s *uiState) viewDecryptPicker(c *ui.Context, file bool) {
 				if rnpButton(c, s.tr("btn.cancel")).Clicked() {
 					open = false
 				}
-				ok := p.pickerSel != ""
+				ok := pickerChoiceVisible(p.pickerSel, p.pickerQ, list)
 				if rnpPrimaryButton(c, s.tr("btn.confirm")).Disabled(!ok).Clicked() && ok {
 					p.chosenFP = p.pickerSel
 					p.mode = decModeSpecify
@@ -774,6 +781,43 @@ func (s *uiState) viewDecryptPicker(c *ui.Context, file bool) {
 	}
 }
 
+func decryptQueryHit(q, text string) bool {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(text), q)
+}
+
+func pickerChoiceVisible(sel, q string, list []rnp.DecryptGroup) bool {
+	if sel == "" {
+		return false
+	}
+	for _, g := range list {
+		if g.PrimaryFP != sel {
+			continue
+		}
+		label := g.PrimaryFP
+		if strings.TrimSpace(g.Name) != "" {
+			label = g.Name + " " + g.PrimaryFP
+		}
+		return decryptQueryHit(q, label)
+	}
+	return false
+}
+
+func subkeyChoiceVisible(sel, q string, fps []string) bool {
+	if sel == "" {
+		return false
+	}
+	for _, fp := range fps {
+		if fp == sel && decryptQueryHit(q, fp) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
 	p := s.decryptPane(file)
 	if !p.subPick {
@@ -786,13 +830,18 @@ func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
 		ui.Column(c).Width(520).MaxWidth(width - 48).Gap(8).Children(func() {
 			ui.Text(c, s.tr("btn.choose_subkey")).FontSize(18).Bold()
 			ui.Text(c, s.tr("note.subkey_candidates")).TextColor(c.Theme().TextMuted)
+			ui.SearchField(c, &p.subQ).Placeholder(s.tr("placeholder.key_filter")).FocusBind(&s.decryptFocus, "sub-filter")
+			ui.Text(c, s.tr("label.needs_passphrase")).TextColor(c.Theme().TextMuted)
 			ui.Scroll(c).Height(220).Children(func() {
 				ui.RadioGroup(c, func() {
 					for _, fp := range p.subFPs {
-						label := s.tr("label.unlock_sub") + " · " + s.tr("label.needs_passphrase") + "\n" + fp
+						if !decryptQueryHit(p.subQ, fp) {
+							continue
+						}
+						label := fp
 						if g, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); ok {
 							if m, ok := g.MemberByFP(fp); ok && m.Revoked {
-								label = s.tr("badge.revoked") + " · " + label
+								label = s.tr("badge.revoked") + " " + fp
 							}
 						}
 						ui.Radio(c, &p.subSel, fp, label)
@@ -803,8 +852,8 @@ func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
 				if rnpButton(c, s.tr("btn.cancel")).Clicked() {
 					open = false
 				}
-				ok := p.subSel != ""
-				if rnpPrimaryButton(c, s.tr("btn.confirm")).Disabled(!ok).Clicked() && ok {
+				ok := subkeyChoiceVisible(p.subSel, p.subQ, p.subFPs)
+				if rnpPrimaryButton(c, s.tr("btn.unlock_subkey")).Disabled(!ok).Clicked() && ok {
 					p.unlockFP = p.subSel
 					p.unlockSub = true
 					p.unlock = true
@@ -821,6 +870,7 @@ func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
 	if was && !open && p.subPick {
 		p.subPick = false
 		p.subSel = ""
+		p.subQ = ""
 		p.subHold = false
 		s.decryptFocus = "key-trigger"
 	}
@@ -871,7 +921,8 @@ func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 			if p.subHold {
 				p.subPick = true
 				p.subSel = ""
-				s.decryptFocus = "key-trigger"
+				p.subQ = ""
+				s.decryptFocus = "sub-filter"
 				return
 			}
 			s.cancelDecrypt(file)
@@ -1015,6 +1066,7 @@ func (s *uiState) captureDecryptJob(file bool, act int) decryptJob {
 		p.unlock = false
 		p.subPick = false
 	}
+	job.explicit = p.mode == decModeSpecify
 	if !file {
 		job.data = append([]byte(nil), []byte(s.textDecryptInput)...)
 	}
@@ -1032,6 +1084,23 @@ func (s *uiState) decryptJobCurrent(job decryptJob) bool {
 	return true
 }
 
+// decryptReceiptCurrent reports whether a publish that already won still
+// belongs on the form. Cancel does not retire it. A new source or
+// destination does: the late callback must not write the old path back.
+func (s *uiState) decryptReceiptCurrent(job decryptJob) bool {
+	if s.mainClosed || s.wsGen != job.wsGen {
+		return false
+	}
+	p := s.decryptPane(job.file)
+	if p.inputID != job.inputID {
+		return false
+	}
+	if job.file && (s.fileDst != job.dest || s.fileSrc != job.srcPath) {
+		return false
+	}
+	return true
+}
+
 func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 	s.busy = false
 	s.decryptCancel = nil
@@ -1043,6 +1112,10 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 	current := s.decryptJobCurrent(job)
 	p := s.decryptPane(job.file)
 	if res.published != "" {
+		if !s.decryptReceiptCurrent(job) {
+			s.clearDecryptSecret(p, job.file)
+			return
+		}
 		p.committed = true
 		p.canceled = false
 		p.receipt = res.published
@@ -1077,9 +1150,10 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 		p.subHold = true
 		p.subFPs = append([]string(nil), res.unlockFPs...)
 		p.subSel = ""
+		p.subQ = ""
 		p.unlock = false
 		p.unlockBad = false
-		s.decryptFocus = "key-trigger"
+		s.decryptFocus = "sub-filter"
 		return
 	}
 	if res.needUnlock {
@@ -1226,7 +1300,13 @@ func runDecryptJob(ctx context.Context, job decryptJob, s *uiState) decryptDone 
 		wipeBytes(pub)
 		wipeBytes(sec)
 	}()
-	hidden := job.insp.Anonymous > 0 && len(rnp.MatchGroups([]rnp.DecryptGroup{group}, job.insp.NamedKeyIDs, job.insp.NamedFPs)) == 0
+	// Automatic matching does not adopt a group from an anonymous packet.
+	// When the ciphertext names any recipient, only an explicit group or a
+	// retry of one of its subkeys may decrypt an anonymous packet. A fully
+	// anonymous message still allows the chosen group. The secret above is
+	// only that group, and a retry fingerprint was checked before export.
+	namedPresent := len(job.insp.NamedKeyIDs) > 0 || len(job.insp.NamedFPs) > 0
+	hidden := job.insp.Anonymous > 0 && (job.explicit || job.retry || !namedPresent)
 	req := rnp.AttemptRequest{
 		Data: job.data, Mode: rnp.AttemptKey, Public: pub, Secret: sec,
 		AllowHidden: hidden, TextStrict: !job.file,
@@ -1481,6 +1561,9 @@ func loadOneSecret(ctx context.Context, job decryptJob) (pub, sec []byte, group 
 		return nil, nil, group, rnp.ErrDecryptMismatch
 	}
 	if job.retry && job.unlockFP != "" {
+		if _, ok := g.MemberByFP(job.unlockFP); !ok {
+			return nil, nil, g, rnp.ErrDecryptMismatch
+		}
 		sec, err = sess.MailSecretOne(ctx, job.unlockFP)
 	} else {
 		sec, err = sess.MailSecretBytes(ctx, g.PrimaryFP)
@@ -1550,19 +1633,23 @@ func (s *uiState) viewKeyResult(c *ui.Context, res decryptResult) {
 }
 
 func (s *uiState) viewDecryptFileResult(c *ui.Context) {
-	p := &s.fileDec
-	if p.canceled && !p.committed {
+	s.mu.Lock()
+	canceled := s.fileDec.canceled
+	committed := s.fileDec.committed
+	result := s.fileDec.result
+	s.mu.Unlock()
+	if canceled && !committed {
 		ui.Text(c, s.tr("status.decrypt_canceled"))
 	}
-	if p.result.extract {
+	if result.extract {
 		ui.Text(c, s.tr("note.extract_unverified")).Bold()
-	} else if p.result.kind == "key" {
-		s.viewKeyResult(c, p.result)
-	} else if p.result.kind == "pass" {
+	} else if result.kind == "key" {
+		s.viewKeyResult(c, result)
+	} else if result.kind == "pass" {
 		ui.Text(c, s.tr("note.decrypt_pass_result"))
 	}
-	if !p.result.extract && p.result.hasVer && p.result.report != "" {
-		ui.Text(c, p.result.report).Selectable()
+	if !result.extract && result.hasVer && result.report != "" {
+		ui.Text(c, result.report).Selectable()
 	}
 	ui.Text(c, s.tr("label.decrypt_result")).Bold()
 	s.copyClearRow(c, &s.fileOutput, "btn.copy_result", nil)
