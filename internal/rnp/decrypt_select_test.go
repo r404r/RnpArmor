@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -731,8 +732,26 @@ func TestStageAbortAfterDirectoryRename(t *testing.T) {
 	leaf := filepath.Base(matches[0])
 	renamed := filepath.Join(parent, "renamed")
 	if err := os.Rename(dir, renamed); err != nil {
-		st.Abort()
-		t.Fatal(err)
+		// Windows can deny a directory rename while the staged file is open.
+		// In that case abort must still delete the file and release the handles.
+		if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) {
+			st.Abort()
+			t.Fatal(err)
+		}
+		if err := st.Abort(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(dir, renamed); err != nil {
+			t.Fatalf("rename after abort: %v", err)
+		}
+		entries, err := os.ReadDir(renamed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("unexpected files after abort: %v", entries)
+		}
+		return
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		st.Abort()
