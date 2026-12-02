@@ -302,6 +302,42 @@ func TestSharedKeyTableHighContrastScroll(t *testing.T) {
 	}
 }
 
+func TestSharedKeyTableKeepsNamesInsideRowsAtLargeText(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		width       float32
+		customWidth float32
+	}{
+		{name: "default", width: 170},
+		{name: "manually narrowed", width: 120, customWidth: 120},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := secretKeyTableFixture(LangEN)
+			s.keyFilter = keyFilterAll
+			s.keySplitPct = 0
+			s.selected = s.keys[0].Fingerprint
+			if tc.customWidth > 0 {
+				s.keyTable.Columns.Widths = map[string]float32{"name": tc.customWidth}
+			}
+			tt := ui.NewTester(s.view, 680, 769)
+			tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+			_, top := keyTableImageOrigin(t, tt, s)
+			nameHeader, foundName := tt.Find(s.tr("col.name"))
+			idHeader, foundID := tt.Find(s.tr("col.key_id"))
+			if !foundName || !foundID {
+				t.Fatal("missing name or ID column")
+			}
+			if width := idHeader.X - nameHeader.X; math.Abs(float64(width-tc.width)) > 1 {
+				t.Errorf("name column width = %.1f, want %.1f", width, tc.width)
+			}
+			name, ok := tt.Find(s.keys[0].PrimaryUID)
+			if !ok || name.Y < float32(top) || name.Y+name.H > float32(top+34) || name.H > 30 {
+				t.Fatalf("table name box %+v is not a single line inside row at y=%d", name, top)
+			}
+		})
+	}
+}
+
 func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
 	cases := []struct {
 		name   string

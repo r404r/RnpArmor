@@ -50,7 +50,9 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 	// Measure the declared columns before the short-ID name flexes.
 	// A wide pane then keeps the original name width.
 	width, first, last := keyTableRowExtent(cols, s.keyTable.Columns)
-	if s.keyIDMode == keyIDModeShort {
+	// At larger text sizes, preserve the default name width and let the
+	// table scroll horizontally so short names still fit.
+	if s.keyIDMode == keyIDModeShort && c.Preferences().TextScale <= 1 {
 		cols[1].Width = 0
 	}
 	now := time.Now().UTC()
@@ -182,7 +184,7 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 			ui.Text(c, subkeyUsageText(s.lang(), k))
 			return
 		}
-		ui.Text(c, k.PrimaryUID)
+		ui.Text(c, k.PrimaryUID).SingleLine()
 	case 2:
 		ui.Text(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
 	case 3:
