@@ -53,6 +53,11 @@ func TestSecretKeyTableRendering(t *testing.T) {
 					t.Fatalf("missing original localized label %q", key)
 				}
 			}
+			status, ok := tt.Find(s.tr("col.status"))
+			if !ok {
+				t.Fatal("missing status column")
+			}
+			end := int(math.Round(float64(status.X + status.W)))
 			check := func() {
 				t.Helper()
 				x, top := keyTableImageOrigin(t, tt, s)
@@ -72,13 +77,13 @@ func TestSecretKeyTableRendering(t *testing.T) {
 				} {
 					// At the top of the row, the text and primary marker
 					// leave room to sample through all five column joins.
-					assertKeyRowPixels(t, frame, x+4, x+622, top+34*row.i+5, row.fill)
+					assertKeyRowPixels(t, frame, x+4, end-6, top+34*row.i+5, row.fill)
 				}
 				if got := frame.RGBAAt(x+6, top+3*34+17); got != rgbaKeyColor(keyRowGroupMark) {
 					t.Fatalf("selected invalid primary lost its short marker: %v", got)
 				}
-				assertKeyRowPixels(t, frame, x+2, x+625, top+3*34+2, rgbaKeyColor(keyRowSelection))
-				if got := frame.RGBAAt(x+626, top+3*34+16); got != rgbaKeyColor(keyRowSelection) {
+				assertKeyRowPixels(t, frame, x+2, end-3, top+3*34+2, rgbaKeyColor(keyRowSelection))
+				if got := frame.RGBAAt(end-2, top+3*34+16); got != rgbaKeyColor(keyRowSelection) {
 					t.Fatalf("selected row has no closed right edge: %v", got)
 				}
 			}
@@ -88,11 +93,11 @@ func TestSecretKeyTableRendering(t *testing.T) {
 			frame := tt.Image()
 			text := rgbaKeyColor(rnpLightTheme(ui.Preferences{HighContrast: true}).Text)
 			white := color.RGBA{255, 255, 255, 255}
-			assertKeyRowPixels(t, frame, x+2, x+625, top+2*34+1, text)
-			assertKeyRowPixels(t, frame, x+2, x+625, top+3*34+1, text)
-			assertKeyRowPixels(t, frame, x+4, x+622, top+3*34+3, white)
-			assertKeyRowPixels(t, frame, x+2, x+625, top+3*34+5, text)
-			assertKeyRowPixels(t, frame, x+4, x+622, top+7*34+1, white)
+			assertKeyRowPixels(t, frame, x+2, end-3, top+2*34+1, text)
+			assertKeyRowPixels(t, frame, x+2, end-3, top+3*34+1, text)
+			assertKeyRowPixels(t, frame, x+4, end-6, top+3*34+3, white)
+			assertKeyRowPixels(t, frame, x+2, end-3, top+3*34+5, text)
+			assertKeyRowPixels(t, frame, x+4, end-6, top+7*34+1, white)
 		})
 	}
 }
@@ -156,6 +161,52 @@ func TestSecretKeyTableInteractionsAndHorizontalScroll(t *testing.T) {
 	}
 	if s.keyFilter != keyFilterAll || !tt.HasText(s.keys[4].PrimaryUID) {
 		t.Fatal("All filter did not restore public rows")
+	}
+}
+
+func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		t.Run(string(lang), func(t *testing.T) {
+			capture := func(width int) (*image.RGBA, int, int, int) {
+				s := secretKeyTableFixture(lang)
+				s.keySplitPct = 0 // Use the same initial split as the app.
+				tt := ui.NewTester(s.view, width, 769)
+				status, ok := tt.Find(s.tr("col.status"))
+				if !ok {
+					t.Fatal("missing status column")
+				}
+				x, top := keyTableImageOrigin(t, tt, s)
+				return tt.Image(), x, top + 3*34, int(math.Round(float64(status.X)))
+			}
+
+			wide, _, wideRow, wideStatus := capture(1380)
+			frame, left, row, status := capture(1120)
+			blue := rgbaKeyColor(keyRowSelection)
+			if got := frame.RGBAAt(left+6, row+16); got != rgbaKeyColor(keyRowGroupMark) {
+				t.Fatalf("selected revoked primary lost its short marker: %v", got)
+			}
+			right := status
+			for right < frame.Bounds().Max.X && frame.RGBAAt(right, row+2) == blue {
+				right++
+			}
+			if right == status || frame.RGBAAt(right-1, row+16) != blue {
+				t.Fatal("selected revoked primary lost its right outline at the default split")
+			}
+			assertKeyRowPixels(t, frame, left+1, right-1, row+2, blue)
+			assertKeyRowPixels(t, frame, left+1, right-1, row+32, blue)
+			if frame.RGBAAt(left+1, row+16) != blue {
+				t.Fatal("selected revoked primary lost its left outline")
+			}
+			// The status cell must render identically to the same cell with
+			// room to spare, including the end of its bold status label.
+			for dy := 1; dy < 33; dy++ {
+				for dx := 0; dx <= right-status; dx++ {
+					if got, want := frame.RGBAAt(status+dx, row+dy), wide.RGBAAt(wideStatus+dx, wideRow+dy); got != want {
+						t.Fatalf("status cell differs at (%d, %d): %v, want %v", dx, dy, got, want)
+					}
+				}
+			}
+		})
 	}
 }
 

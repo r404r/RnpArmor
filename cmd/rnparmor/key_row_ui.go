@@ -37,6 +37,11 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 	var first, last int
 	if mine {
 		width, first, last = keyTableRowExtent(cols, s.keyTable.Columns)
+		if s.keyIDMode == keyIDModeShort {
+			// Let the name use the room left by fixed columns. Compute
+			// the cap first so it keeps its original width on wide panes.
+			cols[1].Width = 0
+		}
 	}
 	now := time.Now().UTC()
 	table := ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
