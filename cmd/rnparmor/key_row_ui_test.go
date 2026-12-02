@@ -197,14 +197,23 @@ func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
 			if frame.RGBAAt(left+1, row+16) != blue {
 				t.Fatal("selected revoked primary lost its left outline")
 			}
-			// The status cell must render identically to the same cell with
-			// room to spare, including the end of its bold status label.
-			for dy := 1; dy < 33; dy++ {
-				for dx := 0; dx <= right-status; dx++ {
-					if got, want := frame.RGBAAt(status+dx, row+dy), wide.RGBAAt(wideStatus+dx, wideRow+dy); got != want {
-						t.Fatalf("status cell differs at (%d, %d): %v, want %v", dx, dy, got, want)
+			// Compare the end of the glyphs with the wide reference. Moving
+			// the cell changes antialiasing on some platforms, so compare
+			// dark strokes and allow one pixel of rasterization variance.
+			inkEnd := func(img *image.RGBA, start, top int) int {
+				for dx := right - status - 3; dx >= 0; dx-- {
+					for dy := 5; dy < 29; dy++ {
+						p := img.RGBAAt(start+dx, top+dy)
+						if int(p.R)+int(p.G)+int(p.B) < 3*150 {
+							return dx
+						}
 					}
 				}
+				return -1
+			}
+			got, want := inkEnd(frame, status, row), inkEnd(wide, wideStatus, wideRow)
+			if got < 0 || want < 0 || got < want-1 || got > want+1 {
+				t.Fatalf("status text ends at pixel %d at the default split, wide reference ends at %d", got, want)
 			}
 		})
 	}
