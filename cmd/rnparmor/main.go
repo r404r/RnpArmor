@@ -140,6 +140,7 @@ type uiState struct {
 	keyJSONOpen   bool
 
 	keyWindowMinHeight int
+	keyToolbarCompact  bool
 
 	newKeyWin       *mygo.Window
 	newKeyName      string
@@ -854,7 +855,8 @@ func (s *uiState) view(c *ui.Context) {
 	const contentPadding = 14
 	prepareSurface(c)
 	s.flushPendingToasts(c)
-	var keyPane, statusBar ui.Element
+	var keys keysLayout
+	var statusBar ui.Element
 	shell := ui.Column(c).Fill().Children(func() {
 		s.viewIntegratedMenuBar(c)
 		ui.Column(c).Padding(contentPadding).Gap(10).Grow(1).MinHeight(0).Children(func() {
@@ -871,7 +873,7 @@ func (s *uiState) view(c *ui.Context) {
 				ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 					switch s.tab {
 					case 0:
-						keyPane = s.viewKeys(c)
+						keys = s.viewKeys(c)
 					case 1:
 						s.viewTextStudio(c)
 					case 2:
@@ -890,9 +892,7 @@ func (s *uiState) view(c *ui.Context) {
 		})
 		statusBar = s.viewStatusBar(c)
 	})
-	if s.mainWin != nil {
-		s.updateKeysWindowMinimum(c, shell, keyPane, statusBar, contentPadding)
-	}
+	s.updateKeysLayout(c, shell, keys, statusBar, contentPadding)
 	s.viewToastViewport(c)
 	if s.quitConfirmOpen {
 		switch ui.AlertDialog(c, &s.quitConfirmOpen, s.tr("dlg.quit_title"), s.quitConfirmMessage(), s.tr("btn.cancel"), s.tr("btn.quit")) {

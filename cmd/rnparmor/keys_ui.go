@@ -33,10 +33,64 @@ const (
 	keyListPanePadding = 6
 )
 
-func (s *uiState) viewKeys(c *ui.Context) ui.Element {
+type keysLayout struct {
+	pane, toolbar, fullToolbar, compactToolbar ui.Element
+}
+
+type keyToolbarAction struct {
+	label string
+	run   func()
+}
+
+func (s *uiState) keyToolbarActions() []keyToolbarAction {
+	return []keyToolbarAction{
+		{s.tr("btn.import_file"), s.chooseImportFile},
+		{s.tr("btn.import_text"), s.openImportTextWindow},
+		{s.tr("btn.merge_certs"), s.chooseCertFile},
+		{s.tr("btn.refresh"), func() { s.run("action.list_keys", s.reloadKeys) }},
+		{s.tr("btn.search_keyserver"), s.openKeyserverSearch},
+	}
+}
+
+func keyToolbarMenu(m *ui.Menu, actions []keyToolbarAction) {
+	for _, action := range actions {
+		if m.Item(action.label).Chosen() {
+			action.run()
+		}
+	}
+}
+
+func (s *uiState) buildKeyToolbar(c *ui.Context, row ui.Element, actions []keyToolbarAction, compact, measure bool) {
+	row.Children(func() {
+		if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() && !measure {
+			s.openNewKeyWindow()
+		}
+		if compact {
+			s.menuBarButton(c, s.tr("btn.more_key_actions"), func(m *ui.Menu) {
+				if !measure {
+					keyToolbarMenu(m, actions)
+				}
+			})
+			return
+		}
+		for _, action := range actions {
+			if rnpButton(c, action.label).Clicked() && !measure {
+				action.run()
+			}
+		}
+	})
+}
+
+func (s *uiState) viewKeys(c *ui.Context) keysLayout {
 	t := c.Theme()
 	s.ensureKeyTable()
-	var pane ui.Element
+	if c.Preferences().TextScale > 1.25 {
+		// At larger text sizes, keep a line of the active font inside the
+		// table's fixed-height rows, including CJK glyphs and the outline.
+		_, line := c.MeasureText(0, ui.Span{Text: s.tr("badge.secret")})
+		s.keyTable.RowHeight = max(s.keyTable.RowHeight, float32(math.Ceil(float64(line)))+4)
+	}
+	var layout keysLayout
 	workspace := ui.Column(c).Gap(8).Grow(1).MinHeight(0)
 	if _, height := c.Size(); height*c.Zoom() < float32(s.keyWindowMinHeight) {
 		// A small screen or an extreme text size can still exceed the
@@ -45,26 +99,18 @@ func (s *uiState) viewKeys(c *ui.Context) ui.Element {
 	}
 	workspace.Children(func() {
 		ui.Column(c).Gap(8).Shrink(0).Children(func() {
-			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() {
-					s.openNewKeyWindow()
-				}
-				if rnpButton(c, s.tr("btn.import_file")).Clicked() {
-					s.chooseImportFile()
-				}
-				if rnpButton(c, s.tr("btn.import_text")).Clicked() {
-					s.openImportTextWindow()
-				}
-				if rnpButton(c, s.tr("btn.merge_certs")).Clicked() {
-					s.chooseCertFile()
-				}
-				if rnpButton(c, s.tr("btn.refresh")).Clicked() {
-					s.run("action.list_keys", s.reloadKeys)
-				}
-				if rnpButton(c, s.tr("btn.search_keyserver")).Clicked() {
-					s.openKeyserverSearch()
-				}
-			})
+			actions := s.keyToolbarActions()
+			row := func() ui.Element { return ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center) }
+			measure := func() ui.Element {
+				return row().Absolute().Top(0).Left(0).Right(0).Invisible()
+			}
+			layout.toolbar = row()
+			s.buildKeyToolbar(c, layout.toolbar, actions, s.keyToolbarCompact, false)
+			// Both measurements use this frame's width and font. Neither
+			// can affect layout, take focus, or run a command.
+			layout.fullToolbar, layout.compactToolbar = measure(), measure()
+			s.buildKeyToolbar(c, layout.fullToolbar, actions, false, true)
+			s.buildKeyToolbar(c, layout.compactToolbar, actions, true, true)
 			s.workspaceChooser(c)
 		})
 		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -100,7 +146,7 @@ func (s *uiState) viewKeys(c *ui.Context) ui.Element {
 			{Title: s.tr("col.algorithm"), ID: "alg", Width: 110, MinWidth: 96, Sortable: true},
 			{Title: s.tr("col.status"), ID: "status", Width: statusWidth, MinWidth: 68, Sortable: true},
 		}
-		pane = ui.SplitPercent(c, &s.keySplitPct, func() {
+		layout.pane = ui.SplitPercent(c, &s.keySplitPct, func() {
 			rnpCard(c).Fill().Padding(keyListPanePadding).Children(func() {
 				if len(rows) == 0 {
 					key := "empty.keys"
@@ -118,26 +164,36 @@ func (s *uiState) viewKeys(c *ui.Context) ui.Element {
 			})
 		}).Grow(1).MinHeight(0)
 	})
-	return pane
+	return layout
 }
 
-func (s *uiState) updateKeysWindowMinimum(c *ui.Context, shell, pane, statusBar ui.Element, bottomPadding float32) {
+func (s *uiState) updateKeysLayout(c *ui.Context, shell ui.Element, layout keysLayout, statusBar ui.Element, bottomPadding float32) {
 	keys := s.tab == 0
 	// Allow one full native table row, the header, and its overlay scrollbar.
 	paneMin := 2*(keyListPanePadding+1) + c.Theme().Space(8) + 1 + s.keyTable.RowHeight + 8
+	viewWidth, viewHeight := c.Size()
 	zoom := c.Zoom()
 	shell.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
 		height := 0
 		if keys {
-			top, status := pane.LayoutBounds().Y, statusBar.LayoutBounds().H
-			if top <= 0 || status <= 0 {
+			shown := layout.toolbar.LayoutBounds().H
+			full, compact := layout.fullToolbar.LayoutBounds().H, layout.compactToolbar.LayoutBounds().H
+			top, status := layout.pane.LayoutBounds().Y, statusBar.LayoutBounds().H
+			if shown <= 0 || full <= 0 || compact <= 0 || top <= 0 || status <= 0 {
 				return
 			}
-			// The final position includes the actual wrapping of all fixed
-			// controls at the current width, language and system text size.
-			height = int(math.Ceil(float64((top + paneMin + bottomPadding + status) * zoom)))
+			fixed := top - shown + paneMin + bottomPadding + status
+			fullHeight := float32(math.Ceil(float64((fixed + full) * zoom)))
+			useCompact := viewHeight*zoom < fullHeight
+			if useCompact != s.keyToolbarCompact {
+				s.keyToolbarCompact = useCompact
+				c.AnimationFrame()
+			}
+			// The native minimum must let a person resize through the
+			// breakpoint and still leave space for the compact layout.
+			height = int(math.Ceil(float64((fixed + min(full, compact)) * zoom)))
 		}
-		if height == s.keyWindowMinHeight {
+		if s.mainWin == nil || height == s.keyWindowMinHeight {
 			return
 		}
 		s.keyWindowMinHeight = height
@@ -167,14 +223,31 @@ func (s *uiState) updateKeysWindowMinimum(c *ui.Context, shell, pane, statusBar 
 			if clientHeight < height {
 				window.Invalidate() // Clip the unfitted controls on the next frame.
 			}
-			if clientHeight > client.Height && !window.IsMaximized() && !window.IsFullScreen() {
-				if work.Height > decoration {
-					y := max(work.Y, min(frame.Y, work.Y+work.Height-clientHeight-decoration))
-					client.Y += y - frame.Y
-				}
-				client.Height = clientHeight
-				window.SetContentBounds(client)
+			if clientHeight <= client.Height {
+				return
 			}
+			// Let the window manager finish any resize already in flight.
+			// Only repair a still-short window for the width we measured.
+			time.AfterFunc(120*time.Millisecond, func() {
+				mygo.RunOnMain(func() {
+					if window.IsDestroyed() || s.tab != 0 || s.keyWindowMinHeight != height ||
+						window.IsMaximized() || window.IsFullScreen() {
+						return
+					}
+					now := window.ContentBounds()
+					if now.Width != client.Width || now.Height != client.Height ||
+						math.Abs(float64(float32(now.Width)-viewWidth*zoom)) > 1 {
+						return
+					}
+					frame := window.Bounds()
+					if work.Height > decoration {
+						y := max(work.Y, min(frame.Y, work.Y+work.Height-clientHeight-decoration))
+						now.Y += y - frame.Y
+					}
+					now.Height = clientHeight
+					window.SetContentBounds(now)
+				})
+			})
 		})
 	})
 }
