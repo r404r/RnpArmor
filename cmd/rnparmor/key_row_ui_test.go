@@ -18,28 +18,48 @@ func TestSecretKeyRowStyle(t *testing.T) {
 	group := rnp.KeySummary{HasSecret: true, IsProtected: true, IsLocked: true, Subkeys: []rnp.KeySummary{{}}}
 	revoked := group
 	revoked.IsRevoked, revoked.ExpiresUnix = true, 99
+	publicGroup := rnp.KeySummary{Subkeys: []rnp.KeySummary{{}}}
+	revokedPublic := publicGroup
+	revokedPublic.IsRevoked = true
 	for _, tc := range []struct {
-		name     string
-		filter   int
-		row      keyTableRow
-		selected bool
-		want     keyRowAppearance
+		name        string
+		row         keyTableRow
+		groupSecret bool
+		selected    bool
+		want        keyRowAppearance
 	}{
-		{"locked grouped primary", keyFilterMine, keyTableRow{Key: group}, false, keyRowAppearance{grouped: true}},
-		{"revoked primary selected", keyFilterMine, keyTableRow{Key: revoked}, true, keyRowAppearance{grouped: true, invalid: true, selected: true}},
-		{"expired secret subkey", keyFilterMine, keyTableRow{Key: rnp.KeySummary{HasSecret: true, ExpiresUnix: 100}, Sub: true}, false, keyRowAppearance{invalid: true}},
-		{"valid secret subkey", keyFilterMine, keyTableRow{Key: rnp.KeySummary{HasSecret: true, ExpiresUnix: 101}, Sub: true}, false, keyRowAppearance{}},
-		{"expired public placeholder", keyFilterMine, keyTableRow{Key: rnp.KeySummary{ExpiresUnix: 99}, Sub: true}, false, keyRowAppearance{}},
-		{"valid standalone primary", keyFilterMine, keyTableRow{Key: rnp.KeySummary{HasSecret: true}}, false, keyRowAppearance{}},
-		{"expired standalone selected", keyFilterMine, keyTableRow{Key: rnp.KeySummary{HasSecret: true, ExpiresUnix: 99}}, true, keyRowAppearance{invalid: true, selected: true}},
-		{"show all", keyFilterAll, keyTableRow{Key: revoked}, true, keyRowAppearance{}},
-		{"public view", keyFilterPublic, keyTableRow{Key: rnp.KeySummary{IsRevoked: true}}, true, keyRowAppearance{}},
+		{"locked grouped primary", keyTableRow{Key: group}, true, false, keyRowAppearance{grouped: true}},
+		{"revoked primary selected", keyTableRow{Key: revoked}, true, true, keyRowAppearance{grouped: true, invalid: true, selected: true}},
+		{"expired secret subkey", keyTableRow{Key: rnp.KeySummary{HasSecret: true, ExpiresUnix: 100}, Sub: true}, true, false, keyRowAppearance{invalid: true}},
+		{"valid secret subkey", keyTableRow{Key: rnp.KeySummary{HasSecret: true, ExpiresUnix: 101}, Sub: true}, true, false, keyRowAppearance{}},
+		{"expired public placeholder", keyTableRow{Key: rnp.KeySummary{ExpiresUnix: 99}, Sub: true}, true, false, keyRowAppearance{}},
+		{"selected public placeholder", keyTableRow{Key: rnp.KeySummary{IsRevoked: true}, Sub: true}, true, true, keyRowAppearance{selected: true}},
+		{"valid standalone primary", keyTableRow{Key: rnp.KeySummary{HasSecret: true}}, true, false, keyRowAppearance{}},
+		{"selected standalone primary", keyTableRow{Key: rnp.KeySummary{HasSecret: true}}, true, true, keyRowAppearance{selected: true}},
+		{"expired standalone selected", keyTableRow{Key: rnp.KeySummary{HasSecret: true, ExpiresUnix: 99}}, true, true, keyRowAppearance{invalid: true, selected: true}},
+		{"valid public primary", keyTableRow{Key: publicGroup}, false, false, keyRowAppearance{grouped: true}},
+		{"revoked grouped public primary", keyTableRow{Key: revokedPublic}, false, false, keyRowAppearance{grouped: true, invalid: true}},
+		{"revoked public primary selected", keyTableRow{Key: rnp.KeySummary{IsRevoked: true}}, false, true, keyRowAppearance{invalid: true, selected: true}},
+		{"expired public subkey", keyTableRow{Key: rnp.KeySummary{ExpiresUnix: 100}, Sub: true}, false, false, keyRowAppearance{invalid: true}},
+		{"valid public subkey selected", keyTableRow{Key: rnp.KeySummary{ExpiresUnix: 101}, Sub: true}, false, true, keyRowAppearance{selected: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := keyRowStyle(tc.filter, tc.row, keyStatusCode(tc.row.Key, now), tc.selected); got != tc.want {
+			if got := keyRowStyle(tc.row, tc.groupSecret, keyStatusCode(tc.row.Key, now), tc.selected); got != tc.want {
 				t.Fatalf("style %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestKeyGroupHasSecret(t *testing.T) {
+	secret := rnp.KeySummary{Fingerprint: "SEC", HasSecret: true, Subkeys: []rnp.KeySummary{{Fingerprint: "HOLD"}}}
+	public := rnp.KeySummary{Fingerprint: "PUB", Subkeys: []rnp.KeySummary{{Fingerprint: "PSUB", ExpiresUnix: 1}}}
+	rows := buildKeyTableRows([]rnp.KeySummary{secret, public}, nil)
+	if !keyGroupHasSecret(rows, rows[0]) || !keyGroupHasSecret(rows, rows[1]) {
+		t.Fatal("secret group was not recognized for its primary and placeholder subkey")
+	}
+	if keyGroupHasSecret(rows, rows[2]) || keyGroupHasSecret(rows, rows[3]) {
+		t.Fatal("public group was treated as a secret group")
 	}
 }
 
@@ -164,64 +184,203 @@ func TestSecretKeyTableInteractionsAndHorizontalScroll(t *testing.T) {
 	}
 }
 
-func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
-	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
-		t.Run(string(lang), func(t *testing.T) {
-			capture := func(width int) (*image.RGBA, int, int, int) {
-				s := secretKeyTableFixture(lang)
-				s.keySplitPct = 0 // Use the same initial split as the app.
-				tt := ui.NewTester(s.view, width, 769)
-				status, ok := tt.Find(s.tr("col.status"))
-				if !ok {
-					t.Fatal("missing status column")
-				}
-				if !tt.HasText(s.tr("badge.revoked")) {
-					t.Fatal("missing localized revoked status")
-				}
-				x, top := keyTableImageOrigin(t, tt, s)
-				return tt.Image(), x, top + 3*34, int(math.Round(float64(status.X)))
-			}
+func TestSharedKeyRowColors(t *testing.T) {
+	white := color.RGBA{255, 255, 255, 255}
+	purple := rgbaKeyColor(keyRowGroupFill)
+	gray := rgbaKeyColor(keyRowInvalidFill)
+	blue := rgbaKeyColor(keyRowSelection)
+	mark := rgbaKeyColor(keyRowGroupMark)
+	base := secretKeyTableFixture(LangEN)
+	coast := base.keys[1].Fingerprint
+	lone := base.keys[2].Fingerprint
+	public := base.keys[4].Fingerprint
+	harbor := base.keys[5]
+	render := func(filter int, selected, sub string) (*ui.Tester, *uiState, int, int, int) {
+		t.Helper()
+		s := secretKeyTableFixture(LangEN)
+		s.keyFilter = filter
+		s.selected = selected
+		s.selectedSubkey = sub
+		tt := ui.NewTester(s.view, 1380, 900)
+		status, ok := tt.Find(s.tr("col.status"))
+		if !ok {
+			t.Fatal("missing status column")
+		}
+		x, top := keyTableImageOrigin(t, tt, s)
+		return tt, s, x, int(math.Round(float64(status.X + status.W))), top
+	}
+	check := func(tt *ui.Tester, x, end, top int, fills []color.RGBA) {
+		t.Helper()
+		frame := tt.Image()
+		for i, fill := range fills {
+			assertKeyRowPixels(t, frame, x+4, end-6, top+34*i+5, fill)
+		}
+	}
 
-			wide, _, wideRow, wideStatus := capture(1380)
-			frame, left, row, status := capture(1120)
-			blue := rgbaKeyColor(keyRowSelection)
-			if got := frame.RGBAAt(left+6, row+16); got != rgbaKeyColor(keyRowGroupMark) {
-				t.Fatalf("selected revoked primary lost its short marker: %v", got)
-			}
-			right := status
-			for right < frame.Bounds().Max.X && frame.RGBAAt(right, row+2) == blue {
-				right++
-			}
-			if right == status || frame.RGBAAt(right-1, row+16) != blue {
-				t.Fatal("selected revoked primary lost its right outline at the default split")
-			}
-			assertKeyRowPixels(t, frame, left+1, right-1, row+2, blue)
-			assertKeyRowPixels(t, frame, left+1, right-1, row+32, blue)
-			if frame.RGBAAt(left+1, row+16) != blue {
-				t.Fatal("selected revoked primary lost its left outline")
-			}
-			// Compare the end of the glyphs with the wide reference. Moving
-			// the cell changes antialiasing on some platforms, so compare
-			// dark strokes and allow one pixel of rasterization variance.
-			inkEnd := func(img *image.RGBA, start, top int) int {
-				for dx := right - status - 3; dx >= 0; dx-- {
-					for dy := 5; dy < 29; dy++ {
-						p := img.RGBAAt(start+dx, top+dy)
-						if int(p.R)+int(p.G)+int(p.B) < 3*150 {
-							return dx
+	tt, s, x, end, top := render(keyFilterAll, coast, "")
+	check(tt, x, end, top, []color.RGBA{purple, white, gray, gray, gray, white, gray, white, gray, purple, white, gray})
+	frame := tt.Image()
+	if got := frame.RGBAAt(x+6, top+3*34+17); got != mark {
+		t.Fatalf("All filter lost the revoked primary marker: %v", got)
+	}
+	assertKeyRowPixels(t, frame, x+2, end-3, top+3*34+2, blue)
+	if tt.HasText(s.tr("btn.certify_uids")) {
+		t.Fatal("secret selection shows a public-only action")
+	}
+	if !tt.HasText(s.tr("btn.copy_secret")) {
+		t.Fatal("secret selection lost its detail action")
+	}
+
+	tt, s, x, end, top = render(keyFilterAll, harbor.Fingerprint, "")
+	frame = tt.Image()
+	assertKeyRowPixels(t, frame, x+4, end-6, top+9*34+5, purple)
+	if got := frame.RGBAAt(x+6, top+9*34+17); got != mark {
+		t.Fatalf("valid public primary lost its marker: %v", got)
+	}
+	assertKeyRowPixels(t, frame, x+2, end-3, top+9*34+2, blue)
+	if !tt.HasText(s.tr("btn.certify_uids")) || tt.HasText(s.tr("btn.copy_secret")) {
+		t.Fatal("public primary detail does not follow the selection")
+	}
+
+	tt, _, x, end, top = render(keyFilterAll, lone, "")
+	assertKeyRowPixels(t, tt.Image(), x+2, end-3, top+5*34+2, blue)
+	assertKeyRowPixels(t, tt.Image(), x+4, end-6, top+5*34+5, white)
+
+	tt, _, x, end, top = render(keyFilterPublic, public, "")
+	check(tt, x, end, top, []color.RGBA{gray, purple, white, gray})
+	frame = tt.Image()
+	if got := frame.RGBAAt(x+6, top+17); got == mark {
+		t.Fatal("revoked standalone public key drew a group marker")
+	}
+	assertKeyRowPixels(t, frame, x+2, end-3, top+2, blue)
+
+	tt, _, x, end, top = render(keyFilterPublic, harbor.Fingerprint, "")
+	frame = tt.Image()
+	assertKeyRowPixels(t, frame, x+4, end-6, top+34+5, purple)
+	if got := frame.RGBAAt(x+6, top+34+17); got != mark {
+		t.Fatalf("Public filter lost the valid primary marker: %v", got)
+	}
+	assertKeyRowPixels(t, frame, x+2, end-3, top+34+2, blue)
+
+	tt, s, x, end, top = render(keyFilterPublic, harbor.Fingerprint, harbor.Subkeys[0].Fingerprint)
+	assertKeyRowPixels(t, tt.Image(), x+2, end-3, top+2*34+2, blue)
+	assertKeyRowPixels(t, tt.Image(), x+4, end-6, top+2*34+5, white)
+	if s.selectedSubkey != harbor.Subkeys[0].Fingerprint {
+		t.Fatal("public subkey selection did not stay on that subkey")
+	}
+}
+
+func TestSharedKeyTableHighContrastScroll(t *testing.T) {
+	white := color.RGBA{255, 255, 255, 255}
+	rule := rgbaKeyColor(rnpLightTheme(ui.Preferences{}).Text)
+	for _, filter := range []int{keyFilterAll, keyFilterPublic} {
+		s := secretKeyTableFixture(LangZH)
+		s.keyFilter = filter
+		s.keyIDMode = keyIDModeFull
+		if filter == keyFilterPublic {
+			s.selected = s.keys[4].Fingerprint
+		}
+		tt := ui.NewTester(s.view, 680, 780)
+		tt.SetPreferences(ui.Preferences{HighContrast: true})
+		x, top := keyTableImageOrigin(t, tt, s)
+		before, ok := tt.Find(s.tr("col.name"))
+		if !ok {
+			t.Fatal("missing name column")
+		}
+		tt.Scroll(float32(x+120), float32(top+40), 145, 0)
+		after, _ := tt.Find(s.tr("col.name"))
+		if after.X >= before.X {
+			t.Fatalf("filter %d did not scroll horizontally", filter)
+		}
+		y := top + 1
+		if filter == keyFilterAll {
+			y = top + 2*34 + 1
+			assertKeyRowPixels(t, tt.Image(), x+4, x+300, top+7*34+1, white)
+		}
+		assertKeyRowPixels(t, tt.Image(), x+4, x+300, y, rule)
+	}
+}
+
+func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
+	cases := []struct {
+		name   string
+		filter int
+		row    int
+		mark   bool
+	}{
+		{name: "mine", filter: keyFilterMine, row: 3, mark: true},
+		{name: "all", filter: keyFilterAll, row: 3, mark: true},
+		{name: "public", filter: keyFilterPublic, row: 0, mark: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+				t.Run(string(lang), func(t *testing.T) {
+					capture := func(width int) (*image.RGBA, int, int, int) {
+						s := secretKeyTableFixture(lang)
+						s.keyFilter = tc.filter
+						s.keySplitPct = 0 // Use the same initial split as the app.
+						if tc.filter == keyFilterPublic {
+							s.selected = s.keys[4].Fingerprint
 						}
+						tt := ui.NewTester(s.view, width, 769)
+						status, ok := tt.Find(s.tr("col.status"))
+						if !ok {
+							t.Fatal("missing status column")
+						}
+						if !tt.HasText(s.tr("badge.revoked")) {
+							t.Fatal("missing localized revoked status")
+						}
+						x, top := keyTableImageOrigin(t, tt, s)
+						return tt.Image(), x, top + tc.row*34, int(math.Round(float64(status.X)))
 					}
-				}
-				return -1
-			}
-			got, want := inkEnd(frame, status, row), inkEnd(wide, wideStatus, wideRow)
-			// A headless runner can lack glyphs for a locale. In that case
-			// both views still have to pass the label and outline checks.
-			if got == -1 && want == -1 && lang != LangEN {
-				return
-			}
-			if got < 0 || want < 0 || got < want-1 || got > want+1 {
-				t.Fatalf("status text ends at pixel %d at the default split, wide reference ends at %d", got, want)
+
+					wide, _, wideRow, wideStatus := capture(1380)
+					frame, left, row, status := capture(1120)
+					blue := rgbaKeyColor(keyRowSelection)
+					gotMark := frame.RGBAAt(left+6, row+16)
+					if tc.mark && gotMark != rgbaKeyColor(keyRowGroupMark) {
+						t.Fatalf("selected revoked primary lost its short marker: %v", gotMark)
+					}
+					if !tc.mark && gotMark == rgbaKeyColor(keyRowGroupMark) {
+						t.Fatal("standalone public row drew a group marker")
+					}
+					right := status
+					for right < frame.Bounds().Max.X && frame.RGBAAt(right, row+2) == blue {
+						right++
+					}
+					if right == status || frame.RGBAAt(right-1, row+16) != blue {
+						t.Fatal("selected revoked primary lost its right outline at the default split")
+					}
+					assertKeyRowPixels(t, frame, left+1, right-1, row+2, blue)
+					assertKeyRowPixels(t, frame, left+1, right-1, row+32, blue)
+					if frame.RGBAAt(left+1, row+16) != blue {
+						t.Fatal("selected revoked primary lost its left outline")
+					}
+					// Compare the end of the glyphs with the wide reference. Moving
+					// the cell changes antialiasing on some platforms, so compare
+					// dark strokes and allow one pixel of rasterization variance.
+					inkEnd := func(img *image.RGBA, start, top int) int {
+						for dx := right - status - 3; dx >= 0; dx-- {
+							for dy := 5; dy < 29; dy++ {
+								p := img.RGBAAt(start+dx, top+dy)
+								if int(p.R)+int(p.G)+int(p.B) < 3*150 {
+									return dx
+								}
+							}
+						}
+						return -1
+					}
+					got, want := inkEnd(frame, status, row), inkEnd(wide, wideStatus, wideRow)
+					// A headless runner can lack glyphs for a locale. In that case
+					// both views still have to pass the label and outline checks.
+					if got == -1 && want == -1 && lang != LangEN {
+						return
+					}
+					if got < 0 || want < 0 || got < want-1 || got > want+1 {
+						t.Fatalf("status text ends at pixel %d at the default split, wide reference ends at %d", got, want)
+					}
+				})
 			}
 		})
 	}
@@ -274,9 +433,15 @@ func secretKeyTableFixture(lang Lang) *uiState {
 	old.Subkeys = []rnp.KeySummary{placeholder}
 	public := key("Public Demo", "RSA", "F1", false, false)
 	public.IsRevoked = true
+	harbor := key("Harbor Archive", "EDDSA", "91", false, false)
+	harborSign := key("", "EDDSA", "92", true, false)
+	harborSign.CanSign = true
+	harborEnc := key("", "ECDH", "93", true, false)
+	harborEnc.CanEncrypt, harborEnc.ExpiresUnix = true, old.ExpiresUnix
+	harbor.Subkeys = []rnp.KeySummary{harborSign, harborEnc}
 	return &uiState{
 		langIdx: LangIndex(lang), keyFilter: keyFilterMine, keySplitPct: 58,
 		selected: revoked.Fingerprint, workspace: "/demo/RnpArmor", version: "0.18.1", statusKey: "status.ready",
-		keys: []rnp.KeySummary{studio, revoked, lone, old, public},
+		keys: []rnp.KeySummary{studio, revoked, lone, old, public, harbor},
 	}
 }
