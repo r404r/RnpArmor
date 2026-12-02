@@ -10,24 +10,30 @@ import (
 )
 
 func TestShortFileRenameBuffer(t *testing.T) {
-	for _, name := range []string{"a", "n", "NAME~1.TXT"} {
-		utf16, err := windows.UTF16FromString(name)
+	var dummy fileRenameInformation
+	if int(unsafe.Sizeof(dummy)) != 24 {
+		t.Fatalf("FILE_RENAME_INFORMATION is %d bytes", unsafe.Sizeof(dummy))
+	}
+	// Documented sizes, not an expression copied from the allocator.
+	for _, tc := range []struct {
+		name  string
+		bytes int
+		want  int
+	}{
+		{"a", 2, 26},
+		{"n", 2, 26},
+		{"NAME~1.TXT", 20, 44},
+	} {
+		utf16, err := windows.UTF16FromString(tc.name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		nameLen := len(utf16)*2 - 2
-		var dummy fileRenameInformation
-		size := int(unsafe.Sizeof(dummy))
-		if size < 24 {
-			t.Fatalf("FILE_RENAME_INFORMATION is %d bytes", size)
+		if nameLen != tc.bytes {
+			t.Fatalf("%s is %d name bytes", tc.name, nameLen)
 		}
-		buf := size + nameLen - 2
-		if buf < windowsRenameBytes(nameLen) {
-			t.Fatalf("%s buffer %d is below the documented minimum", name, buf)
-		}
-		old := int(unsafe.Offsetof(dummy.FileName)) + nameLen
-		if old >= buf {
-			t.Fatalf("%s offset formula %d is not shorter than %d", name, old, buf)
+		if got := windowsRenameBytes(nameLen); got != tc.want {
+			t.Fatalf("%s buffer %d", tc.name, got)
 		}
 	}
 }

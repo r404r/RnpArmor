@@ -3,14 +3,14 @@ package rnp
 import "testing"
 
 func TestWindowsRenameBytesCoverShortNames(t *testing.T) {
-	if got := windowsRenameBytes(2); got != 24 {
-		t.Fatalf("one UTF-16 unit needs the 24-byte structure, got %d", got)
+	// Independent of the allocator: one WCHAR is 26, and 20 name bytes are 44.
+	if got := windowsRenameBytes(2); got != 26 {
+		t.Fatalf("one UTF-16 unit buffer %d", got)
 	}
-	// 8.3 "NAME~1.TXT" is 10 UTF-16 units, 20 bytes, not counting NUL.
-	if got := windowsRenameBytes(20); got != 42 {
+	if got := windowsRenameBytes(20); got != 44 {
 		t.Fatalf("8.3 name buffer %d", got)
 	}
-	if windowsRenameBytes(0) != 24 {
-		t.Fatal("empty name dropped below the structure size")
+	if windowsRenameBytes(0) != 26 {
+		t.Fatal("empty name dropped below the one-character buffer")
 	}
 }

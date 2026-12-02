@@ -136,16 +136,16 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 	if !shouldSoloPKESK(ctx, req, err) {
 		return res, err
 	}
-	// librnp 0.18.1 stops at the first anonymous PKESK. A later packet is
-	// tried only as that packet plus the body, reusing one buffer.
+	// librnp 0.18.1 stops at the first anonymous PKESK. Each later session
+	// packet is tried alone with the same encrypted body, reusing one buffer.
 	return retrySoloPKESK(ctx, sess, req, err)
 }
 
-// shouldSoloPKESK reports whether another leading PKESK may still succeed.
+// shouldSoloPKESK reports whether another session packet may still succeed.
 // A supplied passphrase retries only a mismatch or a proven bad passphrase.
-// With no passphrase, an unlock ask is not final until every packet in the
-// selected secret has been tried. Cancel and a confirmed integrity failure
-// stop the attempt.
+// With no passphrase, an unlock ask is not final until every session packet
+// for the selected secret has been tried. A password packet or a marker
+// does not end that scan. Cancel and a confirmed integrity failure stop it.
 func shouldSoloPKESK(ctx context.Context, req AttemptRequest, err error) bool {
 	if err == nil || ctx.Err() != nil || req.Mode != AttemptKey {
 		return false
@@ -167,7 +167,7 @@ func retrySoloPKESK(ctx context.Context, sess *Session, req AttemptRequest, firs
 	var bad, unlockErr, last, stopErr error
 	var won AttemptResult
 	ok := false
-	visited := walkSoloPKESK(req.Data, func(part []byte) bool {
+	visited, scanErr := walkSoloPKESK(ctx, req.Data, func(part []byte) bool {
 		if err := ctx.Err(); err != nil {
 			stopErr = err
 			return true
@@ -195,6 +195,9 @@ func retrySoloPKESK(ctx context.Context, sess *Session, req AttemptRequest, firs
 		}
 		return false
 	})
+	if scanErr != nil {
+		return AttemptResult{}, scanErr
+	}
 	if visited == 0 {
 		return AttemptResult{}, first
 	}
@@ -333,32 +336,44 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 	return out, nil
 }
 
-// walkSoloPKESK calls fn with one leading PKESK plus the shared tail.
-// Fewer than two PKESKs returns 0 and does not call fn. The packet bytes
-// occupy one buffer that is wiped between calls. fn returns true to stop.
-func walkSoloPKESK(data []byte, fn func(part []byte) bool) int {
+// walkSoloPKESK calls fn with one public-key or password session packet
+// plus the shared encrypted body. Marker packets are skipped, matching
+// classification. The scan stops at the encrypted data, at the same packet
+// cap as classification, or when ctx is canceled. Fewer than two session
+// packets returns 0 and does not call fn. The packet bytes occupy one
+// buffer that is wiped between calls. fn returns true to stop.
+func walkSoloPKESK(ctx context.Context, data []byte, fn func(part []byte) bool) (int, error) {
 	raw := data
 	if armoredPrefix(data) {
 		raw = dearmorPrefix(data, MaxInput)
 		if len(raw) == 0 {
-			return 0
+			return 0, nil
 		}
 	}
 	var spans [][2]int
 	end := 0
-	for end < len(raw) {
+	for n := 0; n < maxDecryptRecips+8 && end < len(raw); n++ {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		hdr, body, stop, ok := packetFrame(raw, end)
 		if !ok || stop || hdr <= 0 || body < 0 || end+hdr+body > len(raw) {
 			break
 		}
-		if packetTag(raw[end]) != 1 {
-			break
+		tag := packetTag(raw[end])
+		if tag == 10 {
+			end += hdr + body
+			continue
 		}
-		spans = append(spans, [2]int{end, end + hdr + body})
-		end += hdr + body
+		if tag == 1 || tag == 3 {
+			spans = append(spans, [2]int{end, end + hdr + body})
+			end += hdr + body
+			continue
+		}
+		break
 	}
 	if len(spans) < 2 {
-		return 0
+		return 0, nil
 	}
 	tail := raw[end:]
 	width := 0
@@ -375,6 +390,9 @@ func walkSoloPKESK(data []byte, fn func(part []byte) bool) int {
 	defer wipe(buf)
 	visited := 0
 	for _, sp := range spans {
+		if err := ctx.Err(); err != nil {
+			return visited, err
+		}
 		n := copy(buf, raw[sp[0]:sp[1]])
 		n += copy(buf[n:], tail)
 		if n == 0 || n > MaxInput {
@@ -382,13 +400,13 @@ func walkSoloPKESK(data []byte, fn func(part []byte) bool) int {
 		}
 		visited++
 		if fn(buf[:n]) {
-			return visited
+			return visited, nil
 		}
 		for i := 0; i < n; i++ {
 			buf[i] = 0
 		}
 	}
-	return visited
+	return visited, nil
 }
 
 // VerifyInline verifies an unencrypted signature that carries its text.

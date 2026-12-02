@@ -101,6 +101,15 @@ func saveDecryptShot(t *testing.T, tt *ui.Tester, name string) {
 	}
 }
 
+func subkeyFilterFocused(tt *ui.Tester) bool {
+	for _, item := range tt.AccessAll() {
+		if item.Focused && item.Role == ui.RoleTextField && !item.Search {
+			return true
+		}
+	}
+	return false
+}
+
 func accessExact(tt *ui.Tester, name string) (ui.AccessInfo, bool) {
 	for _, item := range tt.AccessAll() {
 		if item.Name == name {
@@ -535,10 +544,9 @@ func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
 	if done.err != nil || done.published == "" {
 		t.Fatalf("publish before cancel %v", done.err)
 	}
-	fileUI.fileDec.epoch++
 	fileUI.finishDecrypt(pre, done)
 	if !fileUI.fileDec.committed || fileUI.fileDec.receipt != done.published || !strings.Contains(fileUI.fileOutput, done.published) {
-		t.Fatal("cancel after publish dropped the receipt")
+		t.Fatal("publish receipt missing")
 	}
 	fileUI.cancelDecrypt(true)
 	if !fileUI.fileDec.committed || fileUI.fileDec.canceled || fileUI.fileDec.receipt != done.published || !strings.Contains(fileUI.fileOutput, done.published) {
@@ -550,6 +558,11 @@ func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
 	got, err = os.ReadFile(done.published)
 	if err != nil || string(got) != "synthetic-body" {
 		t.Fatal("published bytes missing after a later cancel")
+	}
+	fileUI.fileDec.epoch++
+	fileUI.finishDecrypt(pre, done)
+	if fileUI.fileDec.receipt != "" || fileUI.fileDec.committed || strings.Contains(fileUI.fileOutput, done.published) {
+		t.Fatal("a new request generation restored the old receipt")
 	}
 }
 
@@ -626,14 +639,8 @@ func TestDecryptSubkeyChooser(t *testing.T) {
 	if !tt.HasText(s.tr("btn.choose_subkey")) || !tt.HasText(s.tr("note.subkey_candidates")) || !tt.HasText(s.tr("label.needs_passphrase")) {
 		t.Fatal("subkey chooser did not explain the hidden recipient")
 	}
-	focused := false
-	for _, item := range tt.AccessAll() {
-		if item.Search && item.Focused {
-			focused = true
-		}
-	}
-	if !focused {
-		t.Fatal("subkey chooser did not focus the filter")
+	if !subkeyFilterFocused(tt) {
+		t.Fatal("subkey chooser did not focus the plain filter")
 	}
 	for _, item := range tt.AccessAll() {
 		if !strings.Contains(item.Name, a) && !strings.Contains(item.Name, b) {
@@ -708,13 +715,7 @@ func TestDecryptSubkeyButtonLanguages(t *testing.T) {
 		if _, found := accessExact(tt, s.tr("btn.unlock_subkey")); !found {
 			t.Fatalf("%v missing the subkey button", lang)
 		}
-		focused := false
-		for _, item := range tt.AccessAll() {
-			if item.Search && item.Focused {
-				focused = true
-			}
-		}
-		if !focused {
+		if !subkeyFilterFocused(tt) {
 			t.Fatalf("%v filter was not focused", lang)
 		}
 	}
@@ -1242,5 +1243,277 @@ func TestFormatVerifyMissingSigner(t *testing.T) {
 	bad := formatVerify(in, rnp.VerifyResult{Status: 0x12000002})
 	if !strings.Contains(bad, "[Math: INVALID]") || strings.Contains(bad, "MISSING") {
 		t.Fatal(bad)
+	}
+}
+
+func TestDecryptSameFrameEditsRetirePublish(t *testing.T) {
+	alpha, _, _ := decryptFixtureKeys()
+	prep := func(t *testing.T) (dir, src, dst string, fileUI *uiState, job decryptJob) {
+		t.Helper()
+		dir = t.TempDir()
+		src = filepath.Join(dir, "src.bin")
+		dst = filepath.Join(dir, "out.bin")
+		if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		data, id, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirID, err := rnp.DirectoryID(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fileUI = newDecryptStudio(LangEN, 2)
+		fileUI.fileSrc = src
+		fileUI.fileDst = dst
+		fileUI.fileOp = studioOpDecrypt
+		fileUI.busy = true
+		fileUI.fileDec.epoch = 1
+		fileUI.fileDec.inputID = src
+		fileUI.fileDec.ready = true
+		fileUI.fileDec.chosenFP = alpha.Fingerprint
+		fileUI.fileDec.mode = decModeAuto
+		fileUI.fileDec.insp = rnp.Inspection{Class: rnp.ClassEncrypted, NamedKeyIDs: []string{alpha.KeyID}}
+		job = decryptJob{
+			file: true, act: decActDecrypt, epoch: 1, inputID: src,
+			srcPath: src, dest: dst, srcDigest: sha256.Sum256(data), srcID: id, hasSrc: true,
+			dirID: dirID, hasDir: true,
+		}
+		return dir, src, dst, fileUI, job
+	}
+	run := func(t *testing.T, mutate func(fileUI *uiState, src, dst string)) {
+		t.Helper()
+		_, src, dst, fileUI, job := prep(t)
+		decryptBeforePublishLock = func() { mutate(fileUI, src, dst) }
+		t.Cleanup(func() { decryptBeforePublishLock = nil })
+		done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", alpha.Fingerprint)
+		if !errors.Is(done.err, errDecryptStale) {
+			t.Fatalf("publish %v", done.err)
+		}
+		if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("old destination received plaintext")
+		}
+	}
+	t.Run("type-source", func(t *testing.T) {
+		run(t, func(fileUI *uiState, src, _ string) {
+			fileUI.decryptFocus = "file-source"
+			tt := renderDecrypt(fileUI, 1120, 780)
+			tt.Type("x")
+			tt.Frame()
+			if fileUI.fileSrc == src {
+				t.Error("source field did not accept the key")
+			}
+		})
+	})
+	t.Run("paste-source", func(t *testing.T) {
+		run(t, func(fileUI *uiState, src, _ string) {
+			fileUI.decryptFocus = "file-source"
+			tt := renderDecrypt(fileUI, 1120, 780)
+			tt.SetClipboard("pasted-synthetic")
+			tt.Command("paste")
+			tt.Frame()
+			if fileUI.fileSrc == src || !strings.Contains(fileUI.fileSrc, "pasted-synthetic") {
+				t.Error("source field did not accept the paste")
+			}
+		})
+	})
+	t.Run("type-destination", func(t *testing.T) {
+		run(t, func(fileUI *uiState, _, dst string) {
+			fileUI.decryptFocus = "file-dest"
+			tt := renderDecrypt(fileUI, 1120, 780)
+			tt.Type("x")
+			tt.Frame()
+			if fileUI.fileDst == dst {
+				t.Error("destination field did not accept the key")
+			}
+		})
+	})
+	t.Run("selection", func(t *testing.T) {
+		run(t, func(fileUI *uiState, _, _ string) {
+			tt := renderDecrypt(fileUI, 1120, 780)
+			if err := tt.Click(fileUI.tr("label.decrypt_specify")); err != nil {
+				t.Error(err)
+				return
+			}
+			tt.Frame()
+			if fileUI.fileDec.mode != decModeSpecify {
+				t.Error("selection did not change before the next frame")
+			}
+		})
+	})
+}
+
+func TestFileClassWaitsForFrame(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newDecryptStudio(LangEN, 2)
+	s.fileSrc = src
+	s.fileOp = studioOpDecrypt
+	var once sync.Once
+	during := false
+	headlessFrameHook = func() {
+		once.Do(func() {
+			during = s.fileDec.checking && !s.fileDec.ready
+		})
+	}
+	t.Cleanup(func() { headlessFrameHook = nil })
+	renderDecrypt(s, 1120, 780)
+	if !during {
+		t.Fatal("classification wrote the form before the frame returned")
+	}
+	waitDecryptReady(t, s, true)
+	if !s.fileDec.ready || s.fileDec.checking || s.fileDec.insp.Class == rnp.ClassEmpty {
+		t.Fatal("queued classification was dropped")
+	}
+}
+
+func TestDecryptSameFrameTextRetiresResult(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	alpha, _, _ := decryptFixtureKeys()
+	body := "SYNTHETIC-LABEL"
+	plantTextDecrypt(s, body, rnp.Inspection{Class: rnp.ClassEncrypted, NamedKeyIDs: []string{alpha.KeyID}})
+	s.textDec.epoch = 1
+	s.textDec.chosenFP = alpha.Fingerprint
+	s.decryptFocus = "text-input"
+	job := decryptJob{epoch: 1, inputID: decryptInputKey(body), lang: s.langIdx, act: decActDecrypt}
+	tt := renderDecrypt(s, 1120, 780)
+	tt.Type("Z")
+	tt.Frame()
+	s.finishDecrypt(job, decryptDone{plain: []byte("synthetic-body")})
+	if s.textOutput != "" {
+		t.Fatal("late text result followed an input that had already changed")
+	}
+}
+
+func TestDecryptRoundTripAndMethodDropLateReceipt(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "out.bin")
+	if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, id, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirID, err := rnp.DirectoryID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta, _ := decryptFixtureKeys()
+	fileUI := newDecryptStudio(LangEN, 2)
+	fileUI.fileSrc = src
+	fileUI.fileDst = dst
+	fileUI.fileOp = studioOpDecrypt
+	fileUI.fileDec.epoch = 1
+	fileUI.fileDec.inputID = src
+	fileUI.fileDec.ready = true
+	fileUI.fileDec.chosenFP = alpha.Fingerprint
+	fileUI.fileDec.mode = decModeSpecify
+	fileUI.fileDec.method = decMethodPrivate
+	fileUI.fileDec.insp = rnp.Inspection{Class: rnp.ClassEncrypted, Anonymous: 1}
+	job := decryptJob{
+		file: true, act: decActDecrypt, epoch: 1, inputID: src, method: decMethodPrivate,
+		srcPath: src, dest: dst, srcDigest: sha256.Sum256(data), srcID: id, hasSrc: true,
+		dirID: dirID, hasDir: true, chosenFP: alpha.Fingerprint,
+	}
+	done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", alpha.Fingerprint)
+	if done.err != nil || done.published == "" {
+		t.Fatalf("publish %v", done.err)
+	}
+	fileUI.finishDecrypt(job, done)
+	ws, pick, op := fileUI.capturePathPick()
+	other := filepath.Join(dir, "other-out.bin")
+	fileUI.applyPickedPath(&fileUI.fileDst, other, ws, pick, op)
+	ws, pick, op = fileUI.capturePathPick()
+	fileUI.applyPickedPath(&fileUI.fileDst, dst, ws, pick, op)
+	if fileUI.fileDst != job.dest || fileUI.fileSrc != job.srcPath {
+		t.Fatal("round trip did not land on the original paths")
+	}
+	fileUI.finishDecrypt(job, done)
+	if fileUI.fileDec.receipt != "" || strings.Contains(fileUI.fileOutput, done.published) {
+		t.Fatal("path round trip restored the old receipt")
+	}
+	fileUI.fileDec.epoch = job.epoch
+	fileUI.fileDec.receipt = ""
+	fileUI.fileOutput = ""
+	fileUI.finishDecrypt(job, done)
+	if fileUI.fileDec.receipt != done.published {
+		t.Fatal("matching generation lost the receipt")
+	}
+	prev := fileUI.fileDec.method
+	fileUI.fileDec.method = decMethodMessage
+	fileUI.noteDecryptMethod(true, prev)
+	fileUI.finishDecrypt(job, done)
+	if fileUI.fileDec.receipt != "" || strings.Contains(fileUI.fileOutput, done.published) {
+		t.Fatal("switching to the message password restored the private-key receipt")
+	}
+	fileUI.fileDec.epoch = job.epoch
+	fileUI.fileDec.method = decMethodPrivate
+	fileUI.finishDecrypt(job, done)
+	fileUI.fileDec.picker = true
+	fileUI.fileDec.pickerAll = true
+	fileUI.decryptFocus = "picker-filter"
+	tt := renderDecrypt(fileUI, 1120, 780)
+	if err := tt.Click("Synthetic Beta " + beta.Fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(fileUI.tr("btn.confirm")); err != nil {
+		t.Fatal(err)
+	}
+	fileUI.finishDecrypt(job, done)
+	if fileUI.fileDec.chosenFP != beta.Fingerprint || fileUI.fileDec.receipt != "" || strings.Contains(fileUI.fileOutput, done.published) {
+		t.Fatal("changing the key restored the old receipt")
+	}
+}
+
+func TestDecryptSubkeyFilledFilterEscape(t *testing.T) {
+	alpha, _, _ := decryptFixtureKeys()
+	fp := alpha.Subkeys[0].Fingerprint
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		for _, file := range []bool{false, true} {
+			tab := 1
+			if file {
+				tab = 2
+			}
+			s := newDecryptStudio(lang, tab)
+			p := s.decryptPane(file)
+			if file {
+				plantFileDecrypt(s, "/demo/synthetic-hidden.asc", rnp.Inspection{Class: rnp.ClassEncrypted, Anonymous: 1})
+			} else {
+				plantTextDecrypt(s, "SYNTHETIC-HIDDEN", rnp.Inspection{Class: rnp.ClassEncrypted, Anonymous: 1})
+			}
+			p.chosenFP = alpha.Fingerprint
+			p.mode = decModeSpecify
+			p.subPick = true
+			p.subHold = true
+			p.subFPs = []string{fp, decPair("E5", 20)}
+			p.subSel = fp
+			s.decryptFocus = "sub-filter"
+			tt := renderDecrypt(s, 680, 780)
+			if !subkeyFilterFocused(tt) {
+				t.Fatalf("%v file=%v filter was not focused", lang, file)
+			}
+			tt.SetClipboard(fp)
+			tt.Command("paste")
+			tt.Frame()
+			if p.subQ != fp {
+				t.Fatalf("%v file=%v paste was not accepted", lang, file)
+			}
+			tt.Key(0, ui.KeyEscape)
+			if p.subPick || p.subSel != "" || p.subQ != "" || s.decryptFocus != "key-trigger" {
+				t.Fatalf("%v file=%v first escape left the chooser open", lang, file)
+			}
+			tt.Frame()
+			tt.Key(0, ui.KeyEnter)
+			if !p.picker {
+				t.Fatalf("%v file=%v enter did not reopen the key button", lang, file)
+			}
+		}
 	}
 }

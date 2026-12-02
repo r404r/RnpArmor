@@ -220,6 +220,9 @@ func (s *uiState) filePathEditors(c *ui.Context, value *string, openTitle, saveT
 		if value == &s.fileSrc {
 			input.FocusBind(&s.decryptFocus, "file-source")
 		}
+		if value == &s.fileDst {
+			input.FocusBind(&s.decryptFocus, "file-dest")
+		}
 		if openTitle != "" && rnpButton(c, s.tr("btn.browse")).Clicked() {
 			s.pickOpenPath(openTitle, dialogDefaultPath(*value, "", s.workspace), value)
 		}
@@ -322,13 +325,8 @@ func (s *uiState) applyPickedPath(dst *string, path string, ws, pick, op uint64)
 	*dst = path
 	if s.fileOp == studioOpDecrypt && (dst == &s.fileDst || dst == &s.fileSrc) {
 		// Same action as accepting the path: the old publish is already stale
-		// before the next frame. A late success callback sees the new path.
-		s.bumpDecrypt(&s.fileDec)
-		s.fileDec.result = decryptResult{}
-		s.fileDec.committed = false
-		s.fileDec.receipt = ""
-		s.fileOutput = ""
-		s.fileFormErr = ""
+		// before the next frame. A typed path uses this same retirement.
+		s.retireFileDecryptPublish()
 	}
 	s.invalidateAll()
 }

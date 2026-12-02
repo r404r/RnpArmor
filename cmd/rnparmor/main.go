@@ -26,6 +26,10 @@ var appVersion = "dev"
 
 type uiState struct {
 	mu sync.Mutex
+	// uiDepth counts headless frames on the call stack. uiLater holds
+	// file-classification results that arrived during one of those frames.
+	uiDepth int
+	uiLater []func()
 
 	libPath        string
 	version        string
@@ -873,6 +877,15 @@ func (s *uiState) quitConfirmMessage() string {
 }
 
 func (s *uiState) view(c *ui.Context) {
+	// Headless frames have no window queue. Count them so a classification
+	// result waits until this frame returns instead of writing beside it.
+	headless := s.mainWin == nil || s.mainWin.IsDestroyed()
+	if headless {
+		s.mu.Lock()
+		s.uiDepth++
+		s.mu.Unlock()
+		defer s.flushHeadlessFrame()
+	}
 	const contentPadding = 14
 	prepareSurface(c)
 	s.flushPendingToasts(c)
@@ -928,6 +941,9 @@ func (s *uiState) view(c *ui.Context) {
 	}
 	s.viewDecryptDialogs(c)
 	s.viewMailDialogs(c)
+	if headless && headlessFrameHook != nil {
+		headlessFrameHook()
+	}
 }
 
 func (s *uiState) statusLine() string {

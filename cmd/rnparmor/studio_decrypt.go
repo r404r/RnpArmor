@@ -252,7 +252,7 @@ func (s *uiState) syncFileDecrypt() {
 				data[i] = 0
 			}
 		}
-		s.applyUI(func() {
+		s.postFileClass(func() {
 			if s.fileDec.srcEpoch != srcEpoch || s.fileSrc != path {
 				return
 			}
@@ -266,6 +266,49 @@ func (s *uiState) syncFileDecrypt() {
 			s.fileDec.applyClassDefaults()
 		})
 	}()
+}
+
+// headlessFrameHook runs at the end of a headless frame, before queued
+// classification results are applied. Tests set it. Production leaves it nil.
+var headlessFrameHook func()
+
+// postFileClass delivers a file classification. A live window posts it to
+// the UI queue. A headless frame that is still building queues it until the
+// frame returns, on that same goroutine. Writing it from this worker during
+// the frame races the form; a real window does not do that.
+func (s *uiState) postFileClass(fn func()) {
+	s.mu.Lock()
+	win := s.mainWin
+	if win != nil && !win.IsDestroyed() {
+		s.mu.Unlock()
+		s.applyUI(fn)
+		return
+	}
+	if s.uiDepth > 0 {
+		s.uiLater = append(s.uiLater, fn)
+		s.mu.Unlock()
+		return
+	}
+	fn()
+	s.mu.Unlock()
+}
+
+// flushHeadlessFrame applies classification results queued during the frame.
+func (s *uiState) flushHeadlessFrame() {
+	s.mu.Lock()
+	if s.uiDepth > 0 {
+		s.uiDepth--
+	}
+	if s.uiDepth > 0 {
+		s.mu.Unlock()
+		return
+	}
+	later := s.uiLater
+	s.uiLater = nil
+	for _, fn := range later {
+		fn()
+	}
+	s.mu.Unlock()
 }
 
 func (p *decryptPane) applyClassDefaults() {
@@ -377,25 +420,37 @@ func (s *uiState) viewTextDecrypt(c *ui.Context) {
 
 func (s *uiState) viewFileDecrypt(c *ui.Context) {
 	s.syncFileDecrypt()
-	prev := s.fileDst
+	prevSrc := s.fileSrc
+	prevDst := s.fileDst
 	ui.Field(c, s.tr("label.source"), func() {
 		s.filePathEditors(c, &s.fileSrc, "dlg.browse_source", "", "")
 	})
+	if s.fileSrc != prevSrc {
+		// Typing or pasting applies while this field is built, after the
+		// classification sync above. Retire in this same frame.
+		s.retireFileDecryptPublish()
+	}
 	if s.fileDecryptShowsDest() {
 		ui.Field(c, s.tr("label.destination"), func() {
 			s.filePathEditors(c, &s.fileDst, "", "dlg.save_destination", s.fileSrc)
 		})
 	}
-	if s.fileDst != prev {
-		// The destination changes the publish generation only. An in-flight
-		// source classification keeps its own generation.
-		s.bumpDecrypt(&s.fileDec)
-		s.fileDec.result = decryptResult{}
-		s.fileDec.committed = false
-		s.fileDec.receipt = ""
-		s.fileOutput = ""
+	if s.fileDst != prevDst {
+		s.retireFileDecryptPublish()
 	}
 	s.viewDecryptForm(c, true)
+}
+
+// retireFileDecryptPublish drops an in-flight file publish and its receipt.
+// The source classification generation is left alone. A native picker and a
+// typed or pasted path call this in the action that accepts the path.
+func (s *uiState) retireFileDecryptPublish() {
+	s.bumpDecrypt(&s.fileDec)
+	s.fileDec.result = decryptResult{}
+	s.fileDec.committed = false
+	s.fileDec.receipt = ""
+	s.fileOutput = ""
+	s.fileFormErr = ""
 }
 
 func (s *uiState) fileDecryptShowsDest() bool {
@@ -580,7 +635,15 @@ func (s *uiState) viewPrivateDecrypt(c *ui.Context, file bool) {
 	s.noteDecryptMode(file, prev)
 	matches := s.decryptMatches(p)
 	if p.mode == decModeAuto && len(matches) == 1 && !p.mismatch && p.chosenFP != matches[0].PrimaryFP {
-		s.bumpDecrypt(p)
+		if file {
+			s.retireFileDecryptPublish()
+		} else {
+			s.bumpDecrypt(p)
+			p.result = decryptResult{}
+			p.committed = false
+			p.receipt = ""
+			s.textOutput = ""
+		}
 		p.chosenFP = matches[0].PrimaryFP
 	}
 	if p.mode == decModeSpecify && knownKeyMismatch(p, matches) {
@@ -764,6 +827,15 @@ func (s *uiState) viewDecryptPicker(c *ui.Context, file bool) {
 					}
 					p.mismatch = false
 					p.result = decryptResult{}
+					p.committed = false
+					p.receipt = ""
+					if file {
+						s.fileOutput = ""
+						s.fileFormErr = ""
+					} else {
+						s.textOutput = ""
+						s.textFormErr = ""
+					}
 					s.bumpDecrypt(p)
 					p.unlock = false
 					open = false
@@ -830,7 +902,11 @@ func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
 		ui.Column(c).Width(520).MaxWidth(width - 48).Gap(8).Children(func() {
 			ui.Text(c, s.tr("btn.choose_subkey")).FontSize(18).Bold()
 			ui.Text(c, s.tr("note.subkey_candidates")).TextColor(c.Theme().TextMuted)
-			ui.SearchField(c, &p.subQ).Placeholder(s.tr("placeholder.key_filter")).FocusBind(&s.decryptFocus, "sub-filter")
+			// A search field clears itself on the first Escape and only then
+			// lets the dialog close. This chooser uses a plain field so one
+			// Escape closes it, with or without a filter, and focus returns
+			// to the key button. Other filters stay search fields.
+			ui.TextInput(c, &p.subQ).Placeholder(s.tr("placeholder.key_filter")).FocusBind(&s.decryptFocus, "sub-filter")
 			ui.Text(c, s.tr("label.needs_passphrase")).TextColor(c.Theme().TextMuted)
 			ui.Scroll(c).Height(220).Children(func() {
 				ui.RadioGroup(c, func() {
@@ -1085,14 +1161,16 @@ func (s *uiState) decryptJobCurrent(job decryptJob) bool {
 }
 
 // decryptReceiptCurrent reports whether a publish that already won still
-// belongs on the form. Cancel does not retire it. A new source or
-// destination does: the late callback must not write the old path back.
+// belongs to this request. Cancel does not change the generation, so that
+// one success receipt stays. A new source, destination, input, method, or
+// key does. Changing a path and changing it back is still a new generation,
+// and the late callback must not write the old path back.
 func (s *uiState) decryptReceiptCurrent(job decryptJob) bool {
 	if s.mainClosed || s.wsGen != job.wsGen {
 		return false
 	}
 	p := s.decryptPane(job.file)
-	if p.inputID != job.inputID {
+	if p.epoch != job.epoch || p.inputID != job.inputID {
 		return false
 	}
 	if job.file && (s.fileDst != job.dest || s.fileSrc != job.srcPath) {
@@ -1113,6 +1191,13 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 	p := s.decryptPane(job.file)
 	if res.published != "" {
 		if !s.decryptReceiptCurrent(job) {
+			if p.receipt == res.published {
+				p.receipt = ""
+				p.committed = false
+				if job.file {
+					s.fileOutput = ""
+				}
+			}
 			s.clearDecryptSecret(p, job.file)
 			return
 		}

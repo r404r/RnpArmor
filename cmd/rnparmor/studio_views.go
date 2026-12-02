@@ -66,7 +66,7 @@ func (s *uiState) viewTextLeft(c *ui.Context) {
 	case studioOpDecrypt:
 		s.labeledTools(c, "label.openpgp_input", &s.textDecryptInput)
 		width, _ := c.Size()
-		ui.TextArea(c, &s.textDecryptInput).Height(decryptInputHeight(width))
+		ui.TextArea(c, &s.textDecryptInput).Height(decryptInputHeight(width)).FocusBind(&s.decryptFocus, "text-input")
 		s.viewTextDecrypt(c)
 	case studioOpSign:
 		s.labeledTools(c, "label.sign_input", &s.textInput)
