@@ -98,7 +98,7 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 	// Key mode then drops password packets so a symmetric rejection cannot
 	// be reported as this key's passphrase. A verified marker is ignored
 	// anywhere before the encrypted data.
-	prepared, release, err := prepareDecryptInput(req.Data, req.Mode)
+	prepared, release, err := sess.prepareDecryptInput(ctx, req.Data, req.Mode)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -369,12 +369,12 @@ func standardMarkerBody(body []byte) bool {
 // everything after it are copied unchanged. The caller's buffer is not
 // modified. release wipes a copy; it is a no-op when the original slice is
 // returned.
-func prepareDecryptInput(data []byte, mode AttemptMode) (out []byte, release func(), err error) {
+func (s *Session) prepareDecryptInput(ctx context.Context, data []byte, mode AttemptMode) (out []byte, release func(), err error) {
 	release = func() {}
 	raw := data
 	var decoded []byte
 	if armoredPrefix(data) {
-		decoded, err = dearmorLibrary(data)
+		decoded, err = s.dearmorLibrary(ctx, data)
 		if err != nil {
 			return nil, release, err
 		}
@@ -394,34 +394,35 @@ func prepareDecryptInput(data []byte, mode AttemptMode) (out []byte, release fun
 // dearmorLibrary decodes one ASCII armor block with librnp. The output cap
 // is the input length, so a short message does not reserve the 32 MiB ceiling.
 // The caller wipes the returned bytes.
-func dearmorLibrary(data []byte) ([]byte, error) {
+func (s *Session) dearmorLibrary(ctx context.Context, data []byte) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, ErrEmpty
 	}
 	if len(data) > MaxInput {
 		return nil, ErrTooLarge
 	}
-	if bound.dearmor == nil {
-		return nil, errors.New("librnp dearmor is unavailable")
-	}
-	in, err := memInput(data)
-	if err != nil {
-		return nil, err
-	}
-	defer bound.inDestroy(in)
-	var output uintptr
-	if err := bound.check("output", bound.outMem(&output, uintptr(len(data)))); err != nil {
-		return nil, err
-	}
-	defer bound.outDestroy(output)
-	if err := bound.check("dearmor", bound.dearmor(in, output)); err != nil {
-		return nil, err
-	}
-	raw, err := takeOutputLimit(output, MaxInput)
-	if err != nil {
-		return nil, err
-	}
-	return raw, nil
+	var raw []byte
+	err := s.Do(ctx, func(context.Context) error {
+		if bound.dearmor == nil {
+			return errors.New("librnp dearmor is unavailable")
+		}
+		in, err := memInput(data)
+		if err != nil {
+			return err
+		}
+		defer bound.inDestroy(in)
+		var output uintptr
+		if err := bound.check("output", bound.outMem(&output, uintptr(len(data)))); err != nil {
+			return err
+		}
+		defer bound.outDestroy(output)
+		if err := bound.check("dearmor", bound.dearmor(in, output)); err != nil {
+			return err
+		}
+		raw, err = takeOutputLimit(output, MaxInput)
+		return err
+	})
+	return raw, err
 }
 
 // outerSessionForLibrary drops verified markers, and password packets when

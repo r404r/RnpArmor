@@ -54,7 +54,7 @@ func TestArmorDecodeUsesLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := dearmorLibrary([]byte(bin))
+	raw, err := s.dearmorLibrary(ctx, []byte(bin))
 	if err != nil {
 		t.Fatal(err)
 	}
