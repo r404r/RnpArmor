@@ -43,10 +43,13 @@ type AttemptResult struct {
 	SigCount  int
 }
 
-// UnlockError means the attempt stopped because this key must be unlocked.
-// The fingerprint is the key librnp asked for, not a sibling.
+// UnlockError means the attempt stopped because a key must be unlocked.
+// Fingerprints are the encrypt keys librnp asked for in this isolated
+// group. A single fingerprint uses the ordinary passphrase dialog.
+// More than one does not say which fingerprint already matched.
 type UnlockError struct {
-	Fingerprint string
+	Fingerprint  string
+	Fingerprints []string
 }
 
 func (e *UnlockError) Error() string { return "private key unlock required" }
@@ -77,11 +80,20 @@ func AttemptDecrypt(ctx context.Context, lib string, req AttemptRequest) (Attemp
 	defer sess.Close()
 	switch req.Mode {
 	case AttemptPassword:
-		if err := sess.SetPassPolicy(PassPolicySymmetric, nil, req.UnlockPass); err != nil && len(req.UnlockPass) > 0 {
+		if len(req.Secret) > 0 {
+			return AttemptResult{}, ErrDecryptMismatch
+		}
+		pass := req.UnlockPass
+		if err := sess.SetPassPolicy(PassPolicySymmetric, nil, pass); err != nil && len(pass) > 0 {
 			return AttemptResult{}, err
 		}
-		if len(req.UnlockPass) == 0 {
+		if len(pass) == 0 {
 			if err := sess.SetPassPolicy(PassPolicySymmetric, nil, nil); err != nil {
+				return AttemptResult{}, err
+			}
+		}
+		if len(req.Public) > 0 {
+			if _, err := sess.ImportKeys(ctx, req.Public); err != nil {
 				return AttemptResult{}, err
 			}
 		}
@@ -170,27 +182,45 @@ func (s *Session) finishAttempt(ctx context.Context, req AttemptRequest) (Attemp
 		}
 		integrityOK := !prot.Encrypted || prot.Integrity
 		success := exec == 0 && integrityOK
+		authFail := prot.Encrypted && !prot.Integrity
+		sessionUsed := usedSym || strings.TrimSpace(usedID) != ""
+		// A used session whose integrity failed is not a wrong password,
+		// unless the library itself names a rejected key passphrase.
+		keyPassRejected := req.Mode == AttemptKey && probe.Supplied > 0 && badKeyPassText(execText)
+		if authFail && sessionUsed && !keyPassRejected {
+			return ErrDecryptMismatch
+		}
 		if req.Mode == AttemptPassword {
 			if !success || !usedSym {
 				return ErrMessagePassword
 			}
 		} else if !success {
-			if probe.Supplied > 0 && badKeyPassText(execText) {
+			if keyPassRejected {
 				return ErrBadKeyPass
 			}
-			if probe.Supplied == 0 && probe.AskedFP != "" {
-				return &UnlockError{Fingerprint: probe.AskedFP}
+			asked := probe.AskedFPs
+			if len(asked) == 0 && probe.AskedFP != "" {
+				asked = []string{probe.AskedFP}
+			}
+			if probe.Supplied == 0 && len(asked) > 0 {
+				unlock := &UnlockError{Fingerprints: append([]string(nil), asked...)}
+				if len(asked) == 1 {
+					unlock.Fingerprint = asked[0]
+				}
+				return unlock
 			}
 			return ErrDecryptMismatch
 		} else if usedSym && strings.TrimSpace(usedID) == "" {
 			// The key path refused the symmetric callback. A password
 			// success must not be reported as the selected key.
 			return ErrDecryptMismatch
-		} else if req.TextStrict && n > 0 && vr.Status != 0 {
-			if vr.Status != 0 {
-				return bound.check("verify", vr.Status)
-			}
-			return errorsNew("no valid signature")
+		} else if req.Mode == AttemptKey && (!prot.Encrypted || strings.TrimSpace(usedID) == "") {
+			// A missing recipient handle is not an anonymous key id.
+			// Anonymous success still carries the all-zero key id.
+			return ErrDecryptMismatch
+		}
+		if req.TextStrict && n > 0 && vr.Status != 0 {
+			return bound.check("verify", vr.Status)
 		}
 		plain, err := takeOutput(output)
 		if err != nil {

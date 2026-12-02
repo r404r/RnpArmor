@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"compress/zlib"
 	"encoding/base64"
+	"encoding/binary"
 	"io"
 	"strings"
 )
@@ -48,8 +49,10 @@ const (
 )
 
 const (
-	inspectBinLimit  = 256 << 10
-	decompressLimit  = 256 << 10
+	// Classification stays bounded by the same input cap the product
+	// already rejects. A larger buffer is pending, not a prefix of it.
+	inspectBinLimit  = MaxInput
+	decompressLimit  = MaxInput
 	maxDecryptRecips = 64
 )
 
@@ -192,22 +195,34 @@ func (st *walkState) hasSession() bool {
 	return len(st.named) > 0 || len(st.fps) > 0 || st.anon > 0 || st.skesk > 0
 }
 
+type classStep struct {
+	tag       int
+	body      []byte
+	next      int
+	truncated bool
+	over      bool
+}
+
 func classifyBinary(raw []byte, depth int) Inspection {
 	if len(raw) > inspectBinLimit {
-		raw = raw[:inspectBinLimit]
+		return Inspection{Class: ClassPending, Reason: ReasonOverLimit}
 	}
 	st := walkState{}
 	end := 0
 	for n := 0; n < maxDecryptRecips+8 && end < len(raw); n++ {
-		hdr, body, stop, ok := packetFrame(raw, end)
+		step, ok := classifyStep(raw, end)
 		if !ok {
 			if end == 0 {
 				st.truncated = true
 			}
 			break
 		}
-		tag := packetTag(raw[end])
-		if stop {
+		if step.over {
+			st.over = true
+			break
+		}
+		tag := step.tag
+		if step.truncated {
 			if st.hasSession() && encryptedDataTag(tag) {
 				st.sawEnc = true
 				break
@@ -215,20 +230,8 @@ func classifyBinary(raw []byte, depth int) Inspection {
 			st.truncated = true
 			break
 		}
-		if hdr <= 0 || end+hdr > len(raw) {
-			st.truncated = true
-			break
-		}
-		if !packetFits(raw, end, hdr, body, len(raw)) {
-			if st.hasSession() && encryptedDataTag(tag) {
-				st.sawEnc = true
-				break
-			}
-			st.truncated = true
-			break
-		}
-		pkt := raw[end+hdr : end+hdr+body]
-		end += hdr + body
+		end = step.next
+		pkt := step.body
 		st.packets++
 		if tag == 10 {
 			continue
@@ -264,13 +267,7 @@ func classifyBinary(raw []byte, depth int) Inspection {
 				}
 				continue
 			}
-			if ver != 4 && ver != 6 {
-				st.unknown = true
-				break
-			}
-			st.skesk++
-			if st.skesk > maxDecryptRecips {
-				st.over = true
+			if !consumeSKESK(&st, pkt, ver) {
 				break
 			}
 			continue
@@ -293,6 +290,107 @@ func classifyBinary(raw []byte, depth int) Inspection {
 	return finishWalk(st)
 }
 
+// classifyStep parses one packet for classification. A partial body is
+// skipped by chunk size, so a signature after a long literal stays visible
+// without copying that literal. Mail's packetFrame still stops on partial
+// lengths; this walker is only for inspect.
+func classifyStep(raw []byte, i int) (classStep, bool) {
+	if i >= len(raw) || raw[i]&0x80 == 0 {
+		return classStep{}, false
+	}
+	tag := packetTag(raw[i])
+	if raw[i]&0x40 != 0 {
+		if i+1 >= len(raw) {
+			return classStep{tag: tag, truncated: true, next: len(raw)}, true
+		}
+		l0 := int(raw[i+1])
+		if l0 >= 224 && l0 != 255 {
+			next, body, over, ok := consumePartial(raw, i+1, classNeedsBody(tag))
+			return classStep{tag: tag, body: body, next: next, truncated: !ok && !over, over: over}, true
+		}
+	} else if raw[i]&0x03 == 3 {
+		var body []byte
+		if classNeedsBody(tag) {
+			body = raw[i+1:]
+		}
+		return classStep{tag: tag, body: body, next: len(raw)}, true
+	}
+	hdr, body, stop, ok := packetFrame(raw, i)
+	if !ok {
+		return classStep{}, false
+	}
+	if stop {
+		return classStep{tag: tag, truncated: true, next: len(raw)}, true
+	}
+	if hdr <= 0 || body < 0 || i+hdr > len(raw) || body > len(raw)-i-hdr {
+		return classStep{tag: tag, truncated: true, next: len(raw)}, true
+	}
+	return classStep{tag: tag, body: raw[i+hdr : i+hdr+body], next: i + hdr + body}, true
+}
+
+func classNeedsBody(tag int) bool {
+	return tag == 1 || tag == 3 || tag == 8
+}
+
+// consumePartial reads a new-format partial body starting at the first
+// length octet. Literal and signature bodies are not copied.
+func consumePartial(raw []byte, i int, keep bool) (next int, body []byte, over, ok bool) {
+	var buf []byte
+	for {
+		if i >= len(raw) {
+			wipe(buf)
+			return i, nil, false, false
+		}
+		l0 := int(raw[i])
+		i++
+		var n int
+		last := false
+		switch {
+		case l0 < 192:
+			n = l0
+			last = true
+		case l0 < 224:
+			if i >= len(raw) {
+				wipe(buf)
+				return i, nil, false, false
+			}
+			n = ((l0 - 192) << 8) + int(raw[i]) + 192
+			i++
+			last = true
+		case l0 == 255:
+			if i+4 > len(raw) {
+				wipe(buf)
+				return len(raw), nil, false, false
+			}
+			n = int(binary.BigEndian.Uint32(raw[i : i+4]))
+			i += 4
+			last = true
+		default:
+			shift := l0 & 0x1F
+			if shift > 30 {
+				wipe(buf)
+				return i, nil, false, false
+			}
+			n = 1 << shift
+		}
+		if n < 0 || i > len(raw) || n > len(raw)-i {
+			wipe(buf)
+			return len(raw), nil, false, false
+		}
+		if keep {
+			if len(buf) > inspectBinLimit || n > inspectBinLimit-len(buf) {
+				wipe(buf)
+				return i + n, nil, true, false
+			}
+			buf = append(buf, raw[i:i+n]...)
+		}
+		i += n
+		if last {
+			return i, buf, false, true
+		}
+	}
+}
+
 func consumePKESK(st *walkState, pkt []byte, ver byte) bool {
 	switch ver {
 	case 3:
@@ -307,22 +405,23 @@ func consumePKESK(st *walkState, pkt []byte, ver byte) bool {
 			st.named = appendUnique(st.named, hexUpper(id))
 		}
 	case 6:
-		// Version 6: version, algorithm, octet count, then an optional
-		// key version and fingerprint. A zero count is anonymous.
-		if len(pkt) < 3 {
+		// RFC 9580 §5.1.2: octet 1 is the size of the key version and
+		// fingerprint. Zero omits both and is anonymous. The algorithm
+		// octet follows those fields.
+		if len(pkt) < 2 {
 			st.truncated = true
 			return false
 		}
-		n := int(pkt[2])
+		n := int(pkt[1])
 		if n == 0 {
 			st.anon++
 			break
 		}
-		if len(pkt) < 3+n || n < 2 {
+		if n < 2 || len(pkt) < 2+n+1 {
 			st.truncated = true
 			return false
 		}
-		st.fps = appendUnique(st.fps, hexUpper(pkt[4:3+n]))
+		st.fps = appendUnique(st.fps, hexUpper(pkt[3:2+n]))
 	default:
 		st.unknown = true
 		return false
@@ -332,6 +431,50 @@ func consumePKESK(st *walkState, pkt []byte, ver byte) bool {
 		return false
 	}
 	return true
+}
+
+func consumeSKESK(st *walkState, pkt []byte, ver byte) bool {
+	switch ver {
+	case 4, 6:
+	case 5:
+		// Version 5 is the LibrePGP AEAD session key this library writes.
+		// A short or shapeless body stays unknown instead of a password packet.
+		if !skeskV5WellFormed(pkt) {
+			if len(pkt) < 4 {
+				st.truncated = true
+			} else {
+				st.unknown = true
+			}
+			return false
+		}
+	default:
+		st.unknown = true
+		return false
+	}
+	st.skesk++
+	if st.skesk > maxDecryptRecips {
+		st.over = true
+		return false
+	}
+	return true
+}
+
+// skeskV5WellFormed checks version, cipher, AEAD algorithm, and an S2K
+// specifier. It does not decrypt the session key.
+func skeskV5WellFormed(pkt []byte) bool {
+	if len(pkt) < 6 || pkt[0] != 5 || pkt[1] == 0 || pkt[2] == 0 {
+		return false
+	}
+	switch pkt[3] {
+	case 0:
+		return len(pkt) >= 6
+	case 1:
+		return len(pkt) >= 14
+	case 3:
+		return len(pkt) >= 15
+	default:
+		return false
+	}
 }
 
 func finishWalk(st walkState) Inspection {

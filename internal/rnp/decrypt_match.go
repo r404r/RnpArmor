@@ -7,6 +7,7 @@ type DecryptMember struct {
 	IsSub       bool
 	Protected   bool
 	Locked      bool
+	Revoked     bool
 }
 
 // DecryptGroup is one primary key and the decrypting secrets under it.
@@ -53,8 +54,23 @@ func DecryptGroups(keys []KeySummary) []DecryptGroup {
 	return out
 }
 
+// decryptSecret is the decrypt candidate check. Revocation does not
+// exclude a secret that can still decrypt. UsableSecret stays stricter
+// for copy, export, sign, and certify.
+func decryptSecret(k KeySummary) bool {
+	if !k.HasSecret || !k.KeyMaterialValid {
+		return false
+	}
+	switch k.SecretProtection {
+	case "None", "Encrypted", "Encrypted-Hashed":
+		return true
+	default:
+		return false
+	}
+}
+
 func decryptMember(k KeySummary, isSub bool) (DecryptMember, bool) {
-	if !k.CanEncrypt || !k.UsableSecret() {
+	if !k.CanEncrypt || !decryptSecret(k) {
 		return DecryptMember{}, false
 	}
 	fp := normalizeFP(k.Fingerprint)
@@ -68,6 +84,7 @@ func decryptMember(k KeySummary, isSub bool) (DecryptMember, bool) {
 		IsSub:       isSub || k.IsSub,
 		Protected:   k.IsProtected,
 		Locked:      k.IsLocked,
+		Revoked:     k.IsRevoked,
 	}, true
 }
 

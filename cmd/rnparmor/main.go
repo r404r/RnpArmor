@@ -252,6 +252,7 @@ type uiState struct {
 	pickEpoch         uint64
 	certWinEpoch      uint64
 	decryptCancel     context.CancelFunc
+	decryptLive       int
 	decryptFocus      string
 	showDecryptUnlock bool
 
@@ -282,12 +283,14 @@ type uiState struct {
 	quitConfirmOpen bool
 	quitConfirmed   bool
 	mainClosed      bool
-	// badgesSuspended hides certification badges without dropping the key
-	// list. A workspace directory change sets it immediately. A save whose
-	// key-list refresh failed sets it when that result is applied. Badges
-	// return only when a refresh for the workspace that is still current
-	// succeeds. A later unrelated failure does not clear it, and a result
-	// from an earlier workspace does not either.
+	// badgesSuspended hides certification badges. A workspace directory
+	// change sets it immediately and drops the visible key list, so the
+	// previous workspace's user IDs are not offered until this workspace's
+	// refresh succeeds. A save whose key-list refresh failed sets the pause
+	// without dropping a list that already belongs to the current workspace.
+	// Badges return only when a refresh for the workspace that is still
+	// current succeeds. A later unrelated failure does not clear it, and a
+	// result from an earlier workspace does not either.
 	badgesSuspended  bool
 	demoSceneApplied bool
 	demoOpenAbout    bool
@@ -449,6 +452,7 @@ func main() {
 			if cancel != nil {
 				cancel()
 			}
+			st.waitDecryptJobs()
 			st.resetMail()
 			st.closeAboutWindow()
 			st.closeNewKeyWindow()
@@ -1352,6 +1356,30 @@ func (s *uiState) startRun(title string, fn sessionAction, silent bool) {
 	}
 }
 
+func (s *uiState) endDecryptJob() {
+	s.mu.Lock()
+	if s.decryptLive > 0 {
+		s.decryptLive--
+	}
+	s.mu.Unlock()
+}
+
+// waitDecryptJobs waits until an in-flight decrypt has finished its
+// stage, without holding s.mu. The worker signals before it asks the
+// UI thread to apply the result, so this wait does not deadlock close.
+func (s *uiState) waitDecryptJobs() {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.mu.Lock()
+		n := s.decryptLive
+		s.mu.Unlock()
+		if n == 0 || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // applyUI writes UI state on the main thread when a window exists.
 // Headless tests run fn under s.mu and wait in run. Never call Update
 // or Invalidate while holding s.mu: the UI thread also locks it.
@@ -1858,6 +1886,7 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	changed := s.workspace != dir
 	if changed {
 		s.workspace = dir
+		s.keys = nil
 		s.mailKeys = nil
 		s.badgesSuspended = true
 		s.wsGen++
@@ -2169,11 +2198,9 @@ func resolveDecryptInput(decryptBox, textInput, textVerifyInput, textOutput stri
 // blob in the visible input, the verify buffer, or the output is used.
 func resolveVerifyInput(textInput, textVerifyInput, textOutput, detachedSig string) (string, string) {
 	if strings.TrimSpace(detachedSig) != "" {
-		plain := textInput
-		if strings.TrimSpace(plain) == "" {
-			plain = textVerifyInput
-		}
-		return plain, detachedSig
+		// The visible original is this request. A blank field does not
+		// reuse another buffer that happens to still hold old text.
+		return textInput, detachedSig
 	}
 	if strings.Contains(textInput, "-----BEGIN PGP ") {
 		return textInput, ""

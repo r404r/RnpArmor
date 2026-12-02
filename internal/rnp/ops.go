@@ -222,6 +222,34 @@ func (s *Session) decryptFile(ctx context.Context, src, dst string) error {
 	return err
 }
 
+// ExtractLiteral returns the literal bytes of an unencrypted signed
+// message. It uses the same decrypt entry as DecryptFile and does not
+// check the signature. The caller publishes with CommitDecrypt.
+// A detached signature fails and returns no bytes.
+func (s *Session) ExtractLiteral(ctx context.Context, data []byte) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, ErrEmpty
+	}
+	if len(data) > MaxInput {
+		return nil, ErrTooLarge
+	}
+	var plain []byte
+	err := s.Do(ctx, func(context.Context) error {
+		b, err := s.decrypt(data)
+		if err != nil {
+			wipe(b)
+			return err
+		}
+		plain = b
+		return nil
+	})
+	if err != nil {
+		wipe(plain)
+		return nil, err
+	}
+	return plain, nil
+}
+
 func (s *Session) decrypt(cipher []byte) ([]byte, error) {
 	in, err := memInput(cipher)
 	if err != nil {

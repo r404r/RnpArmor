@@ -112,6 +112,76 @@ func readCapLimit(ctx context.Context, f *os.File, limit int64) ([]byte, error) 
 	return buf, nil
 }
 
+// FileID is the identity of one open file or directory.
+// Unix uses the device and inode from that handle. Windows uses the
+// volume serial and the 64-bit file index from that handle.
+// A zero ID never matches.
+type FileID struct {
+	dev uint64
+	ino uint64
+	ok  bool
+}
+
+// Same reports whether both IDs were read and name the same object.
+func (id FileID) Same(other FileID) bool {
+	return id.ok && other.ok && id.dev == other.dev && id.ino == other.ino
+}
+
+// Valid reports whether the ID was read from a handle.
+func (id FileID) Valid() bool { return id.ok }
+
+// ReadRegularIdent reads one regular file and returns the identity of the
+// same open handle. The bytes and the ID cannot come from different files.
+func ReadRegularIdent(ctx context.Context, path string, limit int64) ([]byte, FileID, error) {
+	if !filepath.IsAbs(path) {
+		return nil, FileID{}, fmt.Errorf("%w: %s", ErrRelative, path)
+	}
+	if limit < 0 {
+		return nil, FileID{}, ErrTooLarge
+	}
+	f, err := openRegular(path)
+	if err != nil {
+		return nil, FileID{}, err
+	}
+	defer f.Close()
+	id, err := fileIDOf(f)
+	if err != nil {
+		return nil, FileID{}, err
+	}
+	buf, err := readCapLimit(ctx, f, limit)
+	if err != nil {
+		return nil, FileID{}, err
+	}
+	return buf, id, nil
+}
+
+// FileIdentity returns the identity of a regular file without reading it.
+func FileIdentity(path string) (FileID, error) {
+	if !filepath.IsAbs(path) {
+		return FileID{}, fmt.Errorf("%w: %s", ErrRelative, path)
+	}
+	f, err := openRegular(path)
+	if err != nil {
+		return FileID{}, err
+	}
+	defer f.Close()
+	return fileIDOf(f)
+}
+
+// DirectoryID returns the identity of a directory. A replaced directory
+// at the same path does not match.
+func DirectoryID(path string) (FileID, error) {
+	if !filepath.IsAbs(path) {
+		return FileID{}, fmt.Errorf("%w: %s", ErrRelative, path)
+	}
+	f, id, err := openDirectory(path)
+	if err != nil {
+		return FileID{}, err
+	}
+	f.Close()
+	return id, nil
+}
+
 // growAppend appends src and wipes the previous block when the slice moves.
 // max is the largest length that may be kept. One byte past max is too large.
 func growAppend(dst, src []byte, max int) ([]byte, error) {
@@ -167,15 +237,32 @@ func CommitDecrypt(dst string, data []byte) error {
 
 // DecryptStage is a temp file in the destination directory.
 // Publish takes the destination name only when it is still absent.
-// Abort removes the temp file. Data is not logged.
+// Abort removes the temp file through the directory handle captured at
+// stage time, so a later rename of that directory still drops the plaintext.
+// Data is not logged.
 type DecryptStage struct {
 	tmp       string
 	dst       string
+	leaf      string
+	dir       *os.File
+	held      *os.File
+	dirID     FileID
 	published bool
+}
+
+// DirID is the destination directory identity captured when the temp file
+// was created.
+func (st *DecryptStage) DirID() FileID {
+	if st == nil {
+		return FileID{}
+	}
+	return st.dirID
 }
 
 // StageDecrypt writes data to a temp file next to dst.
 // It does not create dst. The caller checks the request again, then Publish.
+// The destination directory is opened before the temp file so Abort can
+// unlink that directory even after its path changes.
 func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
 	if !filepath.IsAbs(dst) {
 		return nil, fmt.Errorf("%w: %s", ErrRelative, dst)
@@ -185,18 +272,30 @@ func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	dir := filepath.Dir(dst)
-	f, err := os.CreateTemp(dir, ".rnparmor-*")
+	dirPath := filepath.Dir(dst)
+	dir, dirID, err := openDirectory(dirPath)
 	if err != nil {
 		return nil, err
 	}
-	tmp := f.Name()
+	f, err := os.CreateTemp(dirPath, ".rnparmor-*")
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	st := &DecryptStage{
+		tmp: f.Name(), dst: dst, leaf: filepath.Base(f.Name()),
+		dir: dir, dirID: dirID,
+	}
+	fileOpen := true
 	ok := false
 	defer func() {
-		if !ok {
-			f.Close()
-			os.Remove(tmp)
+		if ok {
+			return
 		}
+		if fileOpen && st.held == nil {
+			f.Close()
+		}
+		st.Abort()
 	}()
 	if err := f.Chmod(0o600); err != nil {
 		return nil, err
@@ -207,37 +306,64 @@ func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
 	if err := f.Sync(); err != nil {
 		return nil, err
 	}
-	if err := f.Close(); err != nil {
+	held, err := retainStaged(f)
+	fileOpen = false
+	if err != nil {
 		return nil, err
 	}
+	st.held = held
 	ok = true
-	return &DecryptStage{tmp: tmp, dst: dst}, nil
+	return st, nil
 }
 
 // Publish moves the temp file onto dst. A second call is an error.
+// An open temp handle is closed first so the exclusive rename can proceed.
 func (st *DecryptStage) Publish() error {
 	if st == nil || st.tmp == "" || st.published {
 		return errors.New("decrypt output is not staged")
+	}
+	if st.held != nil {
+		if err := st.held.Close(); err != nil {
+			return err
+		}
+		st.held = nil
 	}
 	if err := publishDecrypt(st.tmp, st.dst); err != nil {
 		return err
 	}
 	st.published = true
 	st.tmp = ""
-	if d, err := os.Open(filepath.Dir(st.dst)); err == nil {
-		_ = d.Sync()
-		d.Close()
+	if st.dir != nil {
+		_ = st.dir.Sync()
+		st.dir.Close()
+		st.dir = nil
 	}
 	return nil
 }
 
 // Abort removes the temp file. It does nothing after a successful Publish.
+// The directory handle from StageDecrypt is used, so renaming that
+// directory does not leave the staged plaintext behind.
 func (st *DecryptStage) Abort() {
-	if st == nil || st.tmp == "" || st.published {
+	if st == nil || st.published {
 		return
 	}
-	os.Remove(st.tmp)
-	st.tmp = ""
+	if st.held != nil {
+		_ = deleteHeld(st.held)
+		st.held.Close()
+		st.held = nil
+	}
+	if st.dir != nil && st.leaf != "" {
+		_ = unlinkLeaf(st.dir, st.leaf)
+	}
+	if st.tmp != "" {
+		os.Remove(st.tmp)
+		st.tmp = ""
+	}
+	if st.dir != nil {
+		st.dir.Close()
+		st.dir = nil
+	}
 }
 
 func commitWith(dst string, data []byte, mode os.FileMode, pub func(tmp, dst string) error) error {

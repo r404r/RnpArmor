@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"image/png"
@@ -313,10 +315,20 @@ func TestDecryptSignatureRouting(t *testing.T) {
 	s.fileDst = "/demo/synthetic-out.bin"
 	plantFileDecrypt(s, "/demo/synthetic-signed.asc", rnp.Inspection{Class: rnp.ClassClearSigned})
 	tt = renderDecrypt(s, 1120, 780)
-	if tt.HasText(s.tr("label.destination")) || !tt.HasText(s.tr("note.signed_file")) {
-		t.Fatal("signed file kept a save entry or hid its status")
+	if !tt.HasText(s.tr("label.destination")) || !tt.HasText(s.tr("note.signed_file")) || !tt.HasText(s.tr("btn.extract_original")) || !tt.HasText(s.tr("note.extract_unverified")) || !tt.HasText(s.tr("btn.goto_verify")) {
+		t.Fatal("signed file hid extract, the unverified mark, or verify")
 	}
 	saveDecryptShot(t, tt, "file-signed-1120-en.png")
+	narrow := renderDecrypt(s, 680, 780)
+	saveDecryptShot(t, narrow, "file-signed-680-en.png")
+	s.fileDst = ""
+	tt.Frame()
+	extract, found := accessExact(tt, s.tr("btn.extract_original"))
+	if !found || !extract.Disabled {
+		t.Fatal("empty destination enabled extract")
+	}
+	s.fileDst = "/demo/synthetic-out.bin"
+	tt.Frame()
 	if err := tt.Click(s.tr("btn.goto_verify")); err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +401,12 @@ func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
 	if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(src)
+	data, id, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	dirID, err := rnp.DirectoryID(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +415,8 @@ func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
 	fileUI.fileDec.inputID = src
 	job := decryptJob{
 		file: true, act: decActDecrypt, epoch: 3, inputID: src,
-		srcPath: src, dest: dst, srcSize: info.Size(), srcMod: info.ModTime().UnixNano(),
+		srcPath: src, dest: dst, srcDigest: sum, srcID: id, hasSrc: true,
+		dirID: dirID, hasDir: true,
 	}
 	fileUI.mainClosed = true
 	done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
@@ -433,6 +451,95 @@ func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
 	matches, _ := filepath.Glob(filepath.Join(dir, ".rnparmor-*"))
 	if len(matches) != 0 {
 		t.Fatalf("temp files left: %v", matches)
+	}
+
+	fresh := filepath.Join(dir, "fresh")
+	if err := os.Mkdir(fresh, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirJob := job
+	dirJob.dest = filepath.Join(fresh, "out.bin")
+	done = finishPlain(context.Background(), dirJob, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, errDecryptStale) {
+		t.Fatalf("replaced directory %v", done.err)
+	}
+	if _, err := os.Stat(dirJob.dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("plaintext landed in the replacement directory")
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := bytes.Repeat([]byte{'Z'}, len(data))
+	if err := os.WriteFile(src, rewritten, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(src, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(dst)
+	done = finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, errDecryptStale) {
+		t.Fatalf("equal-length rewrite %v", done.err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rewritten source was published")
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	// A replacement created immediately can reuse the freed inode on overlay
+	// filesystems. The spacer takes that inode so the new source is distinct.
+	if err := os.WriteFile(filepath.Join(dir, "inode-spacer"), []byte("spacer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(src, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	done = finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, errDecryptStale) {
+		t.Fatalf("replaced inode %v", done.err)
+	}
+	fileUI.fileDec.epoch = job.epoch + 1
+	if err := os.WriteFile(src, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, hid, err := rnp.ReadRegularIdent(context.Background(), src, rnp.MaxInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.srcDigest = sha256.Sum256(held)
+	job.srcID = hid
+	job.hasSrc = true
+	job.epoch = fileUI.fileDec.epoch
+	job.dest = filepath.Join(dir, "late.bin")
+	pre := job
+	fileUI.fileSrc = src
+	fileUI.fileDst = pre.dest
+	fileUI.fileDec.epoch++
+	done = finishPlain(context.Background(), pre, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, errDecryptStale) {
+		t.Fatalf("cancel before publish %v", done.err)
+	}
+	if _, err := os.Stat(pre.dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cancel before publish created a file")
+	}
+	fileUI.fileDec.epoch = pre.epoch
+	done = finishPlain(context.Background(), pre, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if done.err != nil || done.published == "" {
+		t.Fatalf("publish before cancel %v", done.err)
+	}
+	fileUI.fileDec.epoch++
+	fileUI.finishDecrypt(pre, done)
+	if !strings.Contains(fileUI.fileOutput, done.published) {
+		t.Fatal("cancel after publish dropped the receipt")
+	}
+	got, err = os.ReadFile(done.published)
+	if err != nil || string(got) != "synthetic-body" {
+		t.Fatal("published bytes missing after a later cancel")
 	}
 }
 
@@ -475,6 +582,52 @@ func TestDecryptUnlockCancel(t *testing.T) {
 	}
 	if s.textDec.unlock || s.textDec.unlockPass != "" || !s.textDec.canceled {
 		t.Fatal("unlock cancel kept the passphrase")
+	}
+}
+
+func TestDecryptSubkeyChooser(t *testing.T) {
+	s := newDecryptStudio(LangZH, 1)
+	alpha, _, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-HIDDEN", rnp.Inspection{
+		Class: rnp.ClassEncrypted, Anonymous: 1,
+	})
+	s.textDec.chosenFP = alpha.Fingerprint
+	s.textDec.mode = decModeSpecify
+	a := alpha.Subkeys[0].Fingerprint
+	b := decPair("E5", 20)
+	s.textDec.subPick = true
+	s.textDec.subHold = true
+	s.textDec.subFPs = []string{a, b}
+	tt := renderDecrypt(s, 680, 780)
+	if !tt.HasText(s.tr("btn.choose_subkey")) || !tt.HasText(s.tr("note.subkey_candidates")) || !tt.HasText(s.tr("label.needs_passphrase")) {
+		t.Fatal("subkey chooser did not explain the hidden recipient")
+	}
+	for _, item := range tt.AccessAll() {
+		if !strings.Contains(item.Name, a) && !strings.Contains(item.Name, b) {
+			continue
+		}
+		if strings.Contains(item.Name, "匹配") || strings.Contains(item.Name, alpha.PrimaryUID) {
+			t.Fatalf("subkey list used a match mark: %s", item.Name)
+		}
+	}
+	saveDecryptShot(t, tt, "text-subkey-680-zh.png")
+	confirm, found := accessExact(tt, s.tr("btn.confirm"))
+	if !found || !confirm.Disabled {
+		t.Fatal("empty subkey confirmation was accepted")
+	}
+	s.textDec.subSel = a
+	tt.Frame()
+	if err := tt.Click(s.tr("btn.confirm")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.textDec.unlock || s.textDec.unlockFP != a || s.textDec.chosenFP != alpha.Fingerprint || s.textDec.method != decMethodPrivate {
+		t.Fatalf("confirm fp=%q primary=%q unlock=%v", s.textDec.unlockFP, s.textDec.chosenFP, s.textDec.unlock)
+	}
+	if err := tt.Click(s.tr("btn.cancel")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.textDec.subPick || s.textDec.unlock || s.textDec.chosenFP != alpha.Fingerprint {
+		t.Fatal("passphrase cancel did not return to the subkey list")
 	}
 }
 

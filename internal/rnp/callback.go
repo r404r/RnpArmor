@@ -54,6 +54,7 @@ type slot struct {
 	policy   PassPolicy
 	allow    map[string]struct{}
 	askedFP  string
+	asked    []string
 	symCalls int
 	supplied int
 }
@@ -140,7 +141,7 @@ func passCallback(_ purego.CDecl, _, app, key, pgp, buf, bufLen uintptr) uintptr
 	switch sl.policy {
 	case PassPolicyObserve:
 		if ctx == ctxDecrypt && fp != "" {
-			sl.askedFP = fp
+			sl.noteAsked(fp)
 		}
 		if ctx == ctxDecryptSym {
 			sl.symCalls++
@@ -160,7 +161,7 @@ func passCallback(_ purego.CDecl, _, app, key, pgp, buf, bufLen uintptr) uintptr
 			return 0
 		}
 		if fp != "" {
-			sl.askedFP = fp
+			sl.noteAsked(fp)
 		}
 	case PassPolicySymmetric:
 		if ctx != ctxDecryptSym || key != 0 {
@@ -226,9 +227,11 @@ func normalizeFP(fp string) string {
 }
 
 // PassProbe is what the callback recorded for this session.
-// AskedFP is the full fingerprint of a key librnp asked to unlock.
+// AskedFP is set only when librnp asked for exactly one key.
+// AskedFPs is every decrypt fingerprint asked for, without duplicates.
 type PassProbe struct {
 	AskedFP  string
+	AskedFPs []string
 	LastCtx  string
 	Calls    int
 	SymCalls int
@@ -268,6 +271,7 @@ func (s *Session) SetPassPolicy(policy PassPolicy, allow []string, pass []byte) 
 	sl.policy = policy
 	sl.allow = next
 	sl.askedFP = ""
+	sl.asked = nil
 	sl.symCalls = 0
 	sl.supplied = 0
 	sl.calls = 0
@@ -283,13 +287,35 @@ func (s *Session) ProbePass() PassProbe {
 	}
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
+	asked := append([]string(nil), sl.asked...)
+	fp := ""
+	if len(asked) == 1 {
+		fp = asked[0]
+	}
 	return PassProbe{
-		AskedFP:  sl.askedFP,
+		AskedFP:  fp,
+		AskedFPs: asked,
 		LastCtx:  sl.lastCtx,
 		Calls:    sl.calls,
 		SymCalls: sl.symCalls,
 		Supplied: sl.supplied,
 	}
+}
+
+// noteAsked records one decrypt fingerprint. The key handle is not stored.
+// A repeated ask does not grow the list and does not mark a match.
+func (sl *slot) noteAsked(fp string) {
+	fp = normalizeFP(fp)
+	if fp == "" {
+		return
+	}
+	for _, have := range sl.asked {
+		if have == fp {
+			return
+		}
+	}
+	sl.asked = append(sl.asked, fp)
+	sl.askedFP = fp
 }
 
 func readCString(p uintptr, max int) string {

@@ -2038,6 +2038,19 @@ var i18nCatalog = map[string]map[Lang]string{
 	"btn.choose_match":       {LangEN: "Choose a matching private key…", LangZH: "选择匹配的私钥…", LangJA: "一致する秘密鍵を選択…"},
 	"btn.change_key":         {LangEN: "Change private key…", LangZH: "更换私钥…", LangJA: "秘密鍵を変更…"},
 	"btn.goto_verify":        {LangEN: "Go to Verify", LangZH: "前往验签", LangJA: "検証へ移動"},
+	"btn.extract_original":   {LangEN: "Extract original", LangZH: "提取原文", LangJA: "原文を取り出す"},
+	"btn.choose_subkey":      {LangEN: "Choose a subkey to unlock…", LangZH: "选择要解锁的子钥…", LangJA: "ロックを解除する副鍵を選択…"},
+	"note.extract_unverified": {
+		LangEN: "Original text was not signature-verified",
+		LangZH: "原文未经签名验证",
+		LangJA: "原文は署名検証されていません",
+	},
+	"note.subkey_candidates": {
+		LangEN: "The recipient is hidden. These are only possible encryption subkeys. Nothing is decrypted until you confirm.",
+		LangZH: "收件人已隐藏。这些只是可能的加密子钥。确认之前不会解密。",
+		LangJA: "受信者は隠されています。これらは候補の暗号化副鍵にすぎません。確認するまで復号しません。",
+	},
+	"label.needs_passphrase": {LangEN: "Needs a passphrase", LangZH: "需要口令", LangJA: "パスフレーズが必要"},
 	"btn.confirm":            {LangEN: "Confirm", LangZH: "确认", LangJA: "確認"},
 	"note.decrypt_empty":     {LangEN: "No OpenPGP input yet.", LangZH: "还没有 OpenPGP 输入。", LangJA: "OpenPGP 入力はまだありません。"},
 	"note.type_unknown": {

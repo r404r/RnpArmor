@@ -119,6 +119,10 @@ type api struct {
 	encPassword    func(op uintptr, pass, s2kHash string, iterations uintptr, s2kCipher string) uint32
 	encSign        func(op, key uintptr, sig *uintptr) uint32
 	encCompress    func(op uintptr, alg string, level int32) uint32
+	encAEAD        func(op uintptr, alg string) uint32
+	encAEADBits    func(op uintptr, bits int32) uint32
+	signSigCreated func(sig uintptr, ts uint32) uint32
+	signSigExpire  func(sig uintptr, seconds uint32) uint32
 	signCreate     func(op *uintptr, ffi, in, out uintptr) uint32
 	signClear      func(op *uintptr, ffi, in, out uintptr) uint32
 	signCompress   func(op uintptr, alg string, level int32) uint32
@@ -274,6 +278,10 @@ func bind(handle uintptr) error {
 		reg(&bound.encPassword, "rnp_op_encrypt_add_password")
 		reg(&bound.encSign, "rnp_op_encrypt_add_signature")
 		reg(&bound.encCompress, "rnp_op_encrypt_set_compression")
+		reg(&bound.encAEAD, "rnp_op_encrypt_set_aead")
+		reg(&bound.encAEADBits, "rnp_op_encrypt_set_aead_bits")
+		reg(&bound.signSigCreated, "rnp_op_sign_signature_set_creation_time")
+		reg(&bound.signSigExpire, "rnp_op_sign_signature_set_expiration_time")
 		reg(&bound.signCreate, "rnp_op_sign_create")
 		reg(&bound.signClear, "rnp_op_sign_cleartext_create")
 		reg(&bound.signCompress, "rnp_op_sign_set_compression")

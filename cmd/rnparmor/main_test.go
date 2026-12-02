@@ -328,8 +328,8 @@ func TestResolveVerifyInput(t *testing.T) {
 		t.Fatalf("detached input: got (%q, %q)", got, det)
 	}
 	got, det = resolveVerifyInput("  ", "other", signed, sig)
-	if got != "other" || det != sig {
-		t.Fatalf("detached fallback: got (%q, %q)", got, det)
+	if strings.TrimSpace(got) != "" || det != sig {
+		t.Fatalf("detached reused another buffer: got (%q, %q)", got, det)
 	}
 	got, det = resolveVerifyInput("", "", signed, sig)
 	if got != "" || det != sig {

@@ -105,11 +105,21 @@ func (s *uiState) resetFilePassVisibility() {
 func (s *uiState) noteTextOpChanged() {
 	s.resetTextPassVisibility()
 	s.textFormErr = ""
+	if s.textOp != studioOpDecrypt {
+		s.bumpDecrypt(&s.textDec)
+		s.textDec.result = decryptResult{}
+		s.clearDecryptSecret(&s.textDec, false)
+	}
 }
 
 func (s *uiState) noteFileOpChanged() {
 	s.resetFilePassVisibility()
 	s.fileFormErr = ""
+	if s.fileOp != studioOpDecrypt {
+		s.bumpDecrypt(&s.fileDec)
+		s.fileDec.result = decryptResult{}
+		s.clearDecryptSecret(&s.fileDec, true)
+	}
 }
 
 func (s *uiState) noteEncryptMode(file bool, next int) {

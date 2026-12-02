@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,6 +22,7 @@ const (
 
 	decActDecrypt = 0
 	decActVerify  = 1
+	decActExtract = 2
 )
 
 // decryptPane is one studio's decrypt form. Text and file do not share it.
@@ -38,7 +39,15 @@ type decryptPane struct {
 	readErr    string
 	mismatch   bool
 	epoch      uint64
+	srcEpoch   uint64
+	srcDigest  [32]byte
+	srcID      rnp.FileID
+	hasSrc     bool
 	canceled   bool
+	subPick    bool
+	subHold    bool
+	subFPs     []string
+	subSel     string
 	result     decryptResult
 	picker     bool
 	pickerSel  string
@@ -65,31 +74,36 @@ type decryptResult struct {
 }
 
 type decryptJob struct {
-	file     bool
-	act      int
-	epoch    uint64
-	wsGen    uint64
-	ws       string
-	lib      string
-	lang     int
-	inputID  string
-	data     []byte
-	insp     rnp.Inspection
-	method   int
-	chosenFP string
-	pass     []byte
-	unlockFP string
-	retry    bool
-	dest     string
-	srcPath  string
-	srcSize  int64
-	srcMod   int64
+	file      bool
+	act       int
+	epoch     uint64
+	wsGen     uint64
+	ws        string
+	lib       string
+	lang      int
+	inputID   string
+	data      []byte
+	insp      rnp.Inspection
+	method    int
+	chosenFP  string
+	pass      []byte
+	unlockFP  string
+	retry     bool
+	dest      string
+	srcPath   string
+	srcDigest [32]byte
+	srcID     rnp.FileID
+	hasSrc    bool
+	dirID     rnp.FileID
+	hasDir    bool
+	dirErr    error
 }
 
 type decryptDone struct {
 	err        error
 	needUnlock bool
 	unlockFP   string
+	unlockFPs  []string
 	unlockSub  bool
 	badPass    bool
 	plain      []byte
@@ -151,8 +165,16 @@ func wipeString(v *string) {
 
 func (s *uiState) invalidateDecrypt(file bool) {
 	p := s.decryptPane(file)
+	s.mu.Lock()
+	p.srcEpoch++
+	s.mu.Unlock()
 	s.bumpDecrypt(p)
 	p.chosenFP = ""
+	p.hasSrc = false
+	p.subPick = false
+	p.subHold = false
+	p.subFPs = nil
+	p.subSel = ""
 	p.mismatch = false
 	p.canceled = false
 	p.result = decryptResult{}
@@ -205,26 +227,33 @@ func (s *uiState) syncFileDecrypt() {
 		return
 	}
 	s.fileDec.checking = true
-	epoch := s.fileDec.epoch
+	srcEpoch := s.fileDec.srcEpoch
 	go func() {
-		data, err := rnp.ReadRegularLimited(path)
+		data, id, err := rnp.ReadRegularIdent(context.Background(), path, rnp.MaxInput)
 		var insp rnp.Inspection
+		var sum [32]byte
 		readErr := ""
+		has := false
 		if err != nil {
 			readErr = err.Error()
 			insp = rnp.Inspection{Class: rnp.ClassPending, Reason: rnp.ReasonTruncated}
 		} else {
+			sum = sha256.Sum256(data)
 			insp = rnp.Inspect(data)
+			has = true
 			for i := range data {
 				data[i] = 0
 			}
 		}
 		s.applyUI(func() {
-			if s.fileDec.epoch != epoch || s.fileSrc != path {
+			if s.fileDec.srcEpoch != srcEpoch || s.fileSrc != path {
 				return
 			}
 			s.fileDec.insp = insp
 			s.fileDec.readErr = readErr
+			s.fileDec.srcDigest = sum
+			s.fileDec.srcID = id
+			s.fileDec.hasSrc = has
 			s.fileDec.checking = false
 			s.fileDec.ready = true
 			s.fileDec.applyClassDefaults()
@@ -347,6 +376,8 @@ func (s *uiState) viewFileDecrypt(c *ui.Context) {
 		})
 	}
 	if s.fileDst != prev {
+		// The destination changes the publish generation only. An in-flight
+		// source classification keeps its own generation.
 		s.bumpDecrypt(&s.fileDec)
 		s.fileDec.result = decryptResult{}
 		s.fileOutput = ""
@@ -355,12 +386,7 @@ func (s *uiState) viewFileDecrypt(c *ui.Context) {
 }
 
 func (s *uiState) fileDecryptShowsDest() bool {
-	switch s.fileDec.insp.Class {
-	case rnp.ClassClearSigned, rnp.ClassInlineSigned, rnp.ClassDetached:
-		return false
-	default:
-		return true
-	}
+	return s.fileDec.insp.Class != rnp.ClassDetached
 }
 
 func (s *uiState) viewDecryptForm(c *ui.Context, file bool) {
@@ -419,10 +445,15 @@ func otherKindKey(k rnp.OtherKind) string {
 func (s *uiState) viewSignedDecrypt(c *ui.Context, file bool) {
 	if file {
 		ui.Text(c, s.tr("note.signed_file"))
+		ui.Text(c, s.tr("note.extract_unverified")).Bold()
 		if rnpPrimaryButton(c, s.tr("btn.goto_verify")).Clicked() {
 			s.fileOp = studioOpVerify
 			s.fileDetached = false
 			s.noteFileOpChanged()
+		}
+		can := strings.TrimSpace(s.fileDst) != "" && !s.busy
+		if rnpButton(c, s.tr("btn.extract_original")).Disabled(!can).Clicked() && can {
+			s.submitDecrypt(true, decActExtract)
 		}
 		return
 	}
@@ -578,6 +609,12 @@ func (s *uiState) viewDecryptKeyLine(c *ui.Context, file bool, matches []rnp.Dec
 			ui.Text(c, g.Name)
 		}
 		ui.Text(c, g.PrimaryFP).Selectable()
+		for _, m := range g.Members {
+			if m.Revoked {
+				ui.Badge(c, s.tr("badge.revoked"))
+				break
+			}
+		}
 	}
 }
 
@@ -613,10 +650,12 @@ func groupIn(groups []rnp.DecryptGroup, fp string) bool {
 func (s *uiState) viewDecryptDialogs(c *ui.Context) {
 	if s.tab == 1 && s.textOp == studioOpDecrypt {
 		s.viewDecryptPicker(c, false)
+		s.viewDecryptSubkeys(c, false)
 		s.viewDecryptUnlock(c, false)
 	}
 	if s.tab == 2 && s.fileOp == studioOpDecrypt {
 		s.viewDecryptPicker(c, true)
+		s.viewDecryptSubkeys(c, true)
 		s.viewDecryptUnlock(c, true)
 	}
 }
@@ -691,6 +730,58 @@ func (s *uiState) viewDecryptPicker(c *ui.Context, file bool) {
 	}
 }
 
+func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
+	p := s.decryptPane(file)
+	if !p.subPick {
+		return
+	}
+	open := true
+	was := true
+	width, _ := c.Size()
+	ui.Modal(c, &open, func() {
+		ui.Column(c).Width(520).MaxWidth(width - 48).Gap(8).Children(func() {
+			ui.Text(c, s.tr("btn.choose_subkey")).FontSize(18).Bold()
+			ui.Text(c, s.tr("note.subkey_candidates")).TextColor(c.Theme().TextMuted)
+			ui.Scroll(c).Height(220).Children(func() {
+				ui.RadioGroup(c, func() {
+					for _, fp := range p.subFPs {
+						label := s.tr("label.unlock_sub") + " · " + s.tr("label.needs_passphrase") + "\n" + fp
+						if g, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); ok {
+							if m, ok := g.MemberByFP(fp); ok && m.Revoked {
+								label = s.tr("badge.revoked") + " · " + label
+							}
+						}
+						ui.Radio(c, &p.subSel, fp, label)
+					}
+				}).Label(s.tr("btn.choose_subkey"))
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				if rnpButton(c, s.tr("btn.cancel")).Clicked() {
+					open = false
+				}
+				ok := p.subSel != ""
+				if rnpPrimaryButton(c, s.tr("btn.confirm")).Disabled(!ok).Clicked() && ok {
+					p.unlockFP = p.subSel
+					p.unlockSub = true
+					p.unlock = true
+					p.unlockBad = false
+					p.unlockPass = ""
+					p.subHold = true
+					p.subPick = false
+					open = false
+					s.decryptFocus = "unlock-pass"
+				}
+			})
+		})
+	})
+	if was && !open && p.subPick {
+		p.subPick = false
+		p.subSel = ""
+		p.subHold = false
+		s.decryptFocus = "key-trigger"
+	}
+}
+
 func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 	p := s.decryptPane(file)
 	if !p.unlock {
@@ -733,6 +824,12 @@ func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 		if !accepted {
 			p.unlock = false
 			wipeString(&p.unlockPass)
+			if p.subHold {
+				p.subPick = true
+				p.subSel = ""
+				s.decryptFocus = "key-trigger"
+				return
+			}
 			s.cancelDecrypt(file)
 		}
 	}
@@ -742,6 +839,10 @@ func (s *uiState) cancelDecrypt(file bool) {
 	p := s.decryptPane(file)
 	p.canceled = true
 	p.result = decryptResult{}
+	p.subPick = false
+	p.subHold = false
+	p.subFPs = nil
+	p.subSel = ""
 	s.clearDecryptSecret(p, file)
 	s.bumpDecrypt(p)
 	if file {
@@ -762,6 +863,12 @@ func (s *uiState) submitDecrypt(file bool, act int) {
 	if act == decActDecrypt && !retry && !s.decryptCanRun(file) {
 		return
 	}
+	if act == decActExtract {
+		class := p.insp.Class
+		if !file || (class != rnp.ClassClearSigned && class != rnp.ClassInlineSigned) || strings.TrimSpace(s.fileDst) == "" {
+			return
+		}
+	}
 	if s.busy {
 		return
 	}
@@ -774,8 +881,11 @@ func (s *uiState) submitDecrypt(file bool, act int) {
 	p.canceled = false
 	p.epoch = job.epoch
 	s.busy = true
+	s.decryptLive++
 	if act == decActVerify {
 		s.statusKey = "action.verify_text"
+	} else if act == decActExtract {
+		s.statusKey = "action.decrypt_file"
 	} else if file {
 		s.statusKey = "action.decrypt_file"
 	} else {
@@ -802,11 +912,24 @@ func (s *uiState) submitDecrypt(file bool, act int) {
 		if done != nil {
 			defer close(done)
 		}
-		res := runDecryptJob(ctx, job, s)
-		for i := range job.pass {
-			job.pass[i] = 0
-		}
-		wipeBytes(job.data)
+		var res decryptDone
+		func() {
+			defer s.endDecryptJob()
+			if job.file {
+				id, err := rnp.DirectoryID(filepath.Dir(job.dest))
+				if err != nil {
+					job.dirErr = err
+				} else {
+					job.dirID = id
+					job.hasDir = true
+				}
+			}
+			res = runDecryptJob(ctx, job, s)
+			for i := range job.pass {
+				job.pass[i] = 0
+			}
+			wipeBytes(job.data)
+		}()
 		s.applyUI(func() {
 			s.finishDecrypt(job, res)
 		})
@@ -820,8 +943,9 @@ func (s *uiState) captureDecryptJob(file bool, act int) decryptJob {
 	p := s.decryptPane(file)
 	job := decryptJob{
 		file: file, act: act, epoch: p.epoch, wsGen: s.wsGen, ws: s.workspace,
-		lib: s.libPath, lang: s.langIdx, inputID: p.inputID, insp: p.insp,
+		lib: s.libPath, lang: s.langIdx, inputID: p.inputID, insp: copyInspection(p.insp),
 		method: p.method, chosenFP: p.chosenFP, dest: s.fileDst, srcPath: s.fileSrc,
+		srcDigest: p.srcDigest, srcID: p.srcID, hasSrc: p.hasSrc,
 	}
 	if act == decActDecrypt && p.method == decMethodMessage {
 		job.pass = []byte(s.decryptMessage(file))
@@ -832,6 +956,7 @@ func (s *uiState) captureDecryptJob(file bool, act int) decryptJob {
 		job.retry = true
 		wipeString(&p.unlockPass)
 		p.unlock = false
+		p.subPick = false
 	}
 	if !file {
 		job.data = append([]byte(nil), []byte(s.textDecryptInput)...)
@@ -864,10 +989,32 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 			res.plain[i] = 0
 		}
 	}()
-	if !s.decryptJobCurrent(job) {
+	current := s.decryptJobCurrent(job)
+	if !current && res.published == "" {
 		return
 	}
 	p := s.decryptPane(job.file)
+	if !current {
+		s.clearDecryptSecret(p, job.file)
+		if job.file && res.published != "" {
+			s.fileOutput = s.tr("status.file_done") + "\n" + res.published
+			if res.extract {
+				s.fileOutput += "\n" + s.tr("note.extract_unverified")
+			}
+			s.statusDone = true
+		}
+		return
+	}
+	if res.needUnlock && len(res.unlockFPs) >= 2 {
+		p.subPick = true
+		p.subHold = true
+		p.subFPs = append([]string(nil), res.unlockFPs...)
+		p.subSel = ""
+		p.unlock = false
+		p.unlockBad = false
+		s.decryptFocus = "key-trigger"
+		return
+	}
 	if res.needUnlock {
 		p.unlock = true
 		p.unlockFP = res.unlockFP
@@ -932,6 +1079,12 @@ func (s *uiState) finishDecrypt(job decryptJob, res decryptDone) {
 	if job.file {
 		if res.published != "" {
 			s.fileOutput = s.tr("status.file_done") + "\n" + res.published
+			if res.extract {
+				s.fileOutput += "\n" + s.tr("note.extract_unverified")
+				p.result.kind = ""
+				p.result.hasVer = false
+				p.result.report = ""
+			}
 		}
 	} else if res.extract {
 		s.textOutput = string(res.plain)
@@ -952,30 +1105,30 @@ func runDecryptJob(ctx context.Context, job decryptJob, s *uiState) decryptDone 
 	if job.act == decActVerify {
 		return runVerifyJob(ctx, job)
 	}
+	if job.act == decActExtract {
+		return runExtractJob(ctx, job, s)
+	}
 	if job.file {
-		info, err := os.Stat(job.srcPath)
+		data, err := rereadBound(ctx, job)
 		if err != nil {
 			return decryptDone{err: err}
 		}
-		job.srcSize = info.Size()
-		job.srcMod = info.ModTime().UnixNano()
-		data, err := rnp.ReadRegularLimited(job.srcPath)
-		if err != nil {
-			return decryptDone{err: err}
-		}
-		defer func() {
-			for i := range data {
-				data[i] = 0
-			}
-		}()
-		job.data = data
+		defer wipeBytes(data)
+		job.data = append([]byte(nil), data...)
 		if rnp.Inspect(data).Class != rnp.ClassEncrypted {
+			wipeBytes(job.data)
 			return decryptDone{err: errDecryptStale}
 		}
 	}
 	if job.method == decMethodMessage {
+		var pub []byte
+		if !job.file {
+			pub = loadDecryptPublic(ctx, job)
+			defer wipeBytes(pub)
+		}
 		res, err := rnp.AttemptDecrypt(ctx, job.lib, rnp.AttemptRequest{
-			Data: job.data, Mode: rnp.AttemptPassword, UnlockPass: job.pass,
+			Data: job.data, Mode: rnp.AttemptPassword, Public: pub,
+			UnlockPass: job.pass, TextStrict: !job.file,
 		})
 		if err != nil {
 			return decryptDone{err: err}
@@ -1003,11 +1156,7 @@ func runDecryptJob(ctx context.Context, job decryptJob, s *uiState) decryptDone 
 	if err != nil {
 		var unlock *rnp.UnlockError
 		if errors.As(err, &unlock) {
-			member, ok := group.MemberByFP(unlock.Fingerprint)
-			if !ok {
-				return decryptDone{err: rnp.ErrDecryptMismatch}
-			}
-			return decryptDone{needUnlock: true, unlockFP: member.Fingerprint, unlockSub: member.IsSub}
+			return unlockFromGroup(group, unlock)
 		}
 		if errors.Is(err, rnp.ErrBadKeyPass) {
 			return decryptDone{badPass: true}
@@ -1031,9 +1180,24 @@ func finishPlain(ctx context.Context, job decryptJob, s *uiState, res rnp.Attemp
 		plain: res.Plain, usedID: res.UsedKeyID, usedSym: res.UsedSym,
 		verify: res.Verify, sigs: res.SigCount, name: name, primaryFP: primary,
 	}
+	if job.act == decActExtract {
+		out.extract = true
+		out.sigs = 0
+	}
 	if job.file {
-		info, err := os.Stat(job.srcPath)
-		if err != nil || info.Size() != job.srcSize || info.ModTime().UnixNano() != job.srcMod {
+		if err := recheckBound(ctx, job); err != nil {
+			wipeBytes(res.Plain)
+			return decryptDone{err: err}
+		}
+		if !job.hasDir {
+			wipeBytes(res.Plain)
+			if job.dirErr != nil {
+				return decryptDone{err: job.dirErr}
+			}
+			return decryptDone{err: errDecryptStale}
+		}
+		dirNow, err := rnp.DirectoryID(filepath.Dir(job.dest))
+		if err != nil || !dirNow.Same(job.dirID) {
 			wipeBytes(res.Plain)
 			return decryptDone{err: errDecryptStale}
 		}
@@ -1042,8 +1206,21 @@ func finishPlain(ctx context.Context, job decryptJob, s *uiState, res rnp.Attemp
 			wipeBytes(res.Plain)
 			return decryptDone{err: err}
 		}
+		if !st.DirID().Same(job.dirID) {
+			st.Abort()
+			wipeBytes(res.Plain)
+			return decryptDone{err: errDecryptStale}
+		}
 		s.mu.Lock()
 		current := s.decryptJobCurrent(job)
+		if current {
+			if id, ierr := rnp.FileIdentity(job.srcPath); ierr != nil || !id.Same(job.srcID) {
+				current = false
+			}
+			if id, ierr := rnp.DirectoryID(filepath.Dir(job.dest)); ierr != nil || !id.Same(job.dirID) {
+				current = false
+			}
+		}
 		var perr error
 		if current {
 			perr = st.Publish()
@@ -1062,6 +1239,118 @@ func finishPlain(ctx context.Context, job decryptJob, s *uiState, res rnp.Attemp
 		wipeBytes(res.Plain)
 	}
 	return out
+}
+
+func rereadBound(ctx context.Context, job decryptJob) ([]byte, error) {
+	if !job.hasSrc || !job.srcID.Valid() {
+		return nil, errDecryptStale
+	}
+	data, id, err := rnp.ReadRegularIdent(ctx, job.srcPath, rnp.MaxInput)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if !id.Same(job.srcID) || sum != job.srcDigest {
+		wipeBytes(data)
+		return nil, errDecryptStale
+	}
+	return data, nil
+}
+
+func recheckBound(ctx context.Context, job decryptJob) error {
+	data, err := rereadBound(ctx, job)
+	wipeBytes(data)
+	return err
+}
+
+func unlockFromGroup(group rnp.DecryptGroup, unlock *rnp.UnlockError) decryptDone {
+	if unlock == nil {
+		return decryptDone{err: rnp.ErrDecryptMismatch}
+	}
+	asked := unlock.Fingerprints
+	if len(asked) == 0 && unlock.Fingerprint != "" {
+		asked = []string{unlock.Fingerprint}
+	}
+	var locked []string
+	var one rnp.DecryptMember
+	for _, fp := range asked {
+		m, ok := group.MemberByFP(fp)
+		if !ok || (!m.Protected && !m.Locked) {
+			continue
+		}
+		locked = append(locked, m.Fingerprint)
+		one = m
+	}
+	if len(locked) >= 2 {
+		return decryptDone{needUnlock: true, unlockFPs: locked, unlockSub: true}
+	}
+	if len(locked) == 1 {
+		return decryptDone{needUnlock: true, unlockFP: one.Fingerprint, unlockSub: one.IsSub}
+	}
+	if len(asked) == 1 {
+		m, ok := group.MemberByFP(asked[0])
+		if !ok {
+			return decryptDone{err: rnp.ErrDecryptMismatch}
+		}
+		return decryptDone{needUnlock: true, unlockFP: m.Fingerprint, unlockSub: m.IsSub}
+	}
+	return decryptDone{err: rnp.ErrDecryptMismatch}
+}
+
+func loadDecryptPublic(ctx context.Context, job decryptJob) []byte {
+	if strings.TrimSpace(job.ws) == "" || strings.TrimSpace(job.lib) == "" {
+		return nil
+	}
+	sess, err := rnp.OpenOptionalPass(job.lib, nil)
+	if err != nil {
+		return nil
+	}
+	defer sess.Close()
+	if err := sess.LoadPublic(ctx, job.ws); err != nil {
+		return nil
+	}
+	pub, err := sess.MailPublicBytes(ctx)
+	if err != nil {
+		return nil
+	}
+	return pub
+}
+
+func runExtractJob(ctx context.Context, job decryptJob, s *uiState) decryptDone {
+	if !job.file {
+		return decryptDone{err: errDecryptStale}
+	}
+	data, err := rereadBound(ctx, job)
+	if err != nil {
+		return decryptDone{err: err}
+	}
+	defer wipeBytes(data)
+	class := rnp.Inspect(data).Class
+	if class != rnp.ClassClearSigned && class != rnp.ClassInlineSigned {
+		return decryptDone{err: errDecryptStale}
+	}
+	sess, err := rnp.OpenOptionalPass(job.lib, nil)
+	if err != nil {
+		return decryptDone{err: err}
+	}
+	defer sess.Close()
+	plain, err := sess.ExtractLiteral(ctx, data)
+	if err != nil {
+		wipeBytes(plain)
+		return decryptDone{err: err}
+	}
+	res := rnp.AttemptResult{Plain: plain}
+	done := finishPlain(ctx, job, s, res, "", "")
+	done.extract = true
+	done.sigs = 0
+	done.verify = rnp.VerifyResult{}
+	return done
+}
+
+func copyInspection(in rnp.Inspection) rnp.Inspection {
+	in.NamedKeyIDs = append([]string(nil), in.NamedKeyIDs...)
+	in.NamedFPs = append([]string(nil), in.NamedFPs...)
+	return in
 }
 
 func loadOneSecret(ctx context.Context, job decryptJob) (pub, sec []byte, group rnp.DecryptGroup, err error) {
@@ -1151,12 +1440,14 @@ func (s *uiState) viewDecryptFileResult(c *ui.Context) {
 	if p.canceled {
 		ui.Text(c, s.tr("status.decrypt_canceled"))
 	}
-	if p.result.kind == "key" {
+	if p.result.extract {
+		ui.Text(c, s.tr("note.extract_unverified")).Bold()
+	} else if p.result.kind == "key" {
 		s.viewKeyResult(c, p.result)
 	} else if p.result.kind == "pass" {
 		ui.Text(c, s.tr("note.decrypt_pass_result"))
 	}
-	if p.result.hasVer && p.result.report != "" {
+	if !p.result.extract && p.result.hasVer && p.result.report != "" {
 		ui.Text(c, p.result.report).Selectable()
 	}
 	ui.Text(c, s.tr("label.decrypt_result")).Bold()

@@ -91,15 +91,17 @@ func TestInspectShapes(t *testing.T) {
 		t.Fatalf("short packet %+v", got)
 	}
 
-	fp := bytes.Repeat([]byte{0xAB}, 20)
-	v6 := []byte{6, 7, byte(1 + len(fp)), 4}
+	// RFC 9580 §5.1.2 field order, built by hand: version, size of
+	// (key version || fingerprint), those bytes, then the algorithm.
+	fp := bytes.Repeat([]byte{0xAB}, 32)
+	v6 := []byte{6, byte(1 + len(fp)), 6}
 	v6 = append(v6, fp...)
-	v6 = append(v6, 1, 2, 3, 4)
+	v6 = append(v6, 25, 1, 2, 3)
 	got = Inspect(append(newPacket(1, v6), newPacket(18, []byte{1})...))
 	if got.Class != ClassEncrypted || len(got.NamedFPs) != 1 || got.NamedFPs[0] != hexUpper(fp) {
 		t.Fatalf("v6 %+v", got)
 	}
-	anon6 := append(newPacket(1, []byte{6, 7, 0, 1, 2, 3}), newPacket(18, []byte{1})...)
+	anon6 := append(newPacket(1, []byte{6, 0, 25, 1, 2, 3}), newPacket(18, []byte{1})...)
 	got = Inspect(anon6)
 	if got.Class != ClassEncrypted || got.Anonymous != 1 || len(got.NamedFPs) != 0 {
 		t.Fatalf("v6 anon %+v", got)
@@ -110,8 +112,9 @@ func TestDecryptGroupsMatch(t *testing.T) {
 	subA := KeySummary{Fingerprint: "aa11", KeyID: "AAAA", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "None", IsSub: true}
 	subB := KeySummary{Fingerprint: "bb11", KeyID: "BBBB", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "Encrypted", IsLocked: true, IsProtected: true, IsSub: true}
 	signOnly := KeySummary{Fingerprint: "cc11", KeyID: "CCCC", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "GPG-None", IsSub: true}
+	revoked := KeySummary{Fingerprint: "ee11", KeyID: "EEEE", CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "Encrypted", IsLocked: true, IsProtected: true, IsSub: true, IsRevoked: true}
 	a := KeySummary{Fingerprint: "AA", KeyID: "A1", PrimaryUID: "Alpha", IsPrimary: true, Subkeys: []KeySummary{subA}}
-	b := KeySummary{Fingerprint: "bb", KeyID: "B1", PrimaryUID: "Beta", IsPrimary: true, CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "None", Subkeys: []KeySummary{subB, signOnly}}
+	b := KeySummary{Fingerprint: "bb", KeyID: "B1", PrimaryUID: "Beta", IsPrimary: true, CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "None", Subkeys: []KeySummary{subB, signOnly, revoked}}
 	bare := KeySummary{Fingerprint: "DD", KeyID: "DDDD", IsSub: true, CanEncrypt: true, HasSecret: true, KeyMaterialValid: true, SecretProtection: "None"}
 	groups := DecryptGroups([]KeySummary{a, b, bare, a})
 	if len(groups) != 2 {
@@ -120,8 +123,14 @@ func TestDecryptGroupsMatch(t *testing.T) {
 	if groups[0].PrimaryFP != "AA" || len(groups[0].Members) != 1 || groups[0].Members[0].IsSub != true {
 		t.Fatalf("group A %+v", groups[0])
 	}
-	if groups[1].PrimaryFP != "BB" || len(groups[1].Members) != 2 {
+	if groups[1].PrimaryFP != "BB" || len(groups[1].Members) != 3 {
 		t.Fatalf("group B %+v", groups[1])
+	}
+	if m, ok := groups[1].MemberByFP("ee11"); !ok || !m.Revoked {
+		t.Fatalf("revoked decrypt secret %+v %v", m, ok)
+	}
+	if (KeySummary{HasSecret: true, KeyMaterialValid: true, SecretProtection: "Encrypted", IsRevoked: true}).UsableSecret() {
+		t.Fatal("revocation changed UsableSecret")
 	}
 	matched := MatchGroups(groups, []string{"bbbb", "0000000000000000"}, nil)
 	if len(matched) != 1 || matched[0].PrimaryFP != "BB" {
@@ -677,6 +686,103 @@ func pkeskV3(keyID []byte) []byte {
 	return newPacket(1, body)
 }
 
+func TestPublishDecryptRefusesDestCreatedAfterStage(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "out.bin")
+	st, err := StageDecrypt(dst, []byte("plain-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("keep-me!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = st.Publish()
+	if !errors.Is(err, ErrExists) {
+		st.Abort()
+		t.Fatalf("publish = %v", err)
+	}
+	got, rerr := os.ReadFile(dst)
+	if rerr != nil || string(got) != "keep-me!!" {
+		t.Fatalf("destination changed %q %v", got, rerr)
+	}
+	st.Abort()
+	matches, _ := filepath.Glob(filepath.Join(dir, ".rnparmor-*"))
+	if len(matches) != 0 {
+		t.Fatalf("temp left %v", matches)
+	}
+}
+
+func TestStageAbortAfterDirectoryRename(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "dest")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "out.bin")
+	st, err := StageDecrypt(dst, []byte("staged-plain"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := filepath.Join(parent, "renamed")
+	if err := os.Rename(dir, renamed); err != nil {
+		st.Abort()
+		t.Fatal(err)
+	}
+	st.Abort()
+	entries, err := os.ReadDir(renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".rnparmor-") {
+			t.Fatalf("staged plaintext left in renamed directory: %s", e.Name())
+		}
+	}
+}
+
+func TestInspectPartialAndV6Sample(t *testing.T) {
+	one := newPacket(4, []byte{3, 0, 0, 0, 0, 0, 0, 0, 0, 1})
+	sig := newPacket(2, []byte{4, 1, 2, 3})
+	body := bytes.Repeat([]byte{0x61}, 32769)
+	raw := append(append(one, partialPacket(11, body, 32768)...), sig...)
+	if got := Inspect(raw); got.Class != ClassInlineSigned {
+		t.Fatalf("partial 32769 %+v", got)
+	}
+	wide := bytes.Repeat([]byte{0x62}, 300003)
+	raw = append(append(one, newPacket(11, wide)...), sig...)
+	if got := Inspect(raw); got.Class != ClassInlineSigned {
+		t.Fatalf("literal 300003 %+v", got)
+	}
+	const sample = "-----BEGIN PGP MESSAGE-----\n" +
+		"\n" +
+		"wV0GIQYSyD8ecG9jCP4VGkF3Q6HwM3kOk+mXhIjR2zeNqZMIhRmHzxjV8bU/gXzO\n" +
+		"WgBM85PMiVi93AZfJfhK9QmxfdNnZBjeo1VDeVZheQHgaVf7yopqR6W1FT6NOrfS\n" +
+		"aQIHAgZhZBZTW+CwcW1g4FKlbExAf56zaw76/prQoN+bAzxpohup69LA7JW/Vp0l\n" +
+		"yZnuSj3hcFj0DfqLTGgr4/u717J+sPWbtQBfgMfG9AOIwwrUBqsFE9zW+f1zdlYo\n" +
+		"bhF30A+IitsxxA==\n" +
+		"-----END PGP MESSAGE-----\n"
+	got := Inspect([]byte(sample))
+	const fp = "12C83F1E706F6308FE151A417743A1F033790E93E9978488D1DB378DA9930885"
+	if got.Class != ClassEncrypted || len(got.NamedFPs) != 1 || got.NamedFPs[0] != fp {
+		t.Fatalf("rfc sample %+v", got)
+	}
+}
+
+func partialPacket(tag int, body []byte, chunk int) []byte {
+	out := []byte{0xC0 | byte(tag)}
+	for len(body) >= chunk {
+		shift := 0
+		for n := chunk; n > 1; n >>= 1 {
+			shift++
+		}
+		out = append(out, byte(224+shift))
+		out = append(out, body[:chunk]...)
+		body = body[chunk:]
+	}
+	out = append(out, byte(len(body)))
+	return append(out, body...)
+}
+
 func TestPassPolicyDoesNotChangeLegacy(t *testing.T) {
 	pass := newPass(t)
 	s := openSession(t, pass)
@@ -698,4 +804,310 @@ func TestPassPolicyDoesNotChangeLegacy(t *testing.T) {
 	if strings.Contains(s.ProbePass().AskedFP, " ") {
 		t.Fatal("fingerprint kept spaces")
 	}
+}
+
+func TestTextSignatureMatchesDecryptText(t *testing.T) {
+	lib := libPath(t)
+	keyPass := newPass(t)
+	msgPass := newPass(t)
+	s := openSession(t, keyPass)
+	ctx := context.Background()
+	signer, err := s.GenerateKeyWithSpec(ctx, KeyGenRequest{UserID: "Signer <signer@example.invalid>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := s.MailPublicBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(pub)
+	sec, err := s.MailSecretBytes(ctx, signer.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(sec)
+	plain := "studio-body"
+	good, err := s.EncryptText(ctx, plain, EncryptOptions{Password: string(msgPass), SignerFprint: signer.Fingerprint, Cipher: "AES256", Armor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withPub := openOptional(t, lib, msgPass)
+	if _, err := withPub.ImportKeys(ctx, pub); err != nil {
+		t.Fatal(err)
+	}
+	dt, err := withPub.DecryptText(ctx, good)
+	if err != nil || dt.Plaintext != plain {
+		t.Fatalf("decrypt text with signer %v", err)
+	}
+	att, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: []byte(good), Mode: AttemptPassword, Public: pub, UnlockPass: msgPass, TextStrict: true,
+	})
+	if err != nil || string(att.Plain) != dt.Plaintext {
+		t.Fatalf("password strict %v", err)
+	}
+	wipe(att.Plain)
+	if _, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: []byte(good), Mode: AttemptPassword, Public: pub, Secret: sec, UnlockPass: msgPass, TextStrict: true,
+	}); err == nil {
+		t.Fatal("password mode accepted a secret key")
+	}
+	missing, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: []byte(good), Mode: AttemptPassword, UnlockPass: msgPass, TextStrict: true,
+	})
+	if err == nil || len(missing.Plain) != 0 {
+		t.Fatal("password strict succeeded without the signer key")
+	}
+	bare := openOptional(t, lib, msgPass)
+	if _, err := bare.DecryptText(ctx, good); err == nil {
+		t.Fatal("DecryptText succeeded without the signer key")
+	}
+	recipient, err := s.GenerateKeyWithSpec(ctx, KeyGenRequest{UserID: "Recipient <recipient@example.invalid>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recSub := encryptFP(t, recipient)
+	recSec, err := s.MailSecretBytes(ctx, recipient.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(recSec)
+	signerPub, err := s.ExportKeyBinary(ctx, signer.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wipe(signerPub)
+	keyed, err := s.EncryptText(ctx, plain, EncryptOptions{RecipientFprints: []string{recSub}, SignerFprint: signer.Fingerprint, Cipher: "AES256", Armor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keySess := openOptional(t, lib, nil)
+	if _, err := keySess.ImportKeys(ctx, signerPub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keySess.ImportKeys(ctx, recSec); err != nil {
+		t.Fatal(err)
+	}
+	kdt, err := keySess.DecryptText(ctx, keyed)
+	if err != nil || kdt.Plaintext != plain {
+		t.Fatalf("key DecryptText %v", err)
+	}
+	katt, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: []byte(keyed), Mode: AttemptKey, Public: signerPub, Secret: recSec, TextStrict: true,
+	})
+	if err != nil || string(katt.Plain) != kdt.Plaintext {
+		t.Fatalf("key strict %v", err)
+	}
+	wipe(katt.Plain)
+	noPub := openOptional(t, lib, nil)
+	if _, err := noPub.ImportKeys(ctx, recSec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noPub.DecryptText(ctx, keyed); err == nil {
+		t.Fatal("DecryptText succeeded without the signer public key")
+	}
+	noKey, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: []byte(keyed), Mode: AttemptKey, Secret: recSec, TextStrict: true,
+	})
+	if err == nil || len(noKey.Plain) != 0 {
+		t.Fatal("key strict succeeded without the signer public key")
+	}
+	keyExpired := encryptSignedSample(t, s, []byte(plain), "", "", signer.Fingerprint, recSub, true, true)
+	if _, err := keySess.DecryptText(ctx, string(keyExpired)); err == nil {
+		t.Fatal("DecryptText accepted an expired key signature")
+	}
+	keyBad, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: keyExpired, Mode: AttemptKey, Public: signerPub, Secret: recSec, TextStrict: true,
+	})
+	if err == nil || len(keyBad.Plain) != 0 {
+		t.Fatal("key strict accepted an expired signature")
+	}
+	keyLoose, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: keyExpired, Mode: AttemptKey, Public: signerPub, Secret: recSec, TextStrict: false,
+	})
+	if err != nil || string(keyLoose.Plain) != plain || keyLoose.Verify.MathValid {
+		t.Fatalf("file-style key decrypt %v math=%v", err, keyLoose.Verify.MathValid)
+	}
+	wipe(keyLoose.Plain)
+	expired := encryptSignedSample(t, s, []byte(plain), string(msgPass), "", signer.Fingerprint, "", true, true)
+	expSess := openOptional(t, lib, msgPass)
+	if _, err := expSess.ImportKeys(ctx, pub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := expSess.DecryptText(ctx, string(expired)); err == nil {
+		t.Fatal("DecryptText accepted an expired signature")
+	}
+	bad, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: expired, Mode: AttemptPassword, Public: pub, UnlockPass: msgPass, TextStrict: true,
+	})
+	if err == nil || len(bad.Plain) != 0 {
+		t.Fatal("password strict accepted an expired signature")
+	}
+	fileStyle, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: expired, Mode: AttemptPassword, UnlockPass: msgPass, TextStrict: false,
+	})
+	if err != nil || string(fileStyle.Plain) != plain || fileStyle.Verify.MathValid {
+		t.Fatalf("file-style password decrypt %v math=%v", err, fileStyle.Verify.MathValid)
+	}
+	wipe(fileStyle.Plain)
+	rawGood := encryptSignedSample(t, s, []byte(plain), string(msgPass), "OCB", signer.Fingerprint, "", false, false)
+	damaged := flipSeipd(t, rawGood)
+	dmg, err := AttemptDecrypt(ctx, lib, AttemptRequest{
+		Data: damaged, Mode: AttemptPassword, Public: pub, UnlockPass: msgPass, TextStrict: true,
+	})
+	if err == nil || len(dmg.Plain) != 0 || errors.Is(err, ErrMessagePassword) {
+		t.Fatalf("damaged password result %v len %d", err, len(dmg.Plain))
+	}
+}
+
+// flipSeipd changes one byte inside a SEIPD body. The packet stays framed
+// so the library still uses the password and then fails the integrity check.
+func flipSeipd(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	out := append([]byte(nil), raw...)
+	i := 0
+	for i+2 < len(out) {
+		if out[i]&0xC0 != 0xC0 {
+			t.Fatalf("old-format packet at %d", i)
+		}
+		tag := int(out[i] & 0x3F)
+		l0 := int(out[i+1])
+		hdr := 2
+		var n int
+		switch {
+		case l0 < 192:
+			n = l0
+		case l0 < 224:
+			if i+3 > len(out) {
+				t.Fatal("truncated packet length")
+			}
+			n = ((l0 - 192) << 8) + int(out[i+2]) + 192
+			hdr = 3
+		case l0 == 255:
+			if i+6 > len(out) {
+				t.Fatal("truncated packet length")
+			}
+			n = int(out[i+2])<<24 | int(out[i+3])<<16 | int(out[i+4])<<8 | int(out[i+5])
+			hdr = 6
+		default:
+			t.Fatalf("partial packet at %d", i)
+		}
+		if i+hdr+n > len(out) {
+			t.Fatal("packet exceeds message")
+		}
+		if (tag == 18 || tag == 20) && n > 8 {
+			out[i+hdr+n/2] ^= 0x5A
+			return out
+		}
+		i += hdr + n
+	}
+	t.Fatal("no encrypted data packet")
+	return nil
+}
+
+func TestInspectAEADSKESK(t *testing.T) {
+	pass := newPass(t)
+	s := openSession(t, pass)
+	msg := newPass(t)
+	out := encryptSignedSample(t, s, []byte("aead-body"), string(msg), "OCB", "", "", false, true)
+	got := Inspect(out)
+	if got.Class != ClassEncrypted || got.SKESK < 1 || len(got.NamedKeyIDs) != 0 {
+		t.Fatalf("aead inspect %+v", got)
+	}
+}
+
+func encryptSignedSample(t *testing.T, s *Session, plain []byte, pass, aead, signer, recipient string, expire, armor bool) []byte {
+	t.Helper()
+	var out []byte
+	err := s.Do(context.Background(), func(context.Context) error {
+		in, err := memInput(plain)
+		if err != nil {
+			return err
+		}
+		defer bound.inDestroy(in)
+		var output uintptr
+		if err := bound.check("output", bound.outMem(&output, MaxOutput)); err != nil {
+			return err
+		}
+		defer bound.outDestroy(output)
+		var op uintptr
+		if err := bound.check("encrypt", bound.encCreate(&op, s.ffi, in, output)); err != nil {
+			return err
+		}
+		defer bound.encDestroy(op)
+		if aead != "" {
+			if bound.encAEAD == nil {
+				return errors.New("aead binding missing")
+			}
+			if err := bound.check("aead", bound.encAEAD(op, aead)); err != nil {
+				return err
+			}
+		}
+		if recipient != "" {
+			key, err := s.locateKeyHandle("fingerprint", recipient)
+			if err != nil {
+				return err
+			}
+			err = bound.check("encrypt", bound.encRecipient(op, key))
+			bound.keyDestroy(key)
+			if err != nil {
+				return err
+			}
+		}
+		if pass != "" {
+			if err := bound.check("encrypt", bound.encPassword(op, pass, "SHA256", 0, "AES256")); err != nil {
+				return err
+			}
+		}
+		if signer != "" {
+			key, err := s.locateKeyHandle("fingerprint", signer)
+			if err != nil {
+				return err
+			}
+			var sig uintptr
+			err = bound.check("encrypt", bound.encSign(op, key, &sig))
+			bound.keyDestroy(key)
+			if err != nil {
+				return err
+			}
+			if expire && sig != 0 {
+				if bound.signSigCreated != nil {
+					_ = bound.signSigCreated(sig, 1)
+				}
+				if bound.signSigExpire != nil {
+					if err := bound.check("expire", bound.signSigExpire(sig, 30)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := bound.check("encrypt", bound.encCipher(op, "AES256")); err != nil {
+			return err
+		}
+		if err := bound.check("encrypt", bound.encArmor(op, armor)); err != nil {
+			return err
+		}
+		if err := bound.check("encrypt", bound.encExec(op)); err != nil {
+			return err
+		}
+		b, err := takeOutput(output)
+		if err != nil {
+			return err
+		}
+		out = b
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func openOptional(t *testing.T, lib string, pass []byte) *Session {
+	t.Helper()
+	s, err := OpenOptionalPass(lib, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
 }

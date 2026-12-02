@@ -269,18 +269,18 @@ func TestWorkspaceSwitchIgnoresLateResult(t *testing.T) {
 	if !s.adoptWorkspace("/tmp/ws-b") {
 		t.Fatal("idle switch was rejected")
 	}
-	if s.workspace != "/tmp/ws-b" || !s.badgesSuspended || s.keys[0].Fingerprint != keyA.Fingerprint {
-		t.Fatal("switch did not pause the old badges before refresh")
+	if s.workspace != "/tmp/ws-b" || !s.badgesSuspended || len(s.keys) != 0 {
+		t.Fatal("switch did not drop the old keys before refresh")
 	}
 	failedB := finishKeyRefresh(actionResult{}, "/tmp/ws-b", nil, "", keyA.Fingerprint, errString("load failed"))
 	s.applyResult("action.list_keys", failedB)
-	if !s.badgesSuspended || s.workspace != "/tmp/ws-b" || s.keys[0].Fingerprint != keyA.Fingerprint {
-		t.Fatal("failed refresh of B restored badges or replaced the list")
+	if !s.badgesSuspended || s.workspace != "/tmp/ws-b" || len(s.keys) != 0 {
+		t.Fatal("failed refresh of B restored badges or the old list")
 	}
 	s.applyResult("action.list_keys", actionOutcome{
 		workspace: "/tmp/ws-a", haveKeys: true, keys: []rnp.KeySummary{keyA}, selected: keyA.Fingerprint,
 	})
-	if !s.badgesSuspended || s.workspace != "/tmp/ws-b" || s.keys[0].Fingerprint != keyA.Fingerprint {
+	if !s.badgesSuspended || s.workspace != "/tmp/ws-b" || len(s.keys) != 0 {
 		t.Fatal("late success from A restored badges or replaced B")
 	}
 	s.applyResult("action.list_keys", actionOutcome{
