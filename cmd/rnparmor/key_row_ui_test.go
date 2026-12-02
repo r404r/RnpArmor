@@ -130,6 +130,7 @@ func TestSecretKeyTableInteractionsAndHorizontalScroll(t *testing.T) {
 	if !keyCollapsed(s.collapsedKeys, s.keys[0].Fingerprint) || tt.HasText(s.keys[0].Subkeys[0].KeyID) {
 		t.Fatal("disclosure did not collapse the original primary's subkeys")
 	}
+	tt.Move(float32(x+125), float32(top-10))
 	assertKeyRowPixels(t, tt.Image(), x+6, x+100, top+5, rgbaKeyColor(keyRowGroupFill))
 	tt.ClickAt(float32(x+16), float32(top+17))
 	if keyCollapsed(s.collapsedKeys, s.keys[0].Fingerprint) || !tt.HasText(s.keys[0].Subkeys[0].KeyID) {

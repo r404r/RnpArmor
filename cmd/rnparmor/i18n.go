@@ -904,6 +904,41 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "删除",
 		LangJA: "削除",
 	},
+	"label.key_scope": {
+		LangEN: "Key scope",
+		LangZH: "密钥范围",
+		LangJA: "鍵の範囲",
+	},
+	"key_group.count_one": {
+		LangEN: "%d subkey",
+		LangZH: "%d 个子密钥",
+		LangJA: "副鍵 %d 個",
+	},
+	"key_group.count": {
+		LangEN: "%d subkeys",
+		LangZH: "%d 个子密钥",
+		LangJA: "副鍵 %d 個",
+	},
+	"key_group.expand": {
+		LangEN: "Expand %s for %s",
+		LangZH: "展开 %[2]s 的 %[1]s",
+		LangJA: "%[2]s の%[1]sを展開する",
+	},
+	"key_group.collapse": {
+		LangEN: "Collapse %s for %s",
+		LangZH: "收起 %[2]s 的 %[1]s",
+		LangJA: "%[2]s の%[1]sを折りたたむ",
+	},
+	"key_group.expanded": {
+		LangEN: "Expanded",
+		LangZH: "已展开",
+		LangJA: "展開済み",
+	},
+	"key_group.collapsed": {
+		LangEN: "Collapsed",
+		LangZH: "已收起",
+		LangJA: "折りたたみ済み",
+	},
 	"seg.all": {
 		LangEN: "All",
 		LangZH: "全部",

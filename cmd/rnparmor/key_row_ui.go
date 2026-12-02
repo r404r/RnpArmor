@@ -46,7 +46,7 @@ func keyGroupHasSecret(rows []keyTableRow, item keyTableRow) bool {
 	return false
 }
 
-func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow) {
+func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow, collapsed map[string]bool) {
 	// Measure the declared columns before the short-ID name flexes.
 	// A wide pane then keeps the original name width.
 	width, first, last := keyTableRowExtent(cols, s.keyTable.Columns)
@@ -62,12 +62,12 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 		status := keyStatusCode(item.Key, now)
 		style := keyRowStyle(item, keyGroupHasSecret(rows, item), status, row == s.keySel)
 		if style == (keyRowAppearance{}) {
-			s.viewKeyTableCell(c, item, col, status, style)
+			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 			return
 		}
 		cell := keyTablePaintedCell(c, style, col == first, col == last, cols[col].ID == "type")
 		cell.Children(func() {
-			s.viewKeyTableCell(c, item, col, status, style)
+			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 		})
 	}).Height(500)
 	// The native cells cover the complete table even when the split pane
@@ -156,7 +156,7 @@ func paintKeyRowSelection(p *ui.Painter, r ui.Rect, color ui.Color, inset float3
 	}
 }
 
-func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, status string, style keyRowAppearance) {
+func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, status string, style keyRowAppearance, collapsed map[string]bool) {
 	k := item.Key
 	switch col {
 	case 0:
@@ -166,13 +166,7 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 		}
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			if len(k.Subkeys) > 0 {
-				mark := "▾"
-				if keyCollapsed(s.collapsedKeys, k.Fingerprint) {
-					mark = "▸"
-				}
-				if rnpDisclosure(c, mark).Clicked() {
-					s.toggleCollapsed(k.Fingerprint)
-				}
+				s.viewKeyDisclosure(c, k, !keyCollapsed(collapsed, k.Fingerprint))
 			}
 			badge := "badge.public"
 			if k.HasSecret {

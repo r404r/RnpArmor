@@ -184,8 +184,9 @@ func TestMailResultPanelsContainWrappedContent(t *testing.T) {
 		for _, width := range []float32{680, 1120} {
 			for _, zoom := range []float32{1, 1.25, 1.5} {
 				t.Run(fmt.Sprintf("%s/%g/%g", lang, width, zoom), func(t *testing.T) {
-					// Give the viewport enough height to sample the painted card edges.
-					tt := ui.NewTester(state.view, int(width), 1900)
+					// Leave room for wrapped workspace tabs at the largest zoom so
+					// the scroll viewport does not clip the card edge being sampled.
+					tt := ui.NewTester(state.view, int(width), 2060)
 					tt.SetPreferences(ui.Preferences{HighContrast: zoom > 1, TextScale: 1.15})
 					tt.SetZoom(zoom)
 					find := func(label string) ui.Rect {
