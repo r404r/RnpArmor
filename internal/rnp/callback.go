@@ -1,6 +1,7 @@
 package rnp
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -18,13 +19,43 @@ var inCallback atomic.Bool
 
 var passCB uintptr
 
+// PassPolicy controls one session's password callback.
+// The zero value is the legacy policy: a stored passphrase is offered
+// for every context. Mail and the existing decrypt path depend on that.
+type PassPolicy int
+
+const (
+	// PassPolicyLegacy offers the stored passphrase for any context.
+	PassPolicyLegacy PassPolicy = iota
+	// PassPolicyObserve never offers a passphrase. It records the
+	// fingerprint of a key librnp asks to unlock.
+	PassPolicyObserve
+	// PassPolicyKey offers the passphrase only for "decrypt" when the
+	// key fingerprint is one of the allowed keys. A symmetric request
+	// is refused.
+	PassPolicyKey
+	// PassPolicySymmetric offers the passphrase only for
+	// "decrypt (symmetric)" when librnp passes no key.
+	PassPolicySymmetric
+)
+
+const (
+	ctxDecrypt    = "decrypt"
+	ctxDecryptSym = "decrypt (symmetric)"
+)
+
 type slot struct {
-	mu      sync.Mutex
-	pass    []byte
-	cancel  bool
-	calls   int
-	tid     int
-	lastCtx string
+	mu       sync.Mutex
+	pass     []byte
+	cancel   bool
+	calls    int
+	tid      int
+	lastCtx  string
+	policy   PassPolicy
+	allow    map[string]struct{}
+	askedFP  string
+	symCalls int
+	supplied int
 }
 
 var (
@@ -89,16 +120,56 @@ func passCallback(_ purego.CDecl, _, app, key, pgp, buf, bufLen uintptr) uintptr
 		return 0
 	}
 	defer inCallback.Store(false)
-	_ = key
 	sl := slotByID(app)
 	if sl == nil {
 		return 0
 	}
+	// The fingerprint is read before the slot lock. keyFprint does not
+	// take the session lock and does not re-enter this callback on the
+	// success path. The handle is not stored.
+	fp := ""
+	if key != 0 {
+		fp = fingerprintOf(key)
+	}
+	ctx := readCString(pgp, 64)
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
 	sl.calls++
 	sl.tid = currentTID()
-	sl.lastCtx = readCString(pgp, 64)
+	sl.lastCtx = ctx
+	switch sl.policy {
+	case PassPolicyObserve:
+		if ctx == ctxDecrypt && fp != "" {
+			sl.askedFP = fp
+		}
+		if ctx == ctxDecryptSym {
+			sl.symCalls++
+		}
+		return 0
+	case PassPolicyKey:
+		if ctx == ctxDecryptSym || key == 0 {
+			if ctx == ctxDecryptSym {
+				sl.symCalls++
+			}
+			return 0
+		}
+		if ctx != ctxDecrypt {
+			return 0
+		}
+		if _, ok := sl.allow[fp]; !ok {
+			return 0
+		}
+		if fp != "" {
+			sl.askedFP = fp
+		}
+	case PassPolicySymmetric:
+		if ctx != ctxDecryptSym || key != 0 {
+			return 0
+		}
+		sl.symCalls++
+	default:
+		// Legacy: one passphrase for whatever librnp asks.
+	}
 	if sl.cancel || len(sl.pass) == 0 || buf == 0 || uintptr(len(sl.pass))+1 > bufLen {
 		return 0
 	}
@@ -108,7 +179,117 @@ func passCallback(_ purego.CDecl, _, app, key, pgp, buf, bufLen uintptr) uintptr
 	for i := len(sl.pass) + 1; i < len(dst); i++ {
 		dst[i] = 0
 	}
+	sl.supplied++
 	return 1
+}
+
+func fingerprintOf(key uintptr) string {
+	if key == 0 || bound.keyFprint == nil {
+		return ""
+	}
+	var p uintptr
+	if bound.keyFprint(key, &p) != 0 {
+		return ""
+	}
+	return normalizeFP(takeCStringLimit(p, 128))
+}
+
+func takeCStringLimit(p uintptr, max int) string {
+	if p == 0 {
+		return ""
+	}
+	s := readCString(p, max)
+	if n := uintptr(len(s)); n > 0 && bound.bufClear != nil {
+		bound.bufClear(p, n)
+	}
+	if bound.bufDestroy != nil {
+		bound.bufDestroy(p)
+	}
+	return s
+}
+
+func normalizeFP(fp string) string {
+	var b strings.Builder
+	b.Grow(len(fp))
+	for i := 0; i < len(fp); i++ {
+		c := fp[i]
+		switch {
+		case c == ' ' || c == '\t':
+			continue
+		case c >= 'a' && c <= 'z':
+			b.WriteByte(c - ('a' - 'A'))
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// PassProbe is what the callback recorded for this session.
+// AskedFP is the full fingerprint of a key librnp asked to unlock.
+type PassProbe struct {
+	AskedFP  string
+	LastCtx  string
+	Calls    int
+	SymCalls int
+	Supplied int
+}
+
+// SetPassPolicy replaces this session's callback policy and passphrase.
+// An empty passphrase is kept only for observe and legacy. The caller's
+// buffer is not wiped. The key handle is never stored.
+func (s *Session) SetPassPolicy(policy PassPolicy, allow []string, pass []byte) error {
+	if inCallback.Load() {
+		return ErrReenter
+	}
+	if len(pass) > maxPass {
+		return ErrPass
+	}
+	if policy == PassPolicyLegacy && len(pass) == 0 {
+		return ErrPass
+	}
+	sl := slotByID(s.slot)
+	if sl == nil {
+		return ErrClosed
+	}
+	next := make(map[string]struct{}, len(allow))
+	for _, fp := range allow {
+		fp = normalizeFP(fp)
+		if fp == "" {
+			continue
+		}
+		next[fp] = struct{}{}
+	}
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	wipe(sl.pass)
+	sl.pass = append([]byte(nil), pass...)
+	sl.cancel = false
+	sl.policy = policy
+	sl.allow = next
+	sl.askedFP = ""
+	sl.symCalls = 0
+	sl.supplied = 0
+	sl.calls = 0
+	sl.lastCtx = ""
+	return nil
+}
+
+// ProbePass reads the callback record. It does not lock the session.
+func (s *Session) ProbePass() PassProbe {
+	sl := slotByID(s.slot)
+	if sl == nil {
+		return PassProbe{}
+	}
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	return PassProbe{
+		AskedFP:  sl.askedFP,
+		LastCtx:  sl.lastCtx,
+		Calls:    sl.calls,
+		SymCalls: sl.symCalls,
+		Supplied: sl.supplied,
+	}
 }
 
 func readCString(p uintptr, max int) string {

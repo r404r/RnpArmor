@@ -2226,6 +2226,7 @@ func TestPassphraseEyeEverywhere(t *testing.T) {
 		{name: "file_dec", ptr: &s.showFileDecPass},
 		{name: "file_sign", ptr: &s.showFileSignPass},
 		{name: "unlock", ptr: &s.showUnlockPass},
+		{name: "decrypt_unlock", ptr: &s.showDecryptUnlock},
 		{name: "add_subkey", ptr: &s.subShowPass},
 		{name: "expiry", ptr: &s.expiryShowPass},
 		{name: "revoke", ptr: &s.revokeShowPass},

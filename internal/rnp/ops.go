@@ -1870,6 +1870,31 @@ func (s *Session) LoadFrom(ctx context.Context, dir string) error {
 	})
 }
 
+// LoadPublic reads pubring.gpg and does not open secring.gpg.
+// A missing public ring is an error. A bad secret ring is ignored
+// because it is not read.
+func (s *Session) LoadPublic(ctx context.Context, dir string) error {
+	return s.Do(ctx, func(context.Context) error {
+		if !filepath.IsAbs(dir) {
+			return ErrRelative
+		}
+		pubPath := filepath.Join(dir, "pubring.gpg")
+		info, err := os.Lstat(pubPath)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("not a regular file")
+		}
+		pub, err := readLimited(pubPath)
+		if err != nil {
+			return err
+		}
+		defer wipe(pub)
+		return s.importKeys(pub, flagPublic)
+	})
+}
+
 func (s *Session) loadFrom(dir string) error {
 	if !filepath.IsAbs(dir) {
 		return ErrRelative

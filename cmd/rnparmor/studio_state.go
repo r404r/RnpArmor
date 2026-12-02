@@ -183,13 +183,11 @@ func (s *uiState) submitFileEncrypt() {
 }
 
 func (s *uiState) submitTextDecrypt() {
-	s.textFormErr = ""
-	s.runWithSecretPass(s.textDecryptPass, s.anyLoadedSecretProtected(), "action.decrypt_text", s.decryptText)
+	s.submitDecrypt(false, decActDecrypt)
 }
 
 func (s *uiState) submitFileDecrypt() {
-	s.fileFormErr = ""
-	s.runWithSecretPass(s.fileDecryptPass, s.anyLoadedSecretProtected(), "action.decrypt_file", s.decryptFile)
+	s.submitDecrypt(true, decActDecrypt)
 }
 
 func (s *uiState) submitTextSign() {

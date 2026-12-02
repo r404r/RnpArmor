@@ -1,0 +1,638 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/r404r/RnpArmor/internal/rnp"
+)
+
+const decryptShotDir = "/data/OpenBot/Shared/RnpArmor/out/feat-studio-decrypt-key-selection"
+
+func decPair(pair string, n int) string { return strings.Repeat(pair, n) }
+
+func decSecretKey(name, pair string, sub bool) rnp.KeySummary {
+	return rnp.KeySummary{
+		PrimaryUID: name, Fingerprint: decPair(pair, 20), KeyID: decPair(pair, 8),
+		IsPrimary: !sub, IsSub: sub, HasSecret: true, KeyMaterialValid: true,
+		SecretProtection: "None", CanEncrypt: true,
+	}
+}
+
+func decryptFixtureKeys() (alpha, beta, gamma rnp.KeySummary) {
+	alpha = decSecretKey("Synthetic Alpha", "A1", false)
+	sub := decSecretKey("", "B2", true)
+	alpha.Subkeys = []rnp.KeySummary{sub}
+	beta = decSecretKey("Synthetic Beta", "C3", false)
+	gamma = decSecretKey("Synthetic Gamma", "D4", false)
+	gamma.SecretProtection = "Encrypted"
+	gamma.IsProtected = true
+	gamma.IsLocked = true
+	return alpha, beta, gamma
+}
+
+func newDecryptStudio(lang Lang, tab int) *uiState {
+	s := secretKeyTableFixture(lang)
+	s.tab = tab
+	s.textOp = studioOpDecrypt
+	s.fileOp = studioOpDecrypt
+	alpha, beta, gamma := decryptFixtureKeys()
+	s.keys = []rnp.KeySummary{alpha, beta, gamma}
+	s.workspace = "/demo/synthetic-workspace"
+	s.statusKey = "status.ready"
+	s.textSplitPct = studioSplitDefault
+	s.fileSplitPct = studioSplitDefault
+	return s
+}
+
+func plantTextDecrypt(s *uiState, body string, insp rnp.Inspection) {
+	s.textDecryptInput = body
+	s.textDec.inputID = decryptInputKey(body)
+	s.textDec.insp = insp
+	s.textDec.ready = true
+	s.textDec.checking = false
+	s.textDec.readErr = ""
+	s.textDec.applyClassDefaults()
+}
+
+func plantFileDecrypt(s *uiState, path string, insp rnp.Inspection) {
+	s.fileSrc = path
+	s.fileDec.inputID = path
+	s.fileDec.insp = insp
+	s.fileDec.ready = true
+	s.fileDec.checking = false
+	s.fileDec.readErr = ""
+	s.fileDec.applyClassDefaults()
+}
+
+func renderDecrypt(s *uiState, w, h int) *ui.Tester {
+	tt := ui.NewTester(s.view, w, h)
+	tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+	return tt
+}
+
+func saveDecryptShot(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	if err := os.MkdirAll(decryptShotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(decryptShotDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func accessExact(tt *ui.Tester, name string) (ui.AccessInfo, bool) {
+	for _, item := range tt.AccessAll() {
+		if item.Name == name {
+			return item, true
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
+func TestDecryptFormClassification(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	s.textDecryptInput = ""
+	tt := renderDecrypt(s, 1120, 780)
+	if !tt.HasText(s.tr("note.decrypt_empty")) || tt.HasText(s.tr("btn.decrypt_text")) {
+		t.Fatal("empty decrypt form")
+	}
+	saveDecryptShot(t, tt, "text-empty-1120-en.png")
+
+	s.textDecryptInput = "not-openpgp"
+	s.syncTextDecrypt()
+	tt.Frame()
+	if s.textDec.insp.Class != rnp.ClassNotPGP || !tt.HasText(s.tr("badge.not_pgp")) {
+		t.Fatalf("not pgp class %v", s.textDec.insp.Class)
+	}
+	if tt.HasText(s.tr("note.decrypt_nomatch")) {
+		t.Fatal("plain text was treated as a missing key")
+	}
+
+	s.textDecryptInput = "-----BEGIN PGP MESSAGE-----\n\n"
+	s.syncTextDecrypt()
+	tt.Frame()
+	if s.textDec.insp.Class != rnp.ClassPending || !tt.HasText(s.tr("note.type_unknown")) {
+		t.Fatalf("truncated class %v", s.textDec.insp.Class)
+	}
+	if tt.HasText(s.tr("note.decrypt_nomatch")) || tt.HasText(s.tr("btn.choose_key")) {
+		t.Fatal("truncated input offered key selection")
+	}
+
+	alpha, _, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-LABEL", rnp.Inspection{
+		Class: rnp.ClassEncrypted, NamedKeyIDs: []string{alpha.Subkeys[0].KeyID},
+	})
+	tt.Frame()
+	if s.textDec.chosenFP != alpha.Fingerprint || !tt.HasText("Synthetic Alpha") || !tt.HasText(alpha.Fingerprint) {
+		t.Fatalf("unique match fp=%s", s.textDec.chosenFP)
+	}
+	if tt.HasText("Synthetic Beta") || tt.HasText("Synthetic Gamma") {
+		t.Fatal("unrelated keys were offered as the automatic match")
+	}
+	btn, ok := accessExact(tt, s.tr("btn.decrypt_text"))
+	if !ok || btn.Disabled {
+		t.Fatal("unique match did not enable decrypt")
+	}
+	saveDecryptShot(t, tt, "text-auto-1120-en.png")
+}
+
+func TestDecryptWrongKeyStaysPut(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	alpha, beta, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-LABEL", rnp.Inspection{
+		Class: rnp.ClassEncrypted, NamedKeyIDs: []string{alpha.Subkeys[0].KeyID},
+	})
+	s.textDec.mode = decModeSpecify
+	s.textDec.chosenFP = beta.Fingerprint
+	s.textDec.mismatch = true
+	tt := renderDecrypt(s, 680, 780)
+	if s.textDec.chosenFP != beta.Fingerprint {
+		t.Fatal("wrong key was replaced")
+	}
+	warn, ok := tt.Find(s.tr("note.decrypt_mismatch"))
+	fp, okFP := tt.Find(beta.Fingerprint)
+	change, okBtn := accessExact(tt, s.tr("btn.change_key"))
+	if !ok || !okFP || !okBtn || !(warn.Y < change.Bounds.Y && change.Bounds.Y < fp.Y) {
+		t.Fatalf("reselect order warn=%v btn=%v fp=%v ok=%v %v %v", warn.Y, change.Bounds.Y, fp.Y, ok, okFP, okBtn)
+	}
+	dec, ok := accessExact(tt, s.tr("btn.decrypt_text"))
+	if !ok || !dec.Disabled {
+		t.Fatal("wrong key still allowed decrypt")
+	}
+	saveDecryptShot(t, tt, "text-wrong-680-en.png")
+
+	if err := tt.Click(s.tr("btn.change_key")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.textDec.picker || !s.textDec.pickerAll || !tt.HasText(s.tr("dlg.choose_key_hint")) {
+		t.Fatal("specify picker did not list workspace decrypt keys")
+	}
+	if s.textDec.chosenFP != beta.Fingerprint {
+		t.Fatal("opening the picker changed the key")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if s.textDec.picker || s.textDec.chosenFP != beta.Fingerprint {
+		t.Fatal("escape committed or cleared the key")
+	}
+}
+
+func TestDecryptPickerConfirmAndAnonymous(t *testing.T) {
+	s := newDecryptStudio(LangZH, 1)
+	alpha, beta, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-LABEL", rnp.Inspection{
+		Class:       rnp.ClassEncrypted,
+		NamedKeyIDs: []string{alpha.Subkeys[0].KeyID, beta.KeyID},
+	})
+	tt := renderDecrypt(s, 680, 780)
+	if s.textDec.chosenFP != "" || !tt.HasText("2") {
+		t.Fatalf("several matches chosen=%s", s.textDec.chosenFP)
+	}
+	if err := tt.Click(s.tr("btn.choose_match")); err != nil {
+		t.Fatal(err)
+	}
+	if s.textDec.pickerAll || !tt.HasText(s.tr("dlg.choose_match_hint")) || tt.HasText("Synthetic Gamma") {
+		t.Fatal("automatic picker listed a key that does not match")
+	}
+	focused := false
+	for _, item := range tt.AccessAll() {
+		if item.Search && item.Focused {
+			focused = true
+		}
+	}
+	if !focused {
+		t.Fatal("picker did not focus the filter")
+	}
+	saveDecryptShot(t, tt, "text-picker-680-zh.png")
+	label := "Synthetic Beta " + beta.Fingerprint
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click(s.tr("btn.confirm")); err != nil {
+		t.Fatal(err)
+	}
+	if s.textDec.picker || s.textDec.chosenFP != beta.Fingerprint || s.textDec.mode != decModeAuto {
+		t.Fatalf("confirm fp=%s mode=%d open=%v", s.textDec.chosenFP, s.textDec.mode, s.textDec.picker)
+	}
+
+	s.invalidateDecrypt(false)
+	plantTextDecrypt(s, "SYNTHETIC-HIDDEN", rnp.Inspection{Class: rnp.ClassEncrypted, Anonymous: 1})
+	tt.Frame()
+	if s.textDec.mode != decModeSpecify || s.textDec.chosenFP != "" || !tt.HasText(s.tr("note.decrypt_hidden")) {
+		t.Fatal("hidden recipient was auto-matched")
+	}
+	if tt.HasText("Synthetic Alpha") {
+		t.Fatal("hidden recipient scanned workspace keys into the form")
+	}
+}
+
+func TestDecryptPasswordSwitchClearsUnused(t *testing.T) {
+	s := newDecryptStudio(LangZH, 1)
+	alpha, _, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-LABEL", rnp.Inspection{
+		Class: rnp.ClassEncrypted, SKESK: 1,
+	})
+	tt := renderDecrypt(s, 680, 780)
+	if tt.HasText(s.tr("mode.decrypt_private")) || !tt.HasText(s.tr("label.decrypt_message")) {
+		t.Fatal("password-only input offered a private key")
+	}
+	saveDecryptShot(t, tt, "text-password-680-zh.png")
+
+	plantTextDecrypt(s, "SYNTHETIC-MIXED", rnp.Inspection{
+		Class: rnp.ClassEncrypted, SKESK: 1, NamedKeyIDs: []string{alpha.Subkeys[0].KeyID},
+	})
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	s.textDecryptPass = string(raw[:])
+	s.textDec.unlockPass = string(raw[:])
+	tt.Frame()
+	if s.textDec.method != decMethodPrivate {
+		t.Fatal("mixed input did not stay on the private key")
+	}
+	if err := tt.Click(s.tr("mode.decrypt_message")); err != nil {
+		t.Fatal(err)
+	}
+	if s.textDec.method != decMethodMessage || s.textDec.unlockPass != "" {
+		t.Fatal("switching to the message password kept the key passphrase")
+	}
+	if err := tt.Click(s.tr("mode.decrypt_private")); err != nil {
+		t.Fatal(err)
+	}
+	if s.textDecryptPass != "" {
+		t.Fatal("switching back to the private key kept the message password")
+	}
+}
+
+func TestDecryptSignatureRouting(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	plantTextDecrypt(s, "SYNTHETIC-SIGNED", rnp.Inspection{Class: rnp.ClassClearSigned})
+	tt := renderDecrypt(s, 1120, 780)
+	if !tt.HasText(s.tr("note.signed_text")) || !tt.HasText(s.tr("btn.verify_text")) {
+		t.Fatal("signed text did not offer verify")
+	}
+	if tt.HasText(s.tr("label.decrypt_with")) {
+		t.Fatal("signed text asked for a decrypt method")
+	}
+
+	plantTextDecrypt(s, "SYNTHETIC-DETACHED", rnp.Inspection{Class: rnp.ClassDetached})
+	tt.Frame()
+	if err := tt.Click(s.tr("btn.goto_verify")); err != nil {
+		t.Fatal(err)
+	}
+	if s.textOp != studioOpVerify || s.textVerifyInput != "" || s.textVerifyDetached != "SYNTHETIC-DETACHED" {
+		t.Fatalf("detached text op=%d input=%q sig=%q", s.textOp, s.textVerifyInput, s.textVerifyDetached)
+	}
+	focused := false
+	for _, item := range tt.AccessAll() {
+		if item.Multiline && item.Focused && item.Value == "" {
+			focused = true
+		}
+	}
+	if !focused {
+		t.Fatal("detached text did not focus the empty original")
+	}
+
+	s = newDecryptStudio(LangEN, 2)
+	s.fileDst = "/demo/synthetic-out.bin"
+	plantFileDecrypt(s, "/demo/synthetic-signed.asc", rnp.Inspection{Class: rnp.ClassClearSigned})
+	tt = renderDecrypt(s, 1120, 780)
+	if tt.HasText(s.tr("label.destination")) || !tt.HasText(s.tr("note.signed_file")) {
+		t.Fatal("signed file kept a save entry or hid its status")
+	}
+	saveDecryptShot(t, tt, "file-signed-1120-en.png")
+	if err := tt.Click(s.tr("btn.goto_verify")); err != nil {
+		t.Fatal(err)
+	}
+	if s.fileOp != studioOpVerify || s.fileDetached || s.fileSrc != "/demo/synthetic-signed.asc" || s.fileDst != "/demo/synthetic-out.bin" {
+		t.Fatalf("signed file route src=%q dst=%q detached=%v op=%d", s.fileSrc, s.fileDst, s.fileDetached, s.fileOp)
+	}
+
+	s = newDecryptStudio(LangJA, 2)
+	s.fileDst = "/demo/synthetic-out.bin"
+	plantFileDecrypt(s, "/demo/synthetic-detached.sig", rnp.Inspection{Class: rnp.ClassDetached})
+	tt = renderDecrypt(s, 680, 780)
+	if tt.HasText(s.tr("label.destination")) {
+		t.Fatal("detached file showed save")
+	}
+	saveDecryptShot(t, tt, "file-detached-680-ja.png")
+	if err := tt.Click(s.tr("btn.goto_verify")); err != nil {
+		t.Fatal(err)
+	}
+	if s.fileSig != "/demo/synthetic-detached.sig" || s.fileSrc != "" || !s.fileDetached || s.fileOp != studioOpVerify || s.fileDst != "/demo/synthetic-out.bin" {
+		t.Fatalf("detached file route src=%q sig=%q dst=%q", s.fileSrc, s.fileSig, s.fileDst)
+	}
+}
+
+func TestDecryptInvalidateCancelAndPublish(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	plantTextDecrypt(s, "SYNTHETIC-LABEL", rnp.Inspection{Class: rnp.ClassEncrypted, SKESK: 1})
+	s.textOutput = "synthetic-body"
+	s.textDec.result.kind = "pass"
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	s.textDecryptPass = string(raw[:])
+	s.textDecryptInput = "OTHER-LABEL"
+	s.syncTextDecrypt()
+	if s.textOutput != "" || s.textDec.result.kind != "" || s.textDecryptPass != "" {
+		t.Fatal("editing the input kept the old result or password")
+	}
+
+	s.textOutput = "synthetic-body"
+	s.textDec.chosenFP = "A1"
+	next := t.TempDir()
+	if !s.adoptWorkspace(next) || s.textOutput != "" || s.textDec.chosenFP != "" || s.workspace != next {
+		t.Fatal("workspace change kept decrypt state")
+	}
+
+	s.textDec.epoch = 4
+	s.textOutput = "synthetic-body"
+	s.cancelDecrypt(false)
+	if s.textOutput != "" || s.textDec.epoch == 4 || !s.textDec.canceled {
+		t.Fatal("cancel did not drop the plaintext")
+	}
+
+	s.textDec.epoch = 2
+	s.textDec.inputID = "id"
+	s.finishDecrypt(decryptJob{epoch: 1, inputID: "id", lang: s.langIdx}, decryptDone{plain: []byte("synthetic-body")})
+	if s.textOutput != "" {
+		t.Fatal("stale result published plaintext")
+	}
+	s.mainClosed = true
+	s.textDec.epoch = 3
+	s.finishDecrypt(decryptJob{epoch: 3, inputID: "id", lang: s.langIdx}, decryptDone{plain: []byte("synthetic-body")})
+	if s.textOutput != "" {
+		t.Fatal("closed window published plaintext")
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	dst := filepath.Join(dir, "out.bin")
+	if err := os.WriteFile(src, []byte("synthetic-input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileUI := &uiState{fileSrc: src, fileDst: dst}
+	fileUI.fileDec.epoch = 3
+	fileUI.fileDec.inputID = src
+	job := decryptJob{
+		file: true, act: decActDecrypt, epoch: 3, inputID: src,
+		srcPath: src, dest: dst, srcSize: info.Size(), srcMod: info.ModTime().UnixNano(),
+	}
+	fileUI.mainClosed = true
+	done := finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, errDecryptStale) {
+		t.Fatalf("closed publish %v", done.err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("closed window left an output file")
+	}
+
+	fileUI.mainClosed = false
+	if err := os.WriteFile(dst, []byte("keep-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done = finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if !errors.Is(done.err, rnp.ErrExists) {
+		t.Fatalf("existing dest %v", done.err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "keep-me" {
+		t.Fatal("existing destination was replaced")
+	}
+	os.Remove(dst)
+	done = finishPlain(context.Background(), job, fileUI, rnp.AttemptResult{Plain: []byte("synthetic-body")}, "Synthetic Alpha", decPair("A1", 20))
+	if done.err != nil || done.published != dst {
+		t.Fatalf("publish %v", done.err)
+	}
+	got, err = os.ReadFile(dst)
+	if err != nil || string(got) != "synthetic-body" {
+		t.Fatal("published output mismatch")
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, ".rnparmor-*"))
+	if len(matches) != 0 {
+		t.Fatalf("temp files left: %v", matches)
+	}
+}
+
+func TestDecryptUnlockCancel(t *testing.T) {
+	s := newDecryptStudio(LangEN, 1)
+	alpha, _, _ := decryptFixtureKeys()
+	plantTextDecrypt(s, "SYNTHETIC-LABEL", rnp.Inspection{
+		Class: rnp.ClassEncrypted, NamedKeyIDs: []string{alpha.Subkeys[0].KeyID},
+	})
+	s.textDec.chosenFP = alpha.Fingerprint
+	s.textDec.unlock = true
+	s.textDec.unlockFP = alpha.Subkeys[0].Fingerprint
+	s.textDec.unlockSub = true
+	tt := renderDecrypt(s, 1120, 780)
+	ok, found := accessExact(tt, s.tr("btn.ok"))
+	if !found || !ok.Disabled || !tt.HasText(s.tr("label.unlock_sub")) {
+		t.Fatal("empty unlock passphrase was acceptable")
+	}
+	focused := false
+	for _, item := range tt.AccessAll() {
+		if item.Password && item.Focused {
+			focused = true
+		}
+	}
+	if !focused {
+		t.Fatal("unlock dialog did not focus the masked field")
+	}
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	s.textDec.unlockPass = string(raw[:])
+	tt.Frame()
+	ok, found = accessExact(tt, s.tr("btn.ok"))
+	if !found || ok.Disabled {
+		t.Fatal("unlock OK stayed disabled after a passphrase")
+	}
+	if err := tt.Click(s.tr("btn.cancel")); err != nil {
+		t.Fatal(err)
+	}
+	if s.textDec.unlock || s.textDec.unlockPass != "" || !s.textDec.canceled {
+		t.Fatal("unlock cancel kept the passphrase")
+	}
+}
+
+func TestDecryptSubmitLive(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("RNPARMOR_LIBRNP")) == "" {
+		t.Skip("RNPARMOR_LIBRNP is not set")
+	}
+	lib := testLib(t)
+	ctx := context.Background()
+	sess, err := rnp.OpenOptionalPass(lib, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	alpha, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Synthetic Alpha <alpha@example.invalid>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := sess.GenerateKeyWithSpec(ctx, rnp.KeyGenRequest{UserID: "Synthetic Beta <beta@example.invalid>", Unprotected: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	if err := sess.SaveTo(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := sess.ListKeys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recip := encryptFPOf(t, keys, alpha.Fingerprint)
+	other := encryptFPOf(t, keys, beta.Fingerprint)
+	plain := "synthetic-body"
+	armor, err := sess.EncryptText(ctx, plain, rnp.EncryptOptions{RecipientFprints: []string{recip}, Cipher: "AES256", Armor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline, err := sess.SignText(ctx, plain, alpha.Fingerprint, rnp.SignModeInline, "SHA256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	msgPass := hex.EncodeToString(raw[:])
+	sym, err := sess.EncryptText(ctx, plain, rnp.EncryptOptions{Password: msgPass, Cipher: "AES256", Armor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &uiState{libPath: lib, workspace: ws, keys: keys, langIdx: LangIndex(LangEN), statusKey: "status.ready"}
+	s.textDecryptInput = armor
+	s.syncTextDecrypt()
+	if s.textDec.insp.Class != rnp.ClassEncrypted {
+		t.Fatalf("class %v", s.textDec.insp.Class)
+	}
+	matches := s.decryptMatches(&s.textDec)
+	if len(matches) != 1 || matches[0].PrimaryFP != strings.ToUpper(alpha.Fingerprint) && matches[0].PrimaryFP != alpha.Fingerprint {
+		t.Fatalf("matches %d", len(matches))
+	}
+	s.textDec.chosenFP = matches[0].PrimaryFP
+	s.submitDecrypt(false, decActDecrypt)
+	if s.textOutput != plain || s.textDec.result.kind != "key" || s.textDec.result.primary == "" {
+		t.Fatalf("key decrypt kind=%s err=%s out=%d", s.textDec.result.kind, s.textFormErr, len(s.textOutput))
+	}
+	if s.textDec.result.hasSub && s.textDec.result.sub == "" {
+		t.Fatal("confirmed subkey had no fingerprint")
+	}
+
+	s.textDec.mode = decModeSpecify
+	s.textDec.chosenFP = strings.ToUpper(beta.Fingerprint)
+	s.textDec.mismatch = false
+	s.textOutput = ""
+	s.submitDecrypt(false, decActDecrypt)
+	if s.textOutput != "" || !s.textDec.mismatch || !strings.EqualFold(s.textDec.chosenFP, beta.Fingerprint) {
+		t.Fatalf("wrong key switched or published out=%d mismatch=%v", len(s.textOutput), s.textDec.mismatch)
+	}
+	_ = other
+
+	s.textDecryptInput = inline
+	s.syncTextDecrypt()
+	if s.textDec.insp.Class != rnp.ClassInlineSigned {
+		t.Fatalf("inline class %v", s.textDec.insp.Class)
+	}
+	s.submitDecrypt(false, decActVerify)
+	if s.textOutput != plain || !s.textDec.result.extract {
+		t.Fatalf("verify extract err=%s out=%d", s.textFormErr, len(s.textOutput))
+	}
+
+	bad := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bad, "secring.gpg"), []byte("not-a-keyring"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	passUI := &uiState{libPath: lib, workspace: bad, langIdx: LangIndex(LangEN), statusKey: "status.ready"}
+	passUI.textDecryptInput = sym
+	passUI.syncTextDecrypt()
+	if passUI.textDec.insp.Class != rnp.ClassEncrypted || passUI.textDec.insp.SKESK == 0 {
+		t.Fatalf("password class %v skesk %d", passUI.textDec.insp.Class, passUI.textDec.insp.SKESK)
+	}
+	passUI.textDec.method = decMethodMessage
+	passUI.textDecryptPass = msgPass
+	passUI.submitDecrypt(false, decActDecrypt)
+	if passUI.textOutput != plain || passUI.textDec.result.kind != "pass" || passUI.textDecryptPass != "" {
+		t.Fatalf("password decrypt kind=%s err=%s out=%d", passUI.textDec.result.kind, passUI.textFormErr, len(passUI.textOutput))
+	}
+
+	src := filepath.Join(ws, "cipher.asc")
+	dst := filepath.Join(ws, "plain.out")
+	if err := os.WriteFile(src, []byte(armor), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileUI := &uiState{libPath: lib, workspace: ws, keys: keys, langIdx: LangIndex(LangEN), statusKey: "status.ready", fileSrc: src, fileDst: dst}
+	fileUI.syncFileDecrypt()
+	waitDecryptReady(t, fileUI, true)
+	fileMatches := fileUI.decryptMatches(&fileUI.fileDec)
+	if len(fileMatches) != 1 {
+		t.Fatalf("file matches %d class %v", len(fileMatches), fileUI.fileDec.insp.Class)
+	}
+	fileUI.fileDec.chosenFP = fileMatches[0].PrimaryFP
+	fileUI.submitDecrypt(true, decActDecrypt)
+	body, err := os.ReadFile(dst)
+	if err != nil || string(body) != plain || strings.Contains(fileUI.fileOutput, plain) {
+		t.Fatalf("file publish err=%v form=%s", err, fileUI.fileFormErr)
+	}
+}
+
+func encryptFPOf(t *testing.T, keys []rnp.KeySummary, primary string) string {
+	t.Helper()
+	for _, key := range keys {
+		if !strings.EqualFold(key.Fingerprint, primary) {
+			continue
+		}
+		for _, sub := range key.Subkeys {
+			if sub.CanEncrypt && sub.Fingerprint != "" {
+				return sub.Fingerprint
+			}
+		}
+		if key.CanEncrypt {
+			return key.Fingerprint
+		}
+	}
+	t.Fatal("no encrypt fingerprint")
+	return ""
+}
+
+func waitDecryptReady(t *testing.T, s *uiState, file bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		p := s.decryptPane(file)
+		ready := p.ready && !p.checking
+		s.mu.Unlock()
+		if ready {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("decrypt inspect did not finish")
+}

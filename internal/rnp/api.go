@@ -85,6 +85,7 @@ type api struct {
 	verRecipCount  func(op uintptr, n *uintptr) uint32
 	verRecipAt     func(op, idx uintptr, r *uintptr) uint32
 	verUsedRecip   func(op uintptr, r *uintptr) uint32
+	verUsedSym     func(op uintptr, s *uintptr) uint32
 	recipGetKeyID  func(r uintptr, out *uintptr) uint32
 	recipGetAlg    func(r uintptr, out *uintptr) uint32
 	verSigHandle   func(sig uintptr, h *uintptr) uint32
@@ -239,6 +240,7 @@ func bind(handle uintptr) error {
 		reg(&bound.verRecipCount, "rnp_op_verify_get_recipient_count")
 		reg(&bound.verRecipAt, "rnp_op_verify_get_recipient_at")
 		reg(&bound.verUsedRecip, "rnp_op_verify_get_used_recipient")
+		reg(&bound.verUsedSym, "rnp_op_verify_get_used_symenc")
 		reg(&bound.recipGetKeyID, "rnp_recipient_get_keyid")
 		reg(&bound.recipGetAlg, "rnp_recipient_get_alg")
 		reg(&bound.verSigHandle, "rnp_op_verify_signature_get_handle")

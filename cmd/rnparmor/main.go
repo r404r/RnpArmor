@@ -87,6 +87,7 @@ type uiState struct {
 	textDecryptInput   string
 	textDecryptPass    string
 	showTextDecPass    bool
+	textDec            decryptPane
 	textSignPass       string
 	showTextSignPass   bool
 	textFormErr        string
@@ -102,6 +103,7 @@ type uiState struct {
 	showFileEncPass2   bool
 	fileDecryptPass    string
 	showFileDecPass    bool
+	fileDec            decryptPane
 	fileSignPass       string
 	showFileSignPass   bool
 	fileOutput         string
@@ -246,9 +248,12 @@ type uiState struct {
 	// wsGen changes on every workspace path change, including a return to a
 	// path that was current earlier. pickEpoch changes with it and with each
 	// file choice. certWinEpoch changes when the certify window opens or closes.
-	wsGen        uint64
-	pickEpoch    uint64
-	certWinEpoch uint64
+	wsGen             uint64
+	pickEpoch         uint64
+	certWinEpoch      uint64
+	decryptCancel     context.CancelFunc
+	decryptFocus      string
+	showDecryptUnlock bool
 
 	idWin     *mygo.Window
 	idTarget  string
@@ -431,7 +436,19 @@ func main() {
 			log.Printf("window icon: %v", err)
 		}
 		w.OnClosed(func() {
+			st.mu.Lock()
 			st.mainClosed = true
+			cancel := st.decryptCancel
+			st.decryptCancel = nil
+			st.textDecryptPass = ""
+			st.fileDecryptPass = ""
+			wipeString(&st.textDec.unlockPass)
+			wipeString(&st.fileDec.unlockPass)
+			st.showDecryptUnlock = false
+			st.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
 			st.resetMail()
 			st.closeAboutWindow()
 			st.closeNewKeyWindow()
@@ -905,6 +922,7 @@ func (s *uiState) view(c *ui.Context) {
 		ui.AlertDialog(c, &s.alertOpen, s.alertTitle, s.alertMsg, s.tr("btn.ok"))
 		return
 	}
+	s.viewDecryptDialogs(c)
 	s.viewMailDialogs(c)
 }
 
@@ -1849,6 +1867,8 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	}
 	s.mu.Unlock()
 	if changed {
+		s.invalidateDecrypt(false)
+		s.invalidateDecrypt(true)
 		s.resetMail()
 		// Close after releasing the lock. The window's OnClosed takes it too.
 		s.dispatchPendingMergeClose()

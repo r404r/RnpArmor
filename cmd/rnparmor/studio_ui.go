@@ -216,7 +216,10 @@ func (s *uiState) signerPicker(c *ui.Context) {
 // path whose directory is the save dialog's fallback.
 func (s *uiState) filePathEditors(c *ui.Context, value *string, openTitle, saveTitle, saveSibling string) {
 	ui.Row(c).Gap(8).Grow(1).Children(func() {
-		ui.TextInput(c, value).Grow(1)
+		input := ui.TextInput(c, value).Grow(1)
+		if value == &s.fileSrc {
+			input.FocusBind(&s.decryptFocus, "file-source")
+		}
 		if openTitle != "" && rnpButton(c, s.tr("btn.browse")).Clicked() {
 			s.pickOpenPath(openTitle, dialogDefaultPath(*value, "", s.workspace), value)
 		}

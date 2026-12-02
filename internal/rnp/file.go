@@ -25,6 +25,10 @@ var (
 	// operation read it. The save did not write. A program that ignores the
 	// workspace lock is outside this check.
 	ErrWorkspaceChanged = errors.New("workspace key ring changed before save")
+	// ErrAtomicUnsupported means this feature cannot publish the output
+	// on the current system without replacing an existing file. The older
+	// copy is not used for this output.
+	ErrAtomicUnsupported = errors.New("atomic no-replace publish is not available on this system")
 )
 
 func readLimited(path string) ([]byte, error) {
@@ -141,6 +145,102 @@ func growAppend(dst, src []byte, max int) ([]byte, error) {
 // truncated dst. The temp name starts with .rnparmor- and is removed on
 // failure. Callers must not log data.
 func commitNew(dst string, data []byte, mode os.FileMode) error {
+	return commitWith(dst, data, mode, publish)
+}
+
+// CommitDecrypt publishes data for the studio decrypt output only.
+// The file is written in the destination directory and takes the name
+// only when that name is absent. Linux uses renameat2. Other systems
+// use their same-directory no-replace rename, or ErrAtomicUnsupported.
+// This does not change commitNew.
+func CommitDecrypt(dst string, data []byte) error {
+	st, err := StageDecrypt(dst, data)
+	if err != nil {
+		return err
+	}
+	if err := st.Publish(); err != nil {
+		st.Abort()
+		return err
+	}
+	return nil
+}
+
+// DecryptStage is a temp file in the destination directory.
+// Publish takes the destination name only when it is still absent.
+// Abort removes the temp file. Data is not logged.
+type DecryptStage struct {
+	tmp       string
+	dst       string
+	published bool
+}
+
+// StageDecrypt writes data to a temp file next to dst.
+// It does not create dst. The caller checks the request again, then Publish.
+func StageDecrypt(dst string, data []byte) (*DecryptStage, error) {
+	if !filepath.IsAbs(dst) {
+		return nil, fmt.Errorf("%w: %s", ErrRelative, dst)
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		return nil, fmt.Errorf("%w: %s", ErrExists, filepath.Base(dst))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	dir := filepath.Dir(dst)
+	f, err := os.CreateTemp(dir, ".rnparmor-*")
+	if err != nil {
+		return nil, err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		return nil, err
+	}
+	if _, err := f.Write(data); err != nil {
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	ok = true
+	return &DecryptStage{tmp: tmp, dst: dst}, nil
+}
+
+// Publish moves the temp file onto dst. A second call is an error.
+func (st *DecryptStage) Publish() error {
+	if st == nil || st.tmp == "" || st.published {
+		return errors.New("decrypt output is not staged")
+	}
+	if err := publishDecrypt(st.tmp, st.dst); err != nil {
+		return err
+	}
+	st.published = true
+	st.tmp = ""
+	if d, err := os.Open(filepath.Dir(st.dst)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+// Abort removes the temp file. It does nothing after a successful Publish.
+func (st *DecryptStage) Abort() {
+	if st == nil || st.tmp == "" || st.published {
+		return
+	}
+	os.Remove(st.tmp)
+	st.tmp = ""
+}
+
+func commitWith(dst string, data []byte, mode os.FileMode, pub func(tmp, dst string) error) error {
 	if !filepath.IsAbs(dst) {
 		return fmt.Errorf("%w: %s", ErrRelative, dst)
 	}
@@ -174,7 +274,7 @@ func commitNew(dst string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := publish(tmp, dst); err != nil {
+	if err := pub(tmp, dst); err != nil {
 		return err
 	}
 	ok = true
