@@ -139,6 +139,8 @@ type uiState struct {
 	shownSig      string
 	keyJSONOpen   bool
 
+	keyWindowMinHeight int
+
 	newKeyWin       *mygo.Window
 	newKeyName      string
 	newKeyEmail     string
@@ -849,11 +851,13 @@ func (s *uiState) quitConfirmMessage() string {
 }
 
 func (s *uiState) view(c *ui.Context) {
+	const contentPadding = 14
 	prepareSurface(c)
 	s.flushPendingToasts(c)
-	ui.Column(c).Fill().Children(func() {
+	var keyPane, statusBar ui.Element
+	shell := ui.Column(c).Fill().Children(func() {
 		s.viewIntegratedMenuBar(c)
-		ui.Column(c).Padding(14).Gap(10).Grow(1).MinHeight(0).Children(func() {
+		ui.Column(c).Padding(contentPadding).Gap(10).Grow(1).MinHeight(0).Children(func() {
 			if !useIntegratedMenuBar(runtime.GOOS) {
 				ui.Text(c, s.tr("title.app")).FontSize(24).Bold()
 			}
@@ -862,29 +866,33 @@ func (s *uiState) view(c *ui.Context) {
 			if s.tab != prevTab {
 				s.applyMainMenu()
 			}
-			if s.tab == 1 || s.tab == 2 {
+			switch s.tab {
+			case 0, 1, 2:
 				ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-					if s.tab == 1 {
+					switch s.tab {
+					case 0:
+						keyPane = s.viewKeys(c)
+					case 1:
 						s.viewTextStudio(c)
-					} else {
+					case 2:
 						s.viewFileWorkbench(c)
 					}
 				})
-			} else {
+			default:
 				ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-					switch s.tab {
-					case 0:
-						s.viewKeys(c)
-					case 3:
+					if s.tab == 3 {
 						s.viewPackets(c)
-					default:
+					} else {
 						s.viewPortable(c)
 					}
 				})
 			}
 		})
-		s.viewStatusBar(c)
+		statusBar = s.viewStatusBar(c)
 	})
+	if s.mainWin != nil {
+		s.updateKeysWindowMinimum(c, shell, keyPane, statusBar, contentPadding)
+	}
 	s.viewToastViewport(c)
 	if s.quitConfirmOpen {
 		switch ui.AlertDialog(c, &s.quitConfirmOpen, s.tr("dlg.quit_title"), s.quitConfirmMessage(), s.tr("btn.cancel"), s.tr("btn.quit")) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,13 +29,22 @@ const (
 
 	keyIDModeShort = 0
 	keyIDModeFull  = 1
+
+	keyListPanePadding = 6
 )
 
-func (s *uiState) viewKeys(c *ui.Context) {
+func (s *uiState) viewKeys(c *ui.Context) ui.Element {
 	t := c.Theme()
 	s.ensureKeyTable()
-	ui.Column(c).Gap(8).Children(func() {
-		ui.Column(c).Gap(8).Children(func() {
+	var pane ui.Element
+	workspace := ui.Column(c).Gap(8).Grow(1).MinHeight(0)
+	if _, height := c.Size(); height*c.Zoom() < float32(s.keyWindowMinHeight) {
+		// A small screen or an extreme text size can still exceed the
+		// available space. Keep the Keys controls out of the status bar.
+		workspace.Clip()
+	}
+	workspace.Children(func() {
+		ui.Column(c).Gap(8).Shrink(0).Children(func() {
 			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() {
 					s.openNewKeyWindow()
@@ -57,7 +67,7 @@ func (s *uiState) viewKeys(c *ui.Context) {
 			})
 			s.workspaceChooser(c)
 		})
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
 			s.viewKeyScope(c)
 			ui.Segmented(c, &s.keyIDMode, s.tr("seg.id16"), s.tr("seg.fp40"))
 			ui.SearchField(c, &s.keySearch).Placeholder(s.tr("placeholder.search")).Grow(1).MinWidth(225)
@@ -90,14 +100,15 @@ func (s *uiState) viewKeys(c *ui.Context) {
 			{Title: s.tr("col.algorithm"), ID: "alg", Width: 110, MinWidth: 96, Sortable: true},
 			{Title: s.tr("col.status"), ID: "status", Width: statusWidth, MinWidth: 68, Sortable: true},
 		}
-		ui.SplitPercent(c, &s.keySplitPct, func() {
-			rnpCard(c).Fill().Padding(6).Children(func() {
+		pane = ui.SplitPercent(c, &s.keySplitPct, func() {
+			rnpCard(c).Fill().Padding(keyListPanePadding).Children(func() {
 				if len(rows) == 0 {
 					key := "empty.keys"
 					if strings.TrimSpace(s.keySearch) != "" || s.keyFilter != keyFilterAll {
 						key = "empty.search"
 					}
 					ui.Text(c, s.tr(key)).TextColor(t.TextMuted).Padding(8, 0, 8, 0)
+					return
 				}
 				s.viewKeyTable(c, cols, rows, collapsed)
 			})
@@ -105,19 +116,78 @@ func (s *uiState) viewKeys(c *ui.Context) {
 			rnpCard(c).Fill().Children(func() {
 				s.viewKeyDetail(c, primaries, detailIdx)
 			})
-		}).Height(560)
+		}).Grow(1).MinHeight(0)
+	})
+	return pane
+}
+
+func (s *uiState) updateKeysWindowMinimum(c *ui.Context, shell, pane, statusBar ui.Element, bottomPadding float32) {
+	keys := s.tab == 0
+	// Allow one full native table row, the header, and its overlay scrollbar.
+	paneMin := 2*(keyListPanePadding+1) + c.Theme().Space(8) + 1 + s.keyTable.RowHeight + 8
+	zoom := c.Zoom()
+	shell.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+		height := 0
+		if keys {
+			top, status := pane.LayoutBounds().Y, statusBar.LayoutBounds().H
+			if top <= 0 || status <= 0 {
+				return
+			}
+			// The final position includes the actual wrapping of all fixed
+			// controls at the current width, language and system text size.
+			height = int(math.Ceil(float64((top + paneMin + bottomPadding + status) * zoom)))
+		}
+		if height == s.keyWindowMinHeight {
+			return
+		}
+		s.keyWindowMinHeight = height
+		window := s.mainWin
+		// Apply the native geometry after this frame has finished painting.
+		go mygo.RunOnMain(func() {
+			if window.IsDestroyed() || height != s.keyWindowMinHeight {
+				return
+			}
+			if height == 0 {
+				window.SetMinimumSize(0, 0)
+				return
+			}
+			frame, client := window.Bounds(), window.ContentBounds()
+			decoration := max(0, frame.Height-client.Height)
+			work := mygo.Screen.DisplayMatching(frame).WorkArea
+			clientHeight := height
+			if work.Height > decoration {
+				clientHeight = min(clientHeight, work.Height-decoration)
+			}
+			frameHeight := clientHeight
+			if runtime.GOOS != "linux" {
+				// GTK sizes the client. Win32 and AppKit size the frame.
+				frameHeight += decoration
+			}
+			window.SetMinimumSize(0, frameHeight)
+			if clientHeight < height {
+				window.Invalidate() // Clip the unfitted controls on the next frame.
+			}
+			if clientHeight > client.Height && !window.IsMaximized() && !window.IsFullScreen() {
+				if work.Height > decoration {
+					y := max(work.Y, min(frame.Y, work.Y+work.Height-clientHeight-decoration))
+					client.Y += y - frame.Y
+				}
+				client.Height = clientHeight
+				window.SetContentBounds(client)
+			}
+		})
 	})
 }
 
 func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
+	if idx < 0 || idx >= len(rows) {
+		ui.Text(c, s.tr("empty.select")).TextColor(c.Theme().TextMuted).Margin(8)
+		return
+	}
 	t := c.Theme()
-	ui.Scroll(c).Fill().Children(func() {
+	k := rows[idx]
+	ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Padding(8).Gap(8).Children(func() {
-			if idx < 0 || idx >= len(rows) {
-				ui.Text(c, s.tr("empty.select")).TextColor(t.TextMuted)
-				return
-			}
-			k := rows[idx]
 			ui.Text(c, k.PrimaryUID).Bold()
 			ui.Row(c).Gap(6).Children(func() {
 				if k.HasSecret {

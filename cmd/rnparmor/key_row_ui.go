@@ -71,7 +71,7 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 		cell.Children(func() {
 			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 		})
-	}).Height(500)
+	}).Grow(1).MinHeight(0)
 	// The native cells cover the complete table even when the split pane
 	// is wider than the columns. The split pane itself keeps its width.
 	// Full fingerprints stay capped only for My Keys, as before.
