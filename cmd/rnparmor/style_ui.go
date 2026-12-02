@@ -150,14 +150,6 @@ func rnpWrapButton(c *ui.Context, label string, primary bool) ui.Element {
 	return paintRnpButton(c, label, kind, true)
 }
 
-// rnpDisclosure is the table's expand mark. It stays a tight text button
-// so a raised button does not make the row taller.
-func rnpDisclosure(c *ui.Context, mark string) ui.Element {
-	b := ui.ButtonBase(c).Padding(0, 3).Radius(4).Cursor(ui.CursorPointer)
-	b.Children(func() { ui.Text(c, mark).FontSize(12) })
-	return b
-}
-
 func paintRnpButton(c *ui.Context, label, kind string, wrap bool) ui.Element {
 	b := ui.ButtonBase(c)
 	face := rnpButtonFace(kind, b.Hovered(), b.Pressed())

@@ -77,20 +77,6 @@ func selectionForTableRow(row keyTableRow) (primaryFP, subFP string) {
 	return row.Key.Fingerprint, ""
 }
 
-func (s *uiState) toggleCollapsed(fp string) {
-	if strings.TrimSpace(fp) == "" {
-		return
-	}
-	if s.collapsedKeys == nil {
-		s.collapsedKeys = map[string]bool{}
-	}
-	if s.collapsedKeys[fp] {
-		delete(s.collapsedKeys, fp)
-		return
-	}
-	s.collapsedKeys[fp] = true
-}
-
 // expirationFromNow converts "years from now" into the seconds-from-creation
 // value librnp stores. Zero years means the key does not expire.
 func expirationFromNow(createdUnix uint32, now time.Time, years int) uint32 {

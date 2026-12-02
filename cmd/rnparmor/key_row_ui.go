@@ -31,7 +31,7 @@ func keyRowStyle(filter int, item keyTableRow, status string, selected bool) key
 	}
 }
 
-func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow) {
+func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow, collapsed map[string]bool) {
 	mine := s.keyFilter == keyFilterMine
 	var width float32
 	var first, last int
@@ -52,12 +52,12 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 		status := keyStatusCode(item.Key, now)
 		style := keyRowStyle(s.keyFilter, item, status, row == s.keySel)
 		if style == (keyRowAppearance{}) {
-			s.viewKeyTableCell(c, item, col, status, style)
+			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 			return
 		}
 		cell := keyTablePaintedCell(c, style, col == first, col == last, cols[col].ID == "type")
 		cell.Children(func() {
-			s.viewKeyTableCell(c, item, col, status, style)
+			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 		})
 	}).Height(500)
 	// The native cells cover the complete table even when the split pane
@@ -145,7 +145,7 @@ func paintKeyRowSelection(p *ui.Painter, r ui.Rect, color ui.Color, inset float3
 	}
 }
 
-func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, status string, style keyRowAppearance) {
+func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, status string, style keyRowAppearance, collapsed map[string]bool) {
 	k := item.Key
 	switch col {
 	case 0:
@@ -155,13 +155,7 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 		}
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			if len(k.Subkeys) > 0 {
-				mark := "▾"
-				if keyCollapsed(s.collapsedKeys, k.Fingerprint) {
-					mark = "▸"
-				}
-				if rnpDisclosure(c, mark).Clicked() {
-					s.toggleCollapsed(k.Fingerprint)
-				}
+				s.viewKeyDisclosure(c, k, !keyCollapsed(collapsed, k.Fingerprint))
 			}
 			badge := "badge.public"
 			if k.HasSecret {
