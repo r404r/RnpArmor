@@ -56,6 +56,7 @@ type api struct {
 	outCallback    func(out *uintptr, writer, closer, app uintptr) uint32
 	outGet         func(out uintptr, buf *uintptr, n *uintptr, copy bool) uint32
 	outDestroy     func(out uintptr) uint32
+	dearmor        func(in, out uintptr) uint32
 	encCreate      func(op *uintptr, ffi, in, out uintptr) uint32
 	encRecipient   func(op, key uintptr) uint32
 	encCipher      func(op uintptr, cipher string) uint32
@@ -85,6 +86,7 @@ type api struct {
 	verRecipCount  func(op uintptr, n *uintptr) uint32
 	verRecipAt     func(op, idx uintptr, r *uintptr) uint32
 	verUsedRecip   func(op uintptr, r *uintptr) uint32
+	verUsedSym     func(op uintptr, s *uintptr) uint32
 	recipGetKeyID  func(r uintptr, out *uintptr) uint32
 	recipGetAlg    func(r uintptr, out *uintptr) uint32
 	verSigHandle   func(sig uintptr, h *uintptr) uint32
@@ -118,6 +120,10 @@ type api struct {
 	encPassword    func(op uintptr, pass, s2kHash string, iterations uintptr, s2kCipher string) uint32
 	encSign        func(op, key uintptr, sig *uintptr) uint32
 	encCompress    func(op uintptr, alg string, level int32) uint32
+	encAEAD        func(op uintptr, alg string) uint32
+	encAEADBits    func(op uintptr, bits int32) uint32
+	signSigCreated func(sig uintptr, ts uint32) uint32
+	signSigExpire  func(sig uintptr, seconds uint32) uint32
 	signCreate     func(op *uintptr, ffi, in, out uintptr) uint32
 	signClear      func(op *uintptr, ffi, in, out uintptr) uint32
 	signCompress   func(op uintptr, alg string, level int32) uint32
@@ -210,6 +216,7 @@ func bind(handle uintptr) error {
 		reg(&bound.outCallback, "rnp_output_to_callback")
 		reg(&bound.outGet, "rnp_output_memory_get_buf")
 		reg(&bound.outDestroy, "rnp_output_destroy")
+		reg(&bound.dearmor, "rnp_dearmor")
 		reg(&bound.encCreate, "rnp_op_encrypt_create")
 		reg(&bound.encRecipient, "rnp_op_encrypt_add_recipient")
 		reg(&bound.encCipher, "rnp_op_encrypt_set_cipher")
@@ -239,6 +246,7 @@ func bind(handle uintptr) error {
 		reg(&bound.verRecipCount, "rnp_op_verify_get_recipient_count")
 		reg(&bound.verRecipAt, "rnp_op_verify_get_recipient_at")
 		reg(&bound.verUsedRecip, "rnp_op_verify_get_used_recipient")
+		reg(&bound.verUsedSym, "rnp_op_verify_get_used_symenc")
 		reg(&bound.recipGetKeyID, "rnp_recipient_get_keyid")
 		reg(&bound.recipGetAlg, "rnp_recipient_get_alg")
 		reg(&bound.verSigHandle, "rnp_op_verify_signature_get_handle")
@@ -272,6 +280,10 @@ func bind(handle uintptr) error {
 		reg(&bound.encPassword, "rnp_op_encrypt_add_password")
 		reg(&bound.encSign, "rnp_op_encrypt_add_signature")
 		reg(&bound.encCompress, "rnp_op_encrypt_set_compression")
+		reg(&bound.encAEAD, "rnp_op_encrypt_set_aead")
+		reg(&bound.encAEADBits, "rnp_op_encrypt_set_aead_bits")
+		reg(&bound.signSigCreated, "rnp_op_sign_signature_set_creation_time")
+		reg(&bound.signSigExpire, "rnp_op_sign_signature_set_expiration_time")
 		reg(&bound.signCreate, "rnp_op_sign_create")
 		reg(&bound.signClear, "rnp_op_sign_cleartext_create")
 		reg(&bound.signCompress, "rnp_op_sign_set_compression")

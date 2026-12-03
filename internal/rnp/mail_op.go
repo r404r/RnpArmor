@@ -101,6 +101,12 @@ func (s *Session) MailSecretBytes(ctx context.Context, fp string) ([]byte, error
 	return s.exportKeyBinaryFlags(ctx, fp, keyExportSecret|keyExportSubkeys)
 }
 
+// MailSecretOne exports one secret key and not its sibling subkeys.
+// An explicit decrypt choice uses this so librnp cannot try another subkey.
+func (s *Session) MailSecretOne(ctx context.Context, fp string) ([]byte, error) {
+	return s.exportKeyBinaryFlags(ctx, fp, keyExportSecret)
+}
+
 // MailEncrypt encrypts with the mail output cap. It does not change EncryptText.
 func (s *Session) MailEncrypt(ctx context.Context, plain []byte, opts EncryptOptions) ([]byte, error) {
 	var out []byte
@@ -697,6 +703,11 @@ func dearmorPrefix(data []byte, binLimit int) []byte {
 	need := ((binLimit + 2) / 3) * 4
 	if need < 4 {
 		need = 4
+	}
+	// binLimit is the decode ceiling, often the 32 MiB input cap. The
+	// collector only has to hold the base64 that is actually present.
+	if len(data) > 4 && need > len(data) {
+		need = len(data)
 	}
 	buf := make([]byte, 0, need)
 	lineStart := true

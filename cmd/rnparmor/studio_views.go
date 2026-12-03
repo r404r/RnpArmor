@@ -64,14 +64,10 @@ func (s *uiState) viewFileWorkbench(c *ui.Context) {
 func (s *uiState) viewTextLeft(c *ui.Context) {
 	switch s.textOp {
 	case studioOpDecrypt:
-		s.labeledTools(c, "label.decrypt_input", &s.textDecryptInput)
-		s.pgpBadge(c, s.textDecryptInput)
-		ui.TextArea(c, &s.textDecryptInput).Height(140)
-		s.optionalPassField(c, "label.decrypt_pass", "hint.decrypt_pass", &s.textDecryptPass, &s.showTextDecPass)
-		s.formError(c, s.textFormErr)
-		if rnpPrimaryButton(c, s.tr("btn.decrypt_text")).Clicked() {
-			s.submitTextDecrypt()
-		}
+		s.labeledTools(c, "label.openpgp_input", &s.textDecryptInput)
+		width, _ := c.Size()
+		ui.TextArea(c, &s.textDecryptInput).Height(decryptInputHeight(width)).FocusBind(&s.decryptFocus, "text-input")
+		s.viewTextDecrypt(c)
 	case studioOpSign:
 		s.labeledTools(c, "label.sign_input", &s.textInput)
 		ui.TextArea(c, &s.textInput).Height(140)
@@ -85,7 +81,7 @@ func (s *uiState) viewTextLeft(c *ui.Context) {
 	case studioOpVerify:
 		s.labeledTools(c, "label.verify_input", &s.textVerifyInput)
 		s.pgpBadge(c, s.textVerifyInput)
-		ui.TextArea(c, &s.textVerifyInput).Height(120)
+		ui.TextArea(c, &s.textVerifyInput).Height(120).FocusBind(&s.decryptFocus, "verify-original")
 		ui.Field(c, s.tr("label.detached_sig"), func() {
 			ui.TextArea(c, &s.textVerifyDetached).Height(80)
 		})
@@ -112,9 +108,7 @@ func (s *uiState) viewTextRight(c *ui.Context) {
 	t := c.Theme()
 	switch s.textOp {
 	case studioOpDecrypt:
-		ui.Text(c, s.tr("label.decrypt_result")).Bold()
-		s.copyClearRow(c, &s.textOutput, "btn.copy_result", nil)
-		ui.TextArea(c, &s.textOutput).Grow(1).MinHeight(160).Placeholder(s.tr("placeholder.result_output"))
+		s.viewDecryptTextResult(c)
 	case studioOpSign:
 		ui.Text(c, s.tr("label.sign_result")).Bold()
 		s.copyClearRow(c, &s.textOutput, "btn.copy_result", func() {
@@ -143,17 +137,7 @@ func (s *uiState) viewTextRight(c *ui.Context) {
 func (s *uiState) viewFileLeft(c *ui.Context) {
 	switch s.fileOp {
 	case studioOpDecrypt:
-		ui.Field(c, s.tr("label.source"), func() {
-			s.filePathEditors(c, &s.fileSrc, "dlg.browse_source", "", "")
-		})
-		ui.Field(c, s.tr("label.destination"), func() {
-			s.filePathEditors(c, &s.fileDst, "", "dlg.save_destination", s.fileSrc)
-		})
-		s.optionalPassField(c, "label.decrypt_pass", "hint.decrypt_pass", &s.fileDecryptPass, &s.showFileDecPass)
-		s.formError(c, s.fileFormErr)
-		if rnpPrimaryButton(c, s.tr("btn.decrypt_file")).Clicked() {
-			s.submitFileDecrypt()
-		}
+		s.viewFileDecrypt(c)
 	case studioOpSign:
 		ui.Field(c, s.tr("label.source"), func() {
 			s.filePathEditors(c, &s.fileSrc, "dlg.browse_source", "", "")
@@ -200,6 +184,10 @@ func (s *uiState) viewFileLeft(c *ui.Context) {
 }
 
 func (s *uiState) viewFileRight(c *ui.Context) {
+	if s.fileOp == studioOpDecrypt {
+		s.viewDecryptFileResult(c)
+		return
+	}
 	t := c.Theme()
 	ui.Text(c, s.tr("label.file_summary")).Bold()
 	ui.Text(c, s.fileTaskSummary()).FontSize(12).TextColor(t.TextMuted)

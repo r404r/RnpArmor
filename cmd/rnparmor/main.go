@@ -26,6 +26,10 @@ var appVersion = "dev"
 
 type uiState struct {
 	mu sync.Mutex
+	// uiDepth counts headless frames on the call stack. uiLater holds
+	// file-classification results that arrived during one of those frames.
+	uiDepth int
+	uiLater []func()
 
 	libPath        string
 	version        string
@@ -85,8 +89,9 @@ type uiState struct {
 	encPassword2       string
 	showTextEncPass2   bool
 	textDecryptInput   string
-	textDecryptPass    string
+	textDecryptPass    mailPassphraseInput
 	showTextDecPass    bool
+	textDec            decryptPane
 	textSignPass       string
 	showTextSignPass   bool
 	textFormErr        string
@@ -100,8 +105,9 @@ type uiState struct {
 	fileEncPassword    string
 	fileEncPassword2   string
 	showFileEncPass2   bool
-	fileDecryptPass    string
+	fileDecryptPass    mailPassphraseInput
 	showFileDecPass    bool
+	fileDec            decryptPane
 	fileSignPass       string
 	showFileSignPass   bool
 	fileOutput         string
@@ -246,9 +252,13 @@ type uiState struct {
 	// wsGen changes on every workspace path change, including a return to a
 	// path that was current earlier. pickEpoch changes with it and with each
 	// file choice. certWinEpoch changes when the certify window opens or closes.
-	wsGen        uint64
-	pickEpoch    uint64
-	certWinEpoch uint64
+	wsGen             uint64
+	pickEpoch         uint64
+	certWinEpoch      uint64
+	decryptCancel     context.CancelFunc
+	decryptLive       int
+	decryptFocus      string
+	showDecryptUnlock bool
 
 	idWin     *mygo.Window
 	idTarget  string
@@ -277,12 +287,14 @@ type uiState struct {
 	quitConfirmOpen bool
 	quitConfirmed   bool
 	mainClosed      bool
-	// badgesSuspended hides certification badges without dropping the key
-	// list. A workspace directory change sets it immediately. A save whose
-	// key-list refresh failed sets it when that result is applied. Badges
-	// return only when a refresh for the workspace that is still current
-	// succeeds. A later unrelated failure does not clear it, and a result
-	// from an earlier workspace does not either.
+	// badgesSuspended hides certification badges. A workspace directory
+	// change sets it immediately and drops the visible key list, so the
+	// previous workspace's user IDs are not offered until this workspace's
+	// refresh succeeds. A save whose key-list refresh failed sets the pause
+	// without dropping a list that already belongs to the current workspace.
+	// Badges return only when a refresh for the workspace that is still
+	// current succeeds. A later unrelated failure does not clear it, and a
+	// result from an earlier workspace does not either.
 	badgesSuspended  bool
 	demoSceneApplied bool
 	demoOpenAbout    bool
@@ -431,7 +443,20 @@ func main() {
 			log.Printf("window icon: %v", err)
 		}
 		w.OnClosed(func() {
+			st.mu.Lock()
 			st.mainClosed = true
+			cancel := st.decryptCancel
+			st.decryptCancel = nil
+			st.textDecryptPass.clear()
+			st.fileDecryptPass.clear()
+			st.textDec.unlockPass.clear()
+			st.fileDec.unlockPass.clear()
+			st.showDecryptUnlock = false
+			st.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			st.waitDecryptJobs()
 			st.resetMail()
 			st.closeAboutWindow()
 			st.closeNewKeyWindow()
@@ -852,6 +877,15 @@ func (s *uiState) quitConfirmMessage() string {
 }
 
 func (s *uiState) view(c *ui.Context) {
+	// Headless frames have no window queue. Count them so a classification
+	// result waits until this frame returns instead of writing beside it.
+	headless := s.mainWin == nil || s.mainWin.IsDestroyed()
+	if headless {
+		s.mu.Lock()
+		s.uiDepth++
+		s.mu.Unlock()
+		defer s.flushHeadlessFrame()
+	}
 	const contentPadding = 14
 	prepareSurface(c)
 	s.flushPendingToasts(c)
@@ -905,7 +939,11 @@ func (s *uiState) view(c *ui.Context) {
 		ui.AlertDialog(c, &s.alertOpen, s.alertTitle, s.alertMsg, s.tr("btn.ok"))
 		return
 	}
+	s.viewDecryptDialogs(c)
 	s.viewMailDialogs(c)
+	if headless && headlessFrameHook != nil {
+		headlessFrameHook()
+	}
 }
 
 func (s *uiState) statusLine() string {
@@ -1331,6 +1369,31 @@ func (s *uiState) startRun(title string, fn sessionAction, silent bool) {
 	}()
 	if done != nil {
 		<-done
+	}
+}
+
+func (s *uiState) endDecryptJob() {
+	s.mu.Lock()
+	if s.decryptLive > 0 {
+		s.decryptLive--
+	}
+	s.mu.Unlock()
+}
+
+// waitDecryptJobs waits until an in-flight decrypt has finished its
+// stage, without holding s.mu. The worker signals before it asks the
+// UI thread to apply the result, so this wait does not deadlock close.
+func (s *uiState) waitDecryptJobs() {
+	for {
+		s.mu.Lock()
+		n := s.decryptLive
+		s.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		// A stuck library call holds quit. The stage must finish or be
+		// removed before the process leaves this wait. Do not hold s.mu.
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -1840,6 +1903,7 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	changed := s.workspace != dir
 	if changed {
 		s.workspace = dir
+		s.keys = nil
 		s.mailKeys = nil
 		s.badgesSuspended = true
 		s.wsGen++
@@ -1849,6 +1913,8 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	}
 	s.mu.Unlock()
 	if changed {
+		s.invalidateDecrypt(false)
+		s.invalidateDecrypt(true)
 		s.resetMail()
 		// Close after releasing the lock. The window's OnClosed takes it too.
 		s.dispatchPendingMergeClose()
@@ -2102,6 +2168,8 @@ func formatVerify(in actionInput, v rnp.VerifyResult) string {
 	mathBadge := in.tr("verify.math_invalid")
 	if v.MathValid {
 		mathBadge = in.tr("verify.math_valid")
+	} else if v.Status == 0x12000005 {
+		mathBadge = in.tr("verify.key_missing")
 	}
 	identityBadge := in.tr("verify.identity_unverified")
 	if v.IdentityTrusted {
@@ -2149,11 +2217,9 @@ func resolveDecryptInput(decryptBox, textInput, textVerifyInput, textOutput stri
 // blob in the visible input, the verify buffer, or the output is used.
 func resolveVerifyInput(textInput, textVerifyInput, textOutput, detachedSig string) (string, string) {
 	if strings.TrimSpace(detachedSig) != "" {
-		plain := textInput
-		if strings.TrimSpace(plain) == "" {
-			plain = textVerifyInput
-		}
-		return plain, detachedSig
+		// The visible original is this request. A blank field does not
+		// reuse another buffer that happens to still hold old text.
+		return textInput, detachedSig
 	}
 	if strings.Contains(textInput, "-----BEGIN PGP ") {
 		return textInput, ""

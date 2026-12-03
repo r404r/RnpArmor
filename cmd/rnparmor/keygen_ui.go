@@ -250,10 +250,17 @@ func (s *uiState) passMismatchVisible() bool {
 }
 
 func (s *uiState) passphraseRow(c *ui.Context, value *string, shown *bool, placeholder string) {
+	s.passphraseField(c, value, shown, placeholder, nil, "")
+}
+
+func (s *uiState) passphraseField(c *ui.Context, value *string, shown *bool, placeholder string, focus *string, focusValue string) {
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		input := ui.TextInput(c, value).Grow(1).Placeholder(placeholder)
 		if shown == nil || !*shown {
 			input.Password()
+		}
+		if focus != nil {
+			input.FocusBind(focus, focusValue)
 		}
 		rnpPassEye(c, shown, s.tr("tip.show_passphrase"), s.tr("tip.hide_passphrase"))
 	})

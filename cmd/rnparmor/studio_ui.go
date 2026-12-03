@@ -216,7 +216,13 @@ func (s *uiState) signerPicker(c *ui.Context) {
 // path whose directory is the save dialog's fallback.
 func (s *uiState) filePathEditors(c *ui.Context, value *string, openTitle, saveTitle, saveSibling string) {
 	ui.Row(c).Gap(8).Grow(1).Children(func() {
-		ui.TextInput(c, value).Grow(1)
+		input := ui.TextInput(c, value).Grow(1)
+		if value == &s.fileSrc {
+			input.FocusBind(&s.decryptFocus, "file-source")
+		}
+		if value == &s.fileDst {
+			input.FocusBind(&s.decryptFocus, "file-dest")
+		}
 		if openTitle != "" && rnpButton(c, s.tr("btn.browse")).Clicked() {
 			s.pickOpenPath(openTitle, dialogDefaultPath(*value, "", s.workspace), value)
 		}
@@ -236,6 +242,7 @@ func (s *uiState) pickOpenPath(titleKey, def string, dst *string) {
 	parent := s.mainWin
 	title := s.tr(titleKey)
 	filters := fileDialogFilters(titleKey, s.tr("filter.openpgp"), s.tr("filter.all_files"))
+	ws, pick, op := s.capturePathPick()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      parent,
@@ -252,8 +259,7 @@ func (s *uiState) pickOpenPath(titleKey, def string, dst *string) {
 		}
 		path := paths[0]
 		mygo.RunOnMain(func() {
-			*dst = path
-			s.invalidateAll()
+			s.applyPickedPath(dst, path, ws, pick, op)
 		})
 	}()
 }
@@ -267,6 +273,7 @@ func (s *uiState) pickSavePath(titleKey, def string, dst *string) {
 	parent := s.mainWin
 	title := s.tr(titleKey)
 	filters := fileDialogFilters(titleKey, s.tr("filter.openpgp"), s.tr("filter.all_files"))
+	ws, pick, op := s.capturePathPick()
 	go func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      parent,
@@ -282,8 +289,44 @@ func (s *uiState) pickSavePath(titleKey, def string, dst *string) {
 			return
 		}
 		mygo.RunOnMain(func() {
-			*dst = path
-			s.invalidateAll()
+			s.applyPickedPath(dst, path, ws, pick, op)
 		})
 	}()
+}
+
+func (s *uiState) capturePathPick() (ws, pick, op uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wsGen, s.pickEpoch, s.fileDec.epoch
+}
+
+// applyPickedPath writes a dialog result only when the workspace and the
+// decrypt operation are still the ones that opened the dialog. A decrypt
+// destination also drops the previous receipt, matching a typed edit.
+func (s *uiState) applyPickedPath(dst *string, path string, ws, pick, op uint64) {
+	if dst == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.mainClosed || s.wsGen != ws || s.pickEpoch != pick {
+		s.mu.Unlock()
+		return
+	}
+	decryptPath := dst == &s.fileSrc || dst == &s.fileDst || dst == &s.fileSig
+	if decryptPath && s.fileOp == studioOpDecrypt && s.fileDec.epoch != op {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	if *dst == path {
+		s.invalidateAll()
+		return
+	}
+	*dst = path
+	if s.fileOp == studioOpDecrypt && (dst == &s.fileDst || dst == &s.fileSrc) {
+		// Same action as accepting the path: the old publish is already stale
+		// before the next frame. A typed path uses this same retirement.
+		s.retireFileDecryptPublish()
+	}
+	s.invalidateAll()
 }
