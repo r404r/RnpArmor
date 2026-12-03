@@ -552,7 +552,7 @@ func TestKeyTableStoredNameCanShrink(t *testing.T) {
 }
 
 func TestKeyTableHeadingFitRecordsThatColumn(t *testing.T) {
-	fit := func(t *testing.T, title string) map[string]float32 {
+	fit := func(t *testing.T, title string) (map[string]float32, *ui.Tester) {
 		t.Helper()
 		s := secretKeyTableFixture(LangEN)
 		s.keyFilter = keyFilterMine
@@ -566,20 +566,28 @@ func TestKeyTableHeadingFitRecordsThatColumn(t *testing.T) {
 		y := header.Y + header.H/2
 		tt.ClickAt(edge, y)
 		tt.ClickAt(edge, y)
-		return s.keyTable.Columns.Widths
+		return s.keyTable.Columns.Widths, tt
 	}
 	t.Run("name", func(t *testing.T) {
-		got := fit(t, "col.name")
+		got, tt := fit(t, "col.name")
 		name := got["name"]
-		if name < 120 || math.Abs(float64(name-212)) < 1 || name > 260 {
+		if name <= 0 || name >= 211 {
 			t.Fatalf("fitted name width = %.1f, want the cells rather than 212 or the pane", name)
 		}
 		if len(got) != 1 {
 			t.Fatalf("fitting name stored %v", got)
 		}
+		// MyGo records the measured width, which depends on the system font.
+		// At a width with no room to grow, the displayed column still uses
+		// its configured minimum if that measurement is smaller.
+		tt.SetSize(820, 780)
+		header := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, Tr(LangEN, "col.name"))
+		if want := max(name, 120); math.Abs(float64(header.W-want)) > 1 {
+			t.Fatalf("name column displays %.1f, want %.1f after fitting", header.W, want)
+		}
 	})
 	t.Run("type", func(t *testing.T) {
-		got := fit(t, "col.type")
+		got, _ := fit(t, "col.type")
 		if got["name"] != 212 {
 			t.Fatalf("fitting type stored %v, want name kept at 212", got)
 		}
