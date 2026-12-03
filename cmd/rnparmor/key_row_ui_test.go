@@ -491,6 +491,104 @@ func TestKeyTableFollowsSplitAfterNameResize(t *testing.T) {
 	}
 }
 
+func TestKeyTableOtherColumnDragKeepsStoredName(t *testing.T) {
+	// 1380 DIP, My Keys, short key IDs. The name column is already stored
+	// at 212 and shows wider, because the pane has room left. Dragging
+	// another header's right edge must record that column only.
+	drag := func(t *testing.T, title string, dx float32) map[string]float32 {
+		t.Helper()
+		s := secretKeyTableFixture(LangEN)
+		s.keyFilter = keyFilterMine
+		s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+		tt := ui.NewTester(s.view, 1380, 780)
+		header, ok := tt.Find(s.tr(title))
+		if !ok || header.W < 40 {
+			t.Fatalf("missing %s header: %+v", title, header)
+		}
+		dragHeaderEdge(tt, header, dx)
+		return s.keyTable.Columns.Widths
+	}
+	t.Run("type", func(t *testing.T) {
+		got := drag(t, "col.type", 24)
+		if got["name"] != 212 {
+			t.Fatalf("stored widths = %v, want name kept at 212", got)
+		}
+		if math.Abs(float64(got["type"]-144)) > 1 {
+			t.Fatalf("stored type width = %.1f, want 144", got["type"])
+		}
+	})
+	t.Run("key id", func(t *testing.T) {
+		got := drag(t, "col.key_id", 24)
+		if got["name"] != 212 {
+			t.Fatalf("stored widths = %v, want name kept at 212, not the width on screen", got)
+		}
+		if math.Abs(float64(got["id"]-174)) > 1 {
+			t.Fatalf("stored id width = %.1f, want 174", got["id"])
+		}
+	})
+}
+
+func TestKeyTableStoredNameCanShrink(t *testing.T) {
+	s := secretKeyTableFixture(LangEN)
+	s.keyFilter = keyFilterMine
+	s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+	tt := ui.NewTester(s.view, 1120, 780)
+	name, ok := tt.Find(s.tr("col.name"))
+	if !ok {
+		t.Fatal("missing name column")
+	}
+	if math.Abs(float64(name.W-212)) > 1 {
+		t.Fatalf("name shows %.1f, want the stored 212", name.W)
+	}
+	dragHeaderEdge(tt, name, -42)
+	got := s.keyTable.Columns.Widths["name"]
+	if math.Abs(float64(got-170)) > 1 {
+		t.Fatalf("stored name width = %.1f, want 170", got)
+	}
+	name, ok = tt.Find(s.tr("col.name"))
+	if !ok || math.Abs(float64(name.W-170)) > 1 {
+		t.Fatalf("name shows %+v after shrinking, want 170", name)
+	}
+}
+
+func TestKeyTableHeadingFitRecordsThatColumn(t *testing.T) {
+	fit := func(t *testing.T, title string) map[string]float32 {
+		t.Helper()
+		s := secretKeyTableFixture(LangEN)
+		s.keyFilter = keyFilterMine
+		s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+		tt := ui.NewTester(s.view, 1380, 780)
+		header, ok := tt.Find(s.tr(title))
+		if !ok || header.W < 40 {
+			t.Fatalf("missing %s header: %+v", title, header)
+		}
+		edge := header.X + header.W - 2
+		y := header.Y + header.H/2
+		tt.ClickAt(edge, y)
+		tt.ClickAt(edge, y)
+		return s.keyTable.Columns.Widths
+	}
+	t.Run("name", func(t *testing.T) {
+		got := fit(t, "col.name")
+		name := got["name"]
+		if name < 120 || math.Abs(float64(name-212)) < 1 || name > 260 {
+			t.Fatalf("fitted name width = %.1f, want the cells rather than 212 or the pane", name)
+		}
+		if len(got) != 1 {
+			t.Fatalf("fitting name stored %v", got)
+		}
+	})
+	t.Run("type", func(t *testing.T) {
+		got := fit(t, "col.type")
+		if got["name"] != 212 {
+			t.Fatalf("fitting type stored %v, want name kept at 212", got)
+		}
+		if got["type"] <= 0 {
+			t.Fatalf("fitting type stored %v, want a type width", got)
+		}
+	})
+}
+
 func TestKeyTableNameResizeDragSetsFloor(t *testing.T) {
 	s := secretKeyTableFixture(LangEN)
 	s.keyFilter = keyFilterMine
@@ -513,6 +611,14 @@ func TestKeyTableNameResizeDragSetsFloor(t *testing.T) {
 	if gap := splitX - listRight; gap < 4 || gap > 12 {
 		t.Fatalf("gap after widening the name column = %.1f", gap)
 	}
+}
+
+func dragHeaderEdge(tt *ui.Tester, header ui.Rect, dx float32) {
+	edge := header.X + header.W - 2
+	y := header.Y + header.H/2
+	tt.Press(edge, y)
+	tt.Move(edge+dx, y)
+	tt.Release(edge+dx, y)
 }
 
 func keyTableEdge(t *testing.T, tt *ui.Tester, s *uiState) (nameW, listRight, splitX float32) {

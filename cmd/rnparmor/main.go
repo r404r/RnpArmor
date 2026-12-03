@@ -887,14 +887,13 @@ func (s *uiState) view(c *ui.Context) {
 		s.mu.Unlock()
 		defer s.flushHeadlessFrame()
 	}
-	const contentPadding = 14
 	prepareSurface(c)
 	s.flushPendingToasts(c)
 	var keys keysLayout
 	var statusBar ui.Element
 	shell := ui.Column(c).Fill().Children(func() {
 		s.viewIntegratedMenuBar(c)
-		ui.Column(c).Padding(contentPadding).Gap(10).Grow(1).MinHeight(0).Children(func() {
+		ui.Column(c).Padding(windowContentPadding).Gap(10).Grow(1).MinHeight(0).Children(func() {
 			if !useIntegratedMenuBar(runtime.GOOS) {
 				ui.Text(c, s.tr("title.app")).FontSize(24).Bold()
 			}
@@ -927,7 +926,7 @@ func (s *uiState) view(c *ui.Context) {
 		})
 		statusBar = s.viewStatusBar(c)
 	})
-	s.updateKeysLayout(c, shell, keys, statusBar, contentPadding)
+	s.updateKeysLayout(c, shell, keys, statusBar, windowContentPadding)
 	s.viewToastViewport(c)
 	if s.quitConfirmOpen {
 		switch ui.AlertDialog(c, &s.quitConfirmOpen, s.tr("dlg.quit_title"), s.quitConfirmMessage(), s.tr("btn.cancel"), s.tr("btn.quit")) {

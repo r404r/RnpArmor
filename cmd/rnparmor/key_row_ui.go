@@ -2,7 +2,6 @@ package main
 
 import (
 	"maps"
-	"reflect"
 	"slices"
 	"time"
 
@@ -49,13 +48,12 @@ func keyGroupHasSecret(rows []keyTableRow, item keyTableRow) bool {
 }
 
 func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow, collapsed map[string]bool) {
-	// Name / Email keeps a floor and shares whatever width the other
-	// columns leave, so the rows meet the split instead of stopping early.
-	// A width the user stored is that floor: it must not pin the column
-	// and open a gap when the split or the window grows. Short key IDs at
-	// the normal size may still shrink toward the declared minimum, which
-	// keeps the status outline inside the default 1120 DIP split.
-	saved, stripped := s.flexKeyNameColumn(c, cols)
+	// Name / Email takes the width the other columns leave, so the rows
+	// meet the split. A width the user stored is remembered and shown,
+	// and it still grows when the pane is wider. It is not handed to MyGo
+	// as the column's minimum: that clamp would refuse a later drag that
+	// records a narrower width.
+	saved := s.sizeKeyNameColumn(c, cols)
 	_, first, last := keyTableRowExtent(cols, s.keyTable.Columns)
 	now := time.Now().UTC()
 	ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
@@ -74,36 +72,176 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 		})
 	}).Grow(1).MinHeight(0).FillWidth()
-	// A resize during this build replaced the width map. Keep that.
-	// Otherwise put the stored name floor back for the next frame.
-	if stripped != nil && reflect.ValueOf(s.keyTable.Columns.Widths).Pointer() == reflect.ValueOf(stripped).Pointer() {
+	// MyGo writes the width map while the headers are built, before the
+	// table lays out. A heading fit writes during that layout and must
+	// still see a remembered name width, so put it back before returning.
+	s.restoreKeyNameWidth(saved)
+}
+
+// sizeKeyNameColumn sets the name column's width for this frame.
+// saved is the width map as the user left it. When that map remembers a
+// name width, this frame's map has the name key removed so the width set
+// here is what the table shows, and a drag of another column cannot freeze
+// the on-screen width into the map.
+func (s *uiState) sizeKeyNameColumn(c *ui.Context, cols []ui.TableColumn) (saved map[string]float32) {
+	name := keyNameColumn(cols)
+	if name == nil {
+		return nil
+	}
+	declaredMin := name.MinWidth
+	// Short key IDs at the normal size may use the declared minimum, so
+	// the status outline stays inside the default 1120 DIP split. A
+	// fingerprint, or larger text, keeps the declared width and scrolls.
+	floor := declaredMin
+	if s.keyIDMode != keyIDModeShort || c.Preferences().TextScale > 1 {
+		floor = max(declaredMin, name.Width)
+	}
+	saved = s.keyTable.Columns.Widths
+	stored, remembered := saved["name"]
+	remembered = remembered && stored > 0
+	room, known := keyNameRoom(c, cols, saved, s.keySplitPct)
+	if !known {
+		// Share whatever width is left. A stored width can only be a
+		// minimum here, because the pane itself was not measured.
+		name.Width = 0
+		name.MinWidth = floor
+		if remembered {
+			name.MinWidth = stored
+		}
+		return saved
+	}
+	// A stored width replaces the declared floor, including one the user
+	// dragged below that floor. Extra room still widens the column.
+	show := floor
+	if remembered {
+		show = stored
+	}
+	if room > show {
+		show = room
+	}
+	name.Width = show
+	// The declared minimum is the only clamp. The width shown above is
+	// not a minimum that a later drag is forbidden to cross.
+	name.MinWidth = declaredMin
+	if remembered {
+		stripped := maps.Clone(saved)
+		delete(stripped, "name")
+		s.keyTable.Columns.Widths = stripped
+	}
+	return saved
+}
+
+// keyNameRoom is the width left for Name / Email inside the list card.
+// known is false when the pane cannot be measured. The split's first pane
+// is keySplitPct of the page after the one-DIP divider, and the card keeps
+// its border and padding inside that pane. The result is negative when the
+// other columns already fill the card, which is when the row scrolls.
+func keyNameRoom(c *ui.Context, cols []ui.TableColumn, widths map[string]float32, splitPct float32) (room float32, known bool) {
+	viewW, _ := c.Size()
+	splitW := viewW - 2*windowContentPadding
+	if splitW <= 1 || splitPct <= 0 {
+		return 0, false
+	}
+	pane := splitPct / 100 * (splitW - 1)
+	inner := pane - 2*(keyListPanePadding+1)
+	var others float32
+	for i := range cols {
+		if cols[i].ID == "name" {
+			continue
+		}
+		others += keyColumnDIP(cols[i], widths)
+	}
+	return inner - others, true
+}
+
+// keyColumnDIP is the width MyGo will give a column that has one: a width
+// the user stored, otherwise the column's own, clamped to its minimum.
+func keyColumnDIP(col ui.TableColumn, widths map[string]float32) float32 {
+	w := col.Width
+	if v, ok := widths[col.ID]; ok && !col.Fixed && v > 0 {
+		w = v
+	}
+	if w <= 0 {
+		w = col.MinWidth
+	}
+	if col.MaxWidth > 0 {
+		w = min(w, col.MaxWidth)
+	}
+	return max(w, col.MinWidth, 16)
+}
+
+// restoreKeyNameWidth keeps a remembered name width when this frame's map
+// changed for some other column. MyGo clones the map for every resize and,
+// before writing the dragged column, freezes each flexible column in front
+// of it at the width on screen. That freeze, and a map that simply dropped
+// the name key, are not the user resizing Name / Email. A change of the
+// name key alone is.
+func (s *uiState) restoreKeyNameWidth(saved map[string]float32) {
+	const nameID = "name"
+	remembered, keep := float32(0), false
+	before := saved
+	if w, ok := saved[nameID]; ok && w > 0 {
+		keep, remembered = true, w
+		before = maps.Clone(saved)
+		delete(before, nameID)
+	}
+	after := s.keyTable.Columns.Widths
+	nameChanged := keyWidthChanged(before, after, nameID)
+	otherChanged := keyOtherWidthsChanged(before, after, nameID)
+	if !keep {
+		// Nothing was stored. A flexible name frozen in front of another
+		// column's drag is still not a width the user chose.
+		if nameChanged && otherChanged {
+			merged := maps.Clone(after)
+			delete(merged, nameID)
+			s.keyTable.Columns.Widths = keyWidthsOrNil(merged)
+		}
+		return
+	}
+	if !nameChanged && !otherChanged {
 		s.keyTable.Columns.Widths = saved
+		return
+	}
+	if otherChanged {
+		merged := maps.Clone(after)
+		if merged == nil {
+			merged = map[string]float32{}
+		}
+		merged[nameID] = remembered
+		s.keyTable.Columns.Widths = merged
 	}
 }
 
-// flexKeyNameColumn makes the name column share leftover pane width.
-// saved is the width map before this frame, and stripped is the map the
-// table sees when the stored name width was removed. stripped is nil when
-// there was nothing to remove.
-func (s *uiState) flexKeyNameColumn(c *ui.Context, cols []ui.TableColumn) (saved, stripped map[string]float32) {
-	name := keyNameColumn(cols)
-	if name == nil {
-		return nil, nil
+func keyWidthChanged(before, after map[string]float32, id string) bool {
+	bw, bok := before[id]
+	aw, aok := after[id]
+	if bok != aok {
+		return true
 	}
-	floor := name.MinWidth
-	if s.keyIDMode != keyIDModeShort || c.Preferences().TextScale > 1 {
-		floor = max(floor, name.Width)
+	return bok && bw != aw
+}
+
+func keyOtherWidthsChanged(before, after map[string]float32, id string) bool {
+	seen := map[string]struct{}{}
+	for k := range before {
+		seen[k] = struct{}{}
 	}
-	saved = s.keyTable.Columns.Widths
-	if w, ok := saved[name.ID]; ok && w > 0 {
-		floor = w
-		stripped = maps.Clone(saved)
-		delete(stripped, name.ID)
-		s.keyTable.Columns.Widths = stripped
+	for k := range after {
+		seen[k] = struct{}{}
 	}
-	name.MinWidth = max(name.MinWidth, floor)
-	name.Width = 0
-	return saved, stripped
+	for k := range seen {
+		if k != id && keyWidthChanged(before, after, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func keyWidthsOrNil(widths map[string]float32) map[string]float32 {
+	if len(widths) == 0 {
+		return nil
+	}
+	return widths
 }
 
 func keyNameColumn(cols []ui.TableColumn) *ui.TableColumn {
