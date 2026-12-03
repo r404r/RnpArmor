@@ -423,6 +423,268 @@ func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
 	}
 }
 
+func TestKeyTableNameUsesLeftoverWidth(t *testing.T) {
+	for _, mode := range []int{keyIDModeShort, keyIDModeFull} {
+		for _, filter := range []int{keyFilterMine, keyFilterAll, keyFilterPublic} {
+			for _, scale := range []float32{1, 1.25} {
+				s := secretKeyTableFixture(LangEN)
+				s.keyFilter = filter
+				s.keyIDMode = mode
+				s.keySplitPct = 72
+				tt := ui.NewTester(s.view, 1380, 780)
+				tt.SetPreferences(ui.Preferences{TextScale: scale})
+				nameW, listRight, splitX := keyTableEdge(t, tt, s)
+				gap := splitX - listRight
+				if gap < 4 || gap > 12 {
+					t.Errorf("mode %d filter %d scale %.2f gap = %.1f, want the card padding", mode, filter, scale, gap)
+				}
+				// The old columns stopped at 170 DIP and left the rest blank.
+				if nameW < 250 {
+					t.Errorf("mode %d filter %d scale %.2f name width = %.1f, want the leftover", mode, filter, scale, nameW)
+				}
+			}
+		}
+	}
+}
+
+func TestKeyTableFollowsSplitAfterNameResize(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		for _, mode := range []int{keyIDModeShort, keyIDModeFull} {
+			for _, filter := range []int{keyFilterMine, keyFilterAll, keyFilterPublic} {
+				for _, scale := range []float32{1, 1.25} {
+					s := secretKeyTableFixture(lang)
+					s.keyFilter = filter
+					s.keyIDMode = mode
+					// The recorded result of dragging the name header's right
+					// edge by 42 DIPs from the old 170 DIP column.
+					s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+					tt := ui.NewTester(s.view, 1380, 780)
+					tt.SetPreferences(ui.Preferences{TextScale: scale})
+					split, ok := keyTableSplitter(tt)
+					if !ok {
+						t.Fatal("missing splitter")
+					}
+					y := split.Y + split.H/2
+					tt.Press(split.X, y)
+					tt.Move(split.X+120, y)
+					tt.Release(split.X+120, y)
+					nameW, listRight, splitX := keyTableEdge(t, tt, s)
+					moved := splitX - split.X
+					gap := splitX - listRight
+					if moved < 100 {
+						t.Errorf("%s mode %d filter %d scale %.2f split moved only %.1f", lang, mode, filter, scale, moved)
+					}
+					// Before the fix this gap stayed at 218.6 DIP for a short
+					// key ID and 36.6 DIP for a fingerprint, padding included.
+					if gap < 4 || gap > 12 {
+						t.Errorf("%s mode %d filter %d scale %.2f gap = %.1f after the split moved %.1f", lang, mode, filter, scale, gap, moved)
+					}
+					if nameW < 212 {
+						t.Errorf("%s mode %d filter %d scale %.2f name width = %.1f, below the resized floor", lang, mode, filter, scale, nameW)
+					}
+					if got := s.keyTable.Columns.Widths["name"]; got != 212 {
+						t.Errorf("%s mode %d filter %d scale %.2f stored name width = %.1f, want 212", lang, mode, filter, scale, got)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestKeyTableOtherColumnDragKeepsStoredName(t *testing.T) {
+	// 1380 DIP, My Keys, short key IDs. The name column is already stored
+	// at 212 and shows wider, because the pane has room left. Dragging
+	// another header's right edge must record that column only.
+	drag := func(t *testing.T, title string, dx float32) map[string]float32 {
+		t.Helper()
+		s := secretKeyTableFixture(LangEN)
+		s.keyFilter = keyFilterMine
+		s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+		tt := ui.NewTester(s.view, 1380, 780)
+		header, ok := tt.Find(s.tr(title))
+		if !ok || header.W < 40 {
+			t.Fatalf("missing %s header: %+v", title, header)
+		}
+		dragHeaderEdge(tt, header, dx)
+		return s.keyTable.Columns.Widths
+	}
+	t.Run("type", func(t *testing.T) {
+		got := drag(t, "col.type", 24)
+		if got["name"] != 212 {
+			t.Fatalf("stored widths = %v, want name kept at 212", got)
+		}
+		if math.Abs(float64(got["type"]-144)) > 1 {
+			t.Fatalf("stored type width = %.1f, want 144", got["type"])
+		}
+	})
+	t.Run("key id", func(t *testing.T) {
+		got := drag(t, "col.key_id", 24)
+		if got["name"] != 212 {
+			t.Fatalf("stored widths = %v, want name kept at 212, not the width on screen", got)
+		}
+		if math.Abs(float64(got["id"]-174)) > 1 {
+			t.Fatalf("stored id width = %.1f, want 174", got["id"])
+		}
+	})
+}
+
+func TestKeyTableStoredNameCanShrink(t *testing.T) {
+	s := secretKeyTableFixture(LangEN)
+	s.keyFilter = keyFilterMine
+	s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+	tt := ui.NewTester(s.view, 1120, 780)
+	name, ok := tt.Find(s.tr("col.name"))
+	if !ok {
+		t.Fatal("missing name column")
+	}
+	if math.Abs(float64(name.W-212)) > 1 {
+		t.Fatalf("name shows %.1f, want the stored 212", name.W)
+	}
+	dragHeaderEdge(tt, name, -42)
+	got := s.keyTable.Columns.Widths["name"]
+	if math.Abs(float64(got-170)) > 1 {
+		t.Fatalf("stored name width = %.1f, want 170", got)
+	}
+	name, ok = tt.Find(s.tr("col.name"))
+	if !ok || math.Abs(float64(name.W-170)) > 1 {
+		t.Fatalf("name shows %+v after shrinking, want 170", name)
+	}
+}
+
+func TestKeyTableHeadingFitRecordsThatColumn(t *testing.T) {
+	fit := func(t *testing.T, title string) (map[string]float32, *ui.Tester) {
+		t.Helper()
+		s := secretKeyTableFixture(LangEN)
+		s.keyFilter = keyFilterMine
+		s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+		tt := ui.NewTester(s.view, 1380, 780)
+		header, ok := tt.Find(s.tr(title))
+		if !ok || header.W < 40 {
+			t.Fatalf("missing %s header: %+v", title, header)
+		}
+		edge := header.X + header.W - 2
+		y := header.Y + header.H/2
+		tt.ClickAt(edge, y)
+		tt.ClickAt(edge, y)
+		return s.keyTable.Columns.Widths, tt
+	}
+	t.Run("name", func(t *testing.T) {
+		got, tt := fit(t, "col.name")
+		name := got["name"]
+		if name <= 0 || name >= 211 {
+			t.Fatalf("fitted name width = %.1f, want the cells rather than 212 or the pane", name)
+		}
+		if len(got) != 1 {
+			t.Fatalf("fitting name stored %v", got)
+		}
+		// MyGo records the measured width, which depends on the system font.
+		// At a width with no room to grow, the displayed column still uses
+		// its configured minimum if that measurement is smaller.
+		tt.SetSize(820, 780)
+		header := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, Tr(LangEN, "col.name"))
+		if want := max(name, 120); math.Abs(float64(header.W-want)) > 1 {
+			t.Fatalf("name column displays %.1f, want %.1f after fitting", header.W, want)
+		}
+	})
+	t.Run("type", func(t *testing.T) {
+		got, _ := fit(t, "col.type")
+		if got["name"] != 212 {
+			t.Fatalf("fitting type stored %v, want name kept at 212", got)
+		}
+		if got["type"] <= 0 {
+			t.Fatalf("fitting type stored %v, want a type width", got)
+		}
+	})
+}
+
+func TestKeyTableNameResizeDragSetsFloor(t *testing.T) {
+	s := secretKeyTableFixture(LangEN)
+	s.keyFilter = keyFilterMine
+	tt := ui.NewTester(s.view, 1380, 780)
+	name, ok := tt.Find(s.tr("col.name"))
+	if !ok {
+		t.Fatal("missing name column")
+	}
+	before := name.W
+	edge := name.X + name.W - 2
+	y := name.Y + name.H/2
+	tt.Press(edge, y)
+	tt.Move(edge+42, y)
+	tt.Release(edge+42, y)
+	got := s.keyTable.Columns.Widths["name"]
+	if math.Abs(float64(got-(before+42))) > 1 {
+		t.Fatalf("stored name width = %.1f, want %.1f", got, before+42)
+	}
+	_, listRight, splitX := keyTableEdge(t, tt, s)
+	if gap := splitX - listRight; gap < 4 || gap > 12 {
+		t.Fatalf("gap after widening the name column = %.1f", gap)
+	}
+}
+
+func dragHeaderEdge(tt *ui.Tester, header ui.Rect, dx float32) {
+	edge := header.X + header.W - 2
+	y := header.Y + header.H/2
+	tt.Press(edge, y)
+	tt.Move(edge+dx, y)
+	tt.Release(edge+dx, y)
+}
+
+func TestKeyTableFitsAfterShrinkingWindowAtRightSplitLimit(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		t.Run(string(lang), func(t *testing.T) {
+			s := secretKeyTableFixture(lang)
+			tt := ui.NewTester(s.view, 1380, 780)
+			split := requireKeyScrollBounds(t, tt, ui.RoleSplitter, "")
+			y := split.Y + split.H/2
+			tt.Press(split.X, y)
+			tt.Move(1370, y)
+			tt.Release(1370, y)
+			if s.keySplitPct < 95 {
+				t.Fatalf("split did not reach its right limit: %.1f%%", s.keySplitPct)
+			}
+			for _, width := range []int{1120, 820} {
+				tt.SetSize(width, 780)
+				nameW, right, splitX := keyTableEdge(t, tt, s)
+				if gap := splitX - right; gap < 6 || gap > 8 {
+					t.Errorf("%d DIP: space between the last column and split = %.1f, want the card inset", width, gap)
+				}
+				kind := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
+				table := requireKeyScrollBounds(t, tt, ui.RoleTable, "")
+				tt.Scroll(table.X+100, table.Y+70, 1000, 0)
+				after := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
+				if after != kind {
+					t.Errorf("%d DIP: a %.1f DIP name column forces horizontal scrolling: before %+v, after %+v", width, nameW, kind, after)
+				}
+			}
+		})
+	}
+}
+
+func keyTableEdge(t *testing.T, tt *ui.Tester, s *uiState) (nameW, listRight, splitX float32) {
+	t.Helper()
+	name, ok := tt.Find(s.tr("col.name"))
+	title := "col.key_id"
+	if s.keyIDMode == keyIDModeFull {
+		title = "col.fingerprint"
+	}
+	id, okID := tt.Find(s.tr(title))
+	status, okStatus := tt.Find(s.tr("col.status"))
+	split, okSplit := keyTableSplitter(tt)
+	if !ok || !okID || !okStatus || !okSplit || status.W < 40 {
+		t.Fatalf("columns name=%v id=%v status=%v split=%v", name, id, status, split)
+	}
+	return id.X - name.X, status.X + status.W, split.X
+}
+
+func keyTableSplitter(tt *ui.Tester) (ui.Rect, bool) {
+	for _, el := range tt.AccessAll() {
+		if el.Role == ui.RoleSplitter {
+			return el.Bounds, true
+		}
+	}
+	return ui.Rect{}, false
+}
+
 func keyTableImageOrigin(t *testing.T, tt *ui.Tester, s *uiState) (int, int) {
 	t.Helper()
 	r, ok := tt.Find(s.tr("col.type"))

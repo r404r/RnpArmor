@@ -31,6 +31,10 @@ const (
 	keyIDModeFull  = 1
 
 	keyListPanePadding = 6
+	// windowContentPadding is the inset around the main window's pages.
+	// The key list measures its pane from this, since that pane is what
+	// Name / Email has to meet.
+	windowContentPadding = 14
 )
 
 type keysLayout struct {
