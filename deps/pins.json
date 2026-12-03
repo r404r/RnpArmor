@@ -29,6 +29,11 @@
     "sexpp_commit": "c641a2f36520bab783657a58650d9fda548b9dec",
     "sexpp_source": "https://github.com/rnpgp/sexpp"
   },
+  "rnp_macos": {
+    "commit": "5286993e88a9234d10f9185aa178ad26622a1daf",
+    "source": "https://github.com/rnpgp/rnp.git",
+    "note": "Includes rnpgp/rnp PR #2520 and the upstream Botan FFI compatibility change for Crypto Refresh."
+  },
   "rnp_windows_portable": {
     "repo": "r404r/rnp",
     "tag": "v0.18.1-win.2",

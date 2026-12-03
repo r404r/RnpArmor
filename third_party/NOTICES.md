@@ -4,7 +4,7 @@ RnpArmor 本身采用 Apache License, Version 2.0（详见仓库根目录 `LICEN
 
 | 组件 | 钉扎 | 许可 | 文本 |
 | --- | --- | --- | --- |
-| librnp | tag `v0.18.1`，提交 `aad1892e4d8423398a0b973bd0a7e4544c359afc` | BSD-2-Clause，另有文件内列出的 NetBSD/NetPGP 等通知 | `third_party/licenses/rnp-LICENSE.md` |
+| librnp | 常规基线 tag `v0.18.1`（`aad1892e4d8423398a0b973bd0a7e4544c359afc`）；macOS 固定上游提交 `5286993e88a9234d10f9185aa178ad26622a1daf` | BSD-2-Clause，另有文件内列出的 NetBSD/NetPGP 等通知 | `third_party/licenses/rnp-LICENSE.md` |
 | sexpp | 提交 `c641a2f36520bab783657a58650d9fda548b9dec`（rnp 该提交的 gitlink；版本号 0.9.0） | MIT（Ribose 与原始 MIT 声明都在同一文件） | `third_party/licenses/sexpp-LICENSE.md` |
 | Botan | 3.10.0，tarball SHA-256 `fde194236f6d5434f136ea0a0627f6cc9d26af8b96e9f1e1c7d8c82cd90f4f24` | BSD-2-Clause | `third_party/licenses/botan-license.txt` |
 | json-c | 0.19，tag `json-c-0.19-20260627`，tarball SHA-256 `37ad0249902e301bd9052bf712e511fcc6acff4ecaad4b5900aad9ce564e26de` | MIT。rnp v0.18.1 仍链接它；更晚的 rnp `main` 才把 JSON 放进库内，那不是这个 tag | `third_party/licenses/json-c-COPYING` |
@@ -12,7 +12,7 @@ RnpArmor 本身采用 Apache License, Version 2.0（详见仓库根目录 `LICEN
 | purego | `v0.11.1`，提交 `15800b5b0a4f3febc099cf663d75ab558a6db8f2` | Apache-2.0 | `third_party/licenses/purego-Apache-2.0.txt` |
 | mscfb | `v1.0.4` | Apache-2.0 | `third_party/licenses/mscfb-LICENSE.txt` |
 | msoleps | `v1.0.1`（mscfb 的依赖）。上游仓库没有单独的 LICENSE 文件，许可声明在源文件头 | Apache-2.0 | `third_party/licenses/msoleps-Apache-2.0.txt` |
-| nlohmann/json | Windows 预编译包内的 vendored 头。Copyright 2013-2023 Niels Lohmann。不是单独的 DLL | MIT | 预编译包 `licenses/nlohmann-json-MIT.txt`，打进 Windows 分发包的 `licenses/`。仓库里不另存一份 |
+| nlohmann/json | Windows 预编译包内的 vendored 头；macOS 固定 librnp 源码包含 3.11.3 | MIT | `third_party/licenses/nlohmann-json-MIT.txt`（macOS）；预编译包的 `licenses/nlohmann-json-MIT.txt`（Windows） |
 | MSVC VC143 CRT | `14.44.35112` x64 `Microsoft.VC143.CRT`：`MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | Visual Studio 再分发条款 | 预编译包 `licenses/msvc-runtime-license.txt` |
 
 源码回退的 Windows 包把下面两份静态链进 `rnp.dll`，许可文本放进 zip 的 `licenses/`：

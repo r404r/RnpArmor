@@ -19,7 +19,7 @@
 
 ## 3. 技术栈与打包目标
 - **GUI 框架**：基于 `github.com/egoist/mygo` (`v0.10.0`) 构建原生图形界面。
-- **底层密码学库**：基于 `rnpgp/rnp` (`librnp v0.18.1`) + `Botan 3.10.0` + `json-c 0.19`，通过 `purego` (`CGO_ENABLED=0`) 动态加载同目录绝对路径并校验 `SHA256SUMS`。
+- **底层密码学库**：基于 `rnpgp/rnp` 与 `Botan 3.10.0`。macOS 固定包含上游 PR #2520 的提交并启用 RFC 9580，其他平台沿用 `librnp v0.18.1` 基线。通过 `purego` (`CGO_ENABLED=0`) 动态加载同目录绝对路径并校验 `SHA256SUMS`。
 - **Windows Portable 目标**：构建 Windows x64 单目录解压即用（portable）版本（`rnparmor.exe` + 静态链接依赖的 `rnp.dll` + `SHA256SUMS` + `licenses/`），不依赖额外 VC 运行库或外部 PATH。
 
 ## 4. 隐私与安全约束

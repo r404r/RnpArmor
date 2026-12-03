@@ -1,0 +1,25 @@
+From: fixture@example.test
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="outer"
+
+--outer
+Content-Type: application/pgp-encrypted
+
+Version: 1
+--outer
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+
+wVcGABIBB0AV8fj77BjYX66XJAsnJ3u+QC+yjjpthz1LMud5uVyyRzAAC2P8uhN/xJQIIh2YL74F
+axl0f0T32rb8283de/rfETSyexOJpq7YyDT1+9lGJprSwWECCQIM1BERDQlnaH3CH7/nLE3J8CKX
+OMNdGzSlB5Mj12Ar2krSdOnvxzkyUKUnCKm7P5h9OPiJoOO6FZ4Gl9QFvlE92BWMOY2OarFwMzEZ
+OISqzemlbgUpESkiivyCw9E/5kJ589ijD+LZhjNdjEKeMoWmPulmghYy6doXTzlZaz8I+CXZVwkV
+3CSq1cPVOiiluzXOtx1WxV2MNEB+LXE05TrAXEIR+kFVjTrhMNkxQwFWdoPTeHVTwIL0jemA2Mm3
+fI/+DfbFXmloS39Enrwz4a7NhD/WVMH3fHjWKDO0vdTJ+I7sGZBl7j7dQbyLoY3o7KplOplDSurZ
+IReiTyghcT3eOkO6j0y1G4ttrxfTlYmn7hu1rRMDWVmOqRCm79/9EeufZwcj61AwVLGLP4KD+4PS
+wmsJ8YRWs5or0+qzH1fipY/QY8/G+vXVbdKmDFbK2lnQxY2DDMsiFlNBVh08uSEXQIeBi/Yag6ia
+rKxXLD8wGryt/Z3EiYQ5WcBvg4LPTYjl5DMUxLvpINmwV+VHnn+lwLz90wy7x39df4N3SPDA1Zou
+kYAmheunAfgdJQmT/V4lLpON65femeTLsS4uvNUCD1U+YA2RJESjrBzDQgwIobFCDHVprAlp9KO8
+XWiwUZ1kHdJ3zAuJka2iWsF9FVVJF4ugi9AfEk8XUW5PL+ltPsVZMhMpwFXXuFGoLelH1HaLo5OP
+KC+tct0F+1F24w==
+--outer--

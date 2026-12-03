@@ -101,25 +101,15 @@ print(v)
 PY
 }
 
-rnp_tag=$(read_pin rnp.tag)
-rnp_commit=$(read_pin rnp.commit)
+rnp_commit=$(read_pin rnp_macos.commit)
+rnp_source=$(read_pin rnp_macos.source)
 botan_sha=$(read_pin botan.sha256)
 botan_tar_url=$(read_pin botan.tarball)
-json_tag=$(read_pin json_c.tag)
-json_tar_url=$(read_pin json_c.tarball)
-json_sha=$(read_pin json_c.sha256)
+rnp_src="$src/rnp-$rnp_commit"
+v6_fixtures="$rnp_src/src/tests/data/test_messages"
 
-if [[ "$rnp_tag" != "v0.18.1" || "$rnp_commit" != "aad1892e4d8423398a0b973bd0a7e4544c359afc" ]]; then
-  echo "rnp pin mismatch" >&2
-  exit 1
-fi
-if python3 - "$pins" <<'PY'
-import json,sys
-pins=json.load(open(sys.argv[1]))
-assert 'v0.18.0' in pins['rnp']['do_not_use']
-PY
-then :; else
-  echo "rnp do_not_use mismatch" >&2
+if [[ ! "$rnp_commit" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "invalid macOS librnp commit pin" >&2
   exit 1
 fi
 if [[ "$botan_sha" != "fde194236f6d5434f136ea0a0627f6cc9d26af8b96e9f1e1c7d8c82cd90f4f24" ]]; then
@@ -130,16 +120,16 @@ fi
 deps_stage() {
   local t0=$SECONDS
   local botan_prefix="$deps/botan"
-  local json_prefix="$deps/json-c"
   local botan_mod_file="$root/scripts/windows/botan3-modules.txt"
+  # librnp requires these additional Botan modules for Crypto Refresh.
+  local refresh_modules=(argon2 ed448 hkdf x448)
   local botan_mod_sha
-  botan_mod_sha=$(sha256_file "$botan_mod_file")
+  botan_mod_sha=$({ cat "$botan_mod_file"; printf '\n%s\n' "${refresh_modules[@]}"; } | shasum -a 256 | awk '{print $1}')
   local botan_stamp="$botan_prefix/.modules-sha256"
   local botan_lib="$botan_prefix/lib/libbotan-3.a"
   local botan_header="$botan_prefix/include/botan-3/botan/version.h"
-  local json_lib="$json_prefix/lib/libjson-c.a"
 
-  if [[ -f "$botan_stamp" && -f "$botan_lib" && -f "$botan_header" && -f "$json_lib" ]] && [[ "$(tr -d '[:space:]' < "$botan_stamp")" == "$botan_mod_sha" ]]; then
+  if [[ -f "$botan_stamp" && -f "$botan_lib" && -f "$botan_header" && -f "$deps/licenses/botan-license.txt" ]] && [[ "$(tr -d '[:space:]' < "$botan_stamp")" == "$botan_mod_sha" ]]; then
     echo "deps hot cache hit"
     emit_notice "macos-deps" "done in $((SECONDS-t0))s"
     return
@@ -151,22 +141,15 @@ deps_stage() {
   fi
   echo "$botan_sha  $botan_tar" | shasum -a 256 -c -
 
-  local json_tar="$src/json-c-0.19.tar.gz"
-  if [[ ! -f "$json_tar" ]]; then
-    run_cmd "curl json-c" curl -fsSL --retry 3 -o "$json_tar" "$json_tar_url"
-  fi
-  echo "$json_sha  $json_tar" | shasum -a 256 -c -
-
-  rm -rf "$src/Botan-3.10.0" "$src/json-c-0.19"
+  rm -rf "$src/Botan-3.10.0"
   run_cmd "extract botan" tar -C "$src" -xJf "$botan_tar"
-  run_cmd "extract json-c" tar -C "$src" -xzf "$json_tar"
 
   local botan_src="$src/Botan-3.10.0"
   local botan_build="$work/botan"
   rm -rf "$botan_build" "$botan_prefix"
   mkdir -p "$botan_prefix"
   local modules_csv
-  modules_csv=$(python3 - "$botan_mod_file" <<'PY'
+  modules_csv=$(python3 - "$botan_mod_file" "${refresh_modules[@]}" <<'PY'
 import sys
 mods = []
 with open(sys.argv[1], 'r', encoding='utf-8', newline='') as f:
@@ -174,7 +157,7 @@ with open(sys.argv[1], 'r', encoding='utf-8', newline='') as f:
         line = raw.split('#', 1)[0].strip()
         if line:
             mods.append(line)
-print(','.join(mods))
+print(','.join(mods + sys.argv[2:]))
 PY
 )
   mkdir -p "$botan_build"
@@ -192,67 +175,41 @@ PY
     --with-build-dir="$botan_build"
   run_cmd "botan make" make -C "$botan_build" -j"$(sysctl -n hw.ncpu)"
   run_cmd "botan install" make -C "$botan_build" install
-  echo "$botan_mod_sha" > "$botan_stamp"
-
-  local json_src="$src/json-c-0.19"
-  local json_build="$work/json-c"
-  rm -rf "$json_build" "$json_prefix"
-  run_cmd "json-c cmake" cmake -S "$json_src" -B "$json_build" \
-    -DCMAKE_INSTALL_PREFIX="$json_prefix" \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DBUILD_TESTING=OFF \
-    -DDISABLE_WERROR=ON \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-  run_cmd "json-c build" cmake --build "$json_build" -j"$(sysctl -n hw.ncpu)"
-  run_cmd "json-c install" cmake --install "$json_build"
-
   mkdir -p "$deps/licenses"
   cp -f "$botan_src/license.txt" "$deps/licenses/botan-license.txt"
-  cp -f "$json_src/COPYING" "$deps/licenses/json-c-COPYING"
+  echo "$botan_mod_sha" > "$botan_stamp"
   emit_notice "macos-deps" "done in $((SECONDS-t0))s"
 }
 
 rnp_stage() {
   local t0=$SECONDS
-  local rnp_src="$src/rnp"
   if [[ ! -d "$rnp_src/.git" ]]; then
-    run_cmd "clone rnp" git clone --depth 1 --branch "$rnp_tag" https://github.com/rnpgp/rnp.git "$rnp_src"
+    run_cmd "initialize rnp checkout" git init -q "$rnp_src"
   fi
-  local got
-  got=$(git -C "$rnp_src" rev-parse HEAD)
-  [[ "$got" == "$rnp_commit" ]]
-
-  local sexpp="$rnp_src/src/libsexpp"
-  if [[ ! -d "$sexpp/.git" ]]; then
-    rm -rf "$sexpp"
-    run_cmd "clone sexpp" git clone https://github.com/rnpgp/sexpp.git "$sexpp"
+  if [[ "$(git -C "$rnp_src" rev-parse --verify HEAD 2>/dev/null || true)" != "$rnp_commit" ]]; then
+    run_cmd "fetch pinned rnp" git -C "$rnp_src" fetch --depth 1 "$rnp_source" "$rnp_commit"
+    [[ "$(git -C "$rnp_src" rev-parse FETCH_HEAD)" == "$rnp_commit" ]]
+    run_cmd "checkout pinned rnp" git -C "$rnp_src" checkout --detach "$rnp_commit"
   fi
-  run_cmd "fetch sexpp" git -C "$sexpp" fetch --depth 1 origin c641a2f36520bab783657a58650d9fda548b9dec
-  run_cmd "checkout sexpp" git -C "$sexpp" checkout --detach FETCH_HEAD
+  run_cmd "checkout pinned sexpp submodule" git -C "$rnp_src" submodule update --init --depth 1
 
   local rnp_build="$work/rnp"
   local botan_prefix="$deps/botan"
-  local json_prefix="$deps/json-c"
   rm -rf "$rnp_build"
-  export PKG_CONFIG_PATH="$botan_prefix/lib/pkgconfig:$json_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
   run_cmd "cmake rnp" cmake -S "$rnp_src" -B "$rnp_build" \
     -DBUILD_SHARED_LIBS=ON \
     -DBUILD_TESTING=OFF \
     -DDOWNLOAD_GTEST=OFF \
     -DENABLE_DOC=OFF \
-    -DENABLE_CRYPTO_REFRESH=OFF \
+    -DENABLE_CRYPTO_REFRESH=ON \
+    -DENABLE_AEAD=ON \
     -DENABLE_PQC=OFF \
     -DWITH_SEXP_CLI=OFF \
     -DCRYPTO_BACKEND=botan \
     -DBOTAN_ROOT_DIR="$botan_prefix" \
-    -DCMAKE_PREFIX_PATH="$botan_prefix;$json_prefix" \
+    -DCMAKE_PREFIX_PATH="$botan_prefix" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-    -DJSON-C_LIBRARY="$json_prefix/lib/libjson-c.a" \
-    -DJSON-C_INCLUDE_DIR="$json_prefix/include" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SHARED_LINKER_FLAGS="-framework Security"
   run_cmd "build librnp" cmake --build "$rnp_build" --config Release --target librnp -j"$(sysctl -n hw.ncpu)"
@@ -355,7 +312,7 @@ package_stage() {
   cp -f "$root/third_party/licenses/rnp-LICENSE.md" "$app_lic/"
   cp -f "$root/third_party/licenses/sexpp-LICENSE.md" "$app_lic/"
   cp -f "$deps/licenses/botan-license.txt" "$app_lic/"
-  cp -f "$deps/licenses/json-c-COPYING" "$app_lic/"
+  cp -f "$root/third_party/licenses/nlohmann-json-MIT.txt" "$app_lic/"
   cp -f "$root/third_party/licenses/mygo-MIT.txt" "$app_lic/"
   cp -f "$root/third_party/licenses/purego-Apache-2.0.txt" "$app_lic/"
   cp -f "$root/third_party/licenses/mscfb-LICENSE.txt" "$root/third_party/licenses/msoleps-Apache-2.0.txt" "$app_lic/"
@@ -377,7 +334,9 @@ package_stage() {
   run_cmd "codesign app" codesign --force --sign - "$app_root"
   run_cmd "codesign verify" codesign --verify --deep --strict "$app_root"
 
-  run_cmd "go test with mac dylib" env RNPARMOR_LIBRNP="$app_macos/librnp.dylib" CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -timeout 20m ./internal/loadlib/ ./internal/rnp/ ./internal/mailpgp/ ./cmd/rnparmor/
+  [[ "$(git -C "$rnp_src" rev-parse HEAD)" == "$rnp_commit" ]]
+  [[ -f "$v6_fixtures/pkeskv6-ecdh/seipdv2-anon.asc" ]]
+  run_cmd "go test with mac dylib" env RNPARMOR_LIBRNP="$app_macos/librnp.dylib" RNPARMOR_OPENPGP_V6_FIXTURES="$v6_fixtures" CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -timeout 20m ./internal/loadlib/ ./internal/rnp/ ./internal/mailpgp/ ./cmd/rnparmor/
   run_cmd "test AppKit hover paths" env CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -run '^TestFilePathFromHoverURL$' github.com/egoist/mygo/internal/darwin
 
   local smoke_out
