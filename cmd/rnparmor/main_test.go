@@ -27,6 +27,7 @@ func TestValidateCatalogIncludesMenuAndAboutKeys(t *testing.T) {
 		"menu.workspace",
 		"menu.language",
 		"menu.help",
+		"menu.help.user_guide",
 		"menu.help.about",
 		"btn.close",
 		"about.no_menu_hint",
@@ -99,8 +100,14 @@ func TestMenuTemplateLayoutAndRadioLanguage(t *testing.T) {
 			t.Fatalf("language submenu item %d checked = %v, want %v", i, it.Checked, wantChecked)
 		}
 	}
-	if got := len(items[3].Submenu); got != 1 {
-		t.Fatalf("help submenu count = %d, want 1", got)
+	help := items[3].Submenu
+	if len(help) != 2 {
+		t.Fatalf("help submenu count = %d, want 2", len(help))
+	}
+	for i, key := range []string{"menu.help.user_guide", "menu.help.about"} {
+		if help[i].Label != Tr(LangEN, key) || help[i].Click == nil {
+			t.Fatalf("help[%d] = %q, want clickable %q", i, help[i].Label, Tr(LangEN, key))
+		}
 	}
 
 	s.tab = 3

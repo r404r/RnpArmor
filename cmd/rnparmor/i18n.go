@@ -179,6 +179,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "帮助",
 		LangJA: "ヘルプ",
 	},
+	"menu.help.user_guide": {
+		LangEN: "User Guide",
+		LangZH: "用户指南",
+		LangJA: "ユーザーガイド",
+	},
 	"menu.help.about": {
 		LangEN: "About",
 		LangZH: "关于",

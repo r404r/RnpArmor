@@ -11,15 +11,19 @@ import (
 )
 
 func TestPortablePageHasNoPassphraseAndHelp(t *testing.T) {
-	const en = "https://github.com/r404r/RnpArmor/blob/main/docs/USER_GUIDE.md#portable-keyring"
-	const zh = "https://github.com/r404r/RnpArmor/blob/main/docs/USER_GUIDE.zh-CN.md#portable-keyring"
-	if pageGuideURL(LangEN, "portable-keyring") != en || pageGuideURL(LangJA, "portable-keyring") != en {
-		t.Fatalf("en/ja guide %q %q", pageGuideURL(LangEN, "portable-keyring"), pageGuideURL(LangJA, "portable-keyring"))
-	}
-	if pageGuideURL(LangZH, "portable-keyring") != zh {
-		t.Fatalf("zh guide %q", pageGuideURL(LangZH, "portable-keyring"))
-	}
 	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		const guideBase = "https://github.com/r404r/RnpArmor/blob/main/docs/"
+		document := "USER_GUIDE.md"
+		if lang == LangZH {
+			document = "USER_GUIDE.zh-CN.md"
+		}
+		wantGuide := guideBase + document
+		if got := pageGuideURL(lang, ""); got != wantGuide {
+			t.Fatalf("%s guide = %q, want %q", lang, got, wantGuide)
+		}
+		if got := pageGuideURL(lang, "portable-keyring"); got != wantGuide+"#portable-keyring" {
+			t.Fatalf("%s portable keyring guide = %q", lang, got)
+		}
 		s := &uiState{langIdx: LangIndex(lang), workspace: "/tmp/keys"}
 		tt := ui.NewTester(func(c *ui.Context) { s.viewPortable(c) }, 900, 420)
 		for _, info := range tt.AccessAll() {
