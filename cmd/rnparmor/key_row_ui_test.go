@@ -423,6 +423,123 @@ func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
 	}
 }
 
+func TestKeyTableNameUsesLeftoverWidth(t *testing.T) {
+	for _, mode := range []int{keyIDModeShort, keyIDModeFull} {
+		for _, filter := range []int{keyFilterMine, keyFilterAll, keyFilterPublic} {
+			for _, scale := range []float32{1, 1.25} {
+				s := secretKeyTableFixture(LangEN)
+				s.keyFilter = filter
+				s.keyIDMode = mode
+				s.keySplitPct = 72
+				tt := ui.NewTester(s.view, 1380, 780)
+				tt.SetPreferences(ui.Preferences{TextScale: scale})
+				nameW, listRight, splitX := keyTableEdge(t, tt, s)
+				gap := splitX - listRight
+				if gap < 4 || gap > 12 {
+					t.Errorf("mode %d filter %d scale %.2f gap = %.1f, want the card padding", mode, filter, scale, gap)
+				}
+				// The old columns stopped at 170 DIP and left the rest blank.
+				if nameW < 250 {
+					t.Errorf("mode %d filter %d scale %.2f name width = %.1f, want the leftover", mode, filter, scale, nameW)
+				}
+			}
+		}
+	}
+}
+
+func TestKeyTableFollowsSplitAfterNameResize(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		for _, mode := range []int{keyIDModeShort, keyIDModeFull} {
+			for _, filter := range []int{keyFilterMine, keyFilterAll, keyFilterPublic} {
+				for _, scale := range []float32{1, 1.25} {
+					s := secretKeyTableFixture(lang)
+					s.keyFilter = filter
+					s.keyIDMode = mode
+					// The recorded result of dragging the name header's right
+					// edge by 42 DIPs from the old 170 DIP column.
+					s.keyTable.Columns.Widths = map[string]float32{"name": 212}
+					tt := ui.NewTester(s.view, 1380, 780)
+					tt.SetPreferences(ui.Preferences{TextScale: scale})
+					split, ok := keyTableSplitter(tt)
+					if !ok {
+						t.Fatal("missing splitter")
+					}
+					y := split.Y + split.H/2
+					tt.Press(split.X, y)
+					tt.Move(split.X+120, y)
+					tt.Release(split.X+120, y)
+					nameW, listRight, splitX := keyTableEdge(t, tt, s)
+					moved := splitX - split.X
+					gap := splitX - listRight
+					if moved < 100 {
+						t.Errorf("%s mode %d filter %d scale %.2f split moved only %.1f", lang, mode, filter, scale, moved)
+					}
+					// Before the fix this gap stayed at 218.6 DIP for a short
+					// key ID and 36.6 DIP for a fingerprint, padding included.
+					if gap < 4 || gap > 12 {
+						t.Errorf("%s mode %d filter %d scale %.2f gap = %.1f after the split moved %.1f", lang, mode, filter, scale, gap, moved)
+					}
+					if nameW < 212 {
+						t.Errorf("%s mode %d filter %d scale %.2f name width = %.1f, below the resized floor", lang, mode, filter, scale, nameW)
+					}
+					if got := s.keyTable.Columns.Widths["name"]; got != 212 {
+						t.Errorf("%s mode %d filter %d scale %.2f stored name width = %.1f, want 212", lang, mode, filter, scale, got)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestKeyTableNameResizeDragSetsFloor(t *testing.T) {
+	s := secretKeyTableFixture(LangEN)
+	s.keyFilter = keyFilterMine
+	tt := ui.NewTester(s.view, 1380, 780)
+	name, ok := tt.Find(s.tr("col.name"))
+	if !ok {
+		t.Fatal("missing name column")
+	}
+	before := name.W
+	edge := name.X + name.W - 2
+	y := name.Y + name.H/2
+	tt.Press(edge, y)
+	tt.Move(edge+42, y)
+	tt.Release(edge+42, y)
+	got := s.keyTable.Columns.Widths["name"]
+	if math.Abs(float64(got-(before+42))) > 1 {
+		t.Fatalf("stored name width = %.1f, want %.1f", got, before+42)
+	}
+	_, listRight, splitX := keyTableEdge(t, tt, s)
+	if gap := splitX - listRight; gap < 4 || gap > 12 {
+		t.Fatalf("gap after widening the name column = %.1f", gap)
+	}
+}
+
+func keyTableEdge(t *testing.T, tt *ui.Tester, s *uiState) (nameW, listRight, splitX float32) {
+	t.Helper()
+	name, ok := tt.Find(s.tr("col.name"))
+	title := "col.key_id"
+	if s.keyIDMode == keyIDModeFull {
+		title = "col.fingerprint"
+	}
+	id, okID := tt.Find(s.tr(title))
+	status, okStatus := tt.Find(s.tr("col.status"))
+	split, okSplit := keyTableSplitter(tt)
+	if !ok || !okID || !okStatus || !okSplit || status.W < 40 {
+		t.Fatalf("columns name=%v id=%v status=%v split=%v", name, id, status, split)
+	}
+	return id.X - name.X, status.X + status.W, split.X
+}
+
+func keyTableSplitter(tt *ui.Tester) (ui.Rect, bool) {
+	for _, el := range tt.AccessAll() {
+		if el.Role == ui.RoleSplitter {
+			return el.Bounds, true
+		}
+	}
+	return ui.Rect{}, false
+}
+
 func keyTableImageOrigin(t *testing.T, tt *ui.Tester, s *uiState) (int, int) {
 	t.Helper()
 	r, ok := tt.Find(s.tr("col.type"))

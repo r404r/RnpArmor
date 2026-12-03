@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"reflect"
 	"slices"
 	"time"
 
@@ -47,16 +49,16 @@ func keyGroupHasSecret(rows []keyTableRow, item keyTableRow) bool {
 }
 
 func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow, collapsed map[string]bool) {
-	// Measure the declared columns before the short-ID name flexes.
-	// A wide pane then keeps the original name width.
-	width, first, last := keyTableRowExtent(cols, s.keyTable.Columns)
-	// At larger text sizes, preserve the default name width and let the
-	// table scroll horizontally so short names still fit.
-	if s.keyIDMode == keyIDModeShort && c.Preferences().TextScale <= 1 {
-		cols[1].Width = 0
-	}
+	// Name / Email keeps a floor and shares whatever width the other
+	// columns leave, so the rows meet the split instead of stopping early.
+	// A width the user stored is that floor: it must not pin the column
+	// and open a gap when the split or the window grows. Short key IDs at
+	// the normal size may still shrink toward the declared minimum, which
+	// keeps the status outline inside the default 1120 DIP split.
+	saved, stripped := s.flexKeyNameColumn(c, cols)
+	_, first, last := keyTableRowExtent(cols, s.keyTable.Columns)
 	now := time.Now().UTC()
-	table := ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
+	ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
 		if row < 0 || row >= len(rows) {
 			return
 		}
@@ -71,13 +73,46 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 		cell.Children(func() {
 			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 		})
-	}).Grow(1).MinHeight(0)
-	// The native cells cover the complete table even when the split pane
-	// is wider than the columns. The split pane itself keeps its width.
-	// Full fingerprints stay capped only for My Keys, as before.
-	if s.keyIDMode == keyIDModeShort || s.keyFilter == keyFilterMine {
-		table.MaxWidth(width)
+	}).Grow(1).MinHeight(0).FillWidth()
+	// A resize during this build replaced the width map. Keep that.
+	// Otherwise put the stored name floor back for the next frame.
+	if stripped != nil && reflect.ValueOf(s.keyTable.Columns.Widths).Pointer() == reflect.ValueOf(stripped).Pointer() {
+		s.keyTable.Columns.Widths = saved
 	}
+}
+
+// flexKeyNameColumn makes the name column share leftover pane width.
+// saved is the width map before this frame, and stripped is the map the
+// table sees when the stored name width was removed. stripped is nil when
+// there was nothing to remove.
+func (s *uiState) flexKeyNameColumn(c *ui.Context, cols []ui.TableColumn) (saved, stripped map[string]float32) {
+	name := keyNameColumn(cols)
+	if name == nil {
+		return nil, nil
+	}
+	floor := name.MinWidth
+	if s.keyIDMode != keyIDModeShort || c.Preferences().TextScale > 1 {
+		floor = max(floor, name.Width)
+	}
+	saved = s.keyTable.Columns.Widths
+	if w, ok := saved[name.ID]; ok && w > 0 {
+		floor = w
+		stripped = maps.Clone(saved)
+		delete(stripped, name.ID)
+		s.keyTable.Columns.Widths = stripped
+	}
+	name.MinWidth = max(name.MinWidth, floor)
+	name.Width = 0
+	return saved, stripped
+}
+
+func keyNameColumn(cols []ui.TableColumn) *ui.TableColumn {
+	for i := range cols {
+		if cols[i].ID == "name" {
+			return &cols[i]
+		}
+	}
+	return nil
 }
 
 func keyTableRowExtent(cols []ui.TableColumn, layout ui.TableLayout) (width float32, first, last int) {
