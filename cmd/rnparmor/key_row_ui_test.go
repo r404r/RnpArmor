@@ -621,6 +621,37 @@ func dragHeaderEdge(tt *ui.Tester, header ui.Rect, dx float32) {
 	tt.Release(edge+dx, y)
 }
 
+func TestKeyTableFitsAfterShrinkingWindowAtRightSplitLimit(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		t.Run(string(lang), func(t *testing.T) {
+			s := secretKeyTableFixture(lang)
+			tt := ui.NewTester(s.view, 1380, 780)
+			split := requireKeyScrollBounds(t, tt, ui.RoleSplitter, "")
+			y := split.Y + split.H/2
+			tt.Press(split.X, y)
+			tt.Move(1370, y)
+			tt.Release(1370, y)
+			if s.keySplitPct < 95 {
+				t.Fatalf("split did not reach its right limit: %.1f%%", s.keySplitPct)
+			}
+			for _, width := range []int{1120, 820} {
+				tt.SetSize(width, 780)
+				nameW, right, splitX := keyTableEdge(t, tt, s)
+				if gap := splitX - right; gap < 6 || gap > 8 {
+					t.Errorf("%d DIP: space between the last column and split = %.1f, want the card inset", width, gap)
+				}
+				kind := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
+				table := requireKeyScrollBounds(t, tt, ui.RoleTable, "")
+				tt.Scroll(table.X+100, table.Y+70, 1000, 0)
+				after := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
+				if after != kind {
+					t.Errorf("%d DIP: a %.1f DIP name column forces horizontal scrolling: before %+v, after %+v", width, nameW, kind, after)
+				}
+			}
+		})
+	}
+}
+
 func keyTableEdge(t *testing.T, tt *ui.Tester, s *uiState) (nameW, listRight, splitX float32) {
 	t.Helper()
 	name, ok := tt.Find(s.tr("col.name"))

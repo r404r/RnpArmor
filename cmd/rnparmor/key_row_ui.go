@@ -132,17 +132,21 @@ func (s *uiState) sizeKeyNameColumn(c *ui.Context, cols []ui.TableColumn) (saved
 }
 
 // keyNameRoom is the width left for Name / Email inside the list card.
-// known is false when the pane cannot be measured. The split's first pane
-// is keySplitPct of the page after the one-DIP divider, and the card keeps
-// its border and padding inside that pane. The result is negative when the
-// other columns already fill the card, which is when the row scrolls.
+// known is false when the pane cannot be measured. The first pane takes
+// its share after the one-DIP divider, bounded by both panes' minima.
+// The result is negative when the other columns already fill the card.
 func keyNameRoom(c *ui.Context, cols []ui.TableColumn, widths map[string]float32, splitPct float32) (room float32, known bool) {
 	viewW, _ := c.Size()
 	splitW := viewW - 2*windowContentPadding
 	if splitW <= 1 || splitPct <= 0 {
 		return 0, false
 	}
-	pane := splitPct / 100 * (splitW - 1)
+	// MyGo SplitPercent keeps its stored ratio when a window resize
+	// reaches a pane's minimum, so use the displayed width rather than
+	// giving the table space that belongs to the detail pane.
+	shared := splitW - 1
+	minPane := c.Theme().Space(10)
+	pane := max(minPane, min(splitPct/100*shared, shared-minPane))
 	inner := pane - 2*(keyListPanePadding+1)
 	var others float32
 	for i := range cols {
