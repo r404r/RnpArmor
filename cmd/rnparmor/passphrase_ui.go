@@ -11,19 +11,27 @@ import (
 )
 
 const (
-	guideURLEN = "https://github.com/r404r/RnpArmor/blob/main/docs/USER_GUIDE.md#"
-	guideURLZH = "https://github.com/r404r/RnpArmor/blob/main/docs/USER_GUIDE.zh-CN.md#"
+	guideURLEN = "https://github.com/r404r/RnpArmor/blob/main/docs/USER_GUIDE.md"
+	guideURLZH = "https://github.com/r404r/RnpArmor/blob/main/docs/USER_GUIDE.zh-CN.md"
 )
 
-// pageGuideURL is the GitHub user-guide section for one page.
-// Japanese uses the English guide. anchor is the HTML id, with or without '#'.
+// pageGuideURL returns the GitHub guide URL for the whole guide or an HTML id.
+// Japanese uses the English guide.
 func pageGuideURL(lang Lang, anchor string) string {
 	anchor = strings.TrimPrefix(strings.TrimSpace(anchor), "#")
 	base := guideURLEN
 	if lang == LangZH {
 		base = guideURLZH
 	}
-	return base + anchor
+	if anchor == "" {
+		return base
+	}
+	return base + "#" + anchor
+}
+
+func (s *uiState) openUserGuide(anchor string) {
+	url := pageGuideURL(s.lang(), anchor)
+	go func() { _ = mygo.Shell.OpenExternal(url) }()
 }
 
 // pageHelpButton is the "?" for one user-guide anchor. Only Portable Keyring
@@ -31,8 +39,7 @@ func pageGuideURL(lang Lang, anchor string) string {
 func (s *uiState) pageHelpButton(c *ui.Context, anchor string) {
 	btn := rnpButton(c, "?").Tooltip(s.tr("tip.page_help"))
 	if btn.Clicked() {
-		url := pageGuideURL(LangByIndex(s.langIdx), anchor)
-		go func() { _ = mygo.Shell.OpenExternal(url) }()
+		s.openUserGuide(anchor)
 	}
 }
 

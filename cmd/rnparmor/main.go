@@ -760,6 +760,7 @@ func (s *uiState) menuTemplate() []*mygo.MenuItem {
 		{
 			Label: s.tr("menu.help"),
 			Submenu: []*mygo.MenuItem{
+				{Label: s.tr("menu.help.user_guide"), Click: func(*mygo.MenuItem, *mygo.Window) { s.openUserGuide("") }},
 				{Label: s.tr("menu.help.about"), Click: func(*mygo.MenuItem, *mygo.Window) { s.openAboutWindow() }},
 			},
 		},

@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Windows 10/11 portable & installer builds (`rnparmor.exe` + `rnp.dll`), macOS Apple Silicon (`arm64`) `.app`/`.dmg` bundles, and Linux (`amd64`) portable builds/tests.
 
-> **User Guide**: See [User Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md) for installation, checksum verification, step-by-step usage of all 5 workspaces, and troubleshooting.
+> Open **Help → User Guide** to read the guide in your default browser. The guide covers installation, checksum verification, all five workspaces, and troubleshooting. [English guide](docs/USER_GUIDE.md)
 >
 > License: **Apache License, Version 2.0** ([`LICENSE`](LICENSE)). Third-party notices and license texts are included in [`third_party/NOTICES.md`](third_party/NOTICES.md) and distributed bundles (`LICENSE` and `licenses/` on Windows and Linux; `RnpArmor.app/Contents/Resources/LICENSE` and `licenses/` on macOS).
 
@@ -408,6 +408,7 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 
 ## Repository Status Notes
 
+- `v0.1.11` adds **Help → User Guide** above **About**. The default browser opens the Chinese guide in the Chinese interface and the English guide in the English and Japanese interfaces. The Portable Keyring **?** still opens its own section. Independent Linux window testing covered all three languages. [PR #56](https://github.com/r404r/RnpArmor/pull/56)
 - `v0.1.10` lets you automatically match or explicitly select a private key in Text Studio and File Workbench. A message password is available when the message supports it. Decryption asks only for the private-key or subkey passphrase it needs. Truncated messages produce no plaintext, and file saves preserve existing targets. Independent Linux window testing covered both workspaces in all three languages, including cancellation. [PR #55](https://github.com/r404r/RnpArmor/pull/55)
 - `v0.1.9` keeps New Key, workspace selection, filters, and search visible while the key table and detail pane resize with the window and scroll independently. When space is tight, secondary commands move into **More actions**. Independent Linux window testing covered all three languages and the Japanese layout at 200% text size with high contrast. [PR #54](https://github.com/r404r/RnpArmor/pull/54)
 - `v0.1.8` makes the selected workspace tab and key filter easier to see. Subkey groups start expanded, have individual count and collapse controls, and temporarily expand to show search matches. Clearing search restores manual collapse choices. All three key filters now show gray rows for expired and revoked keys, pale purple rows for valid primary keys with subkeys, and selection outlines that preserve row colors. Public-only subkeys in secret-key groups keep their original background. With larger system text, key names stay on one line and the table can scroll sideways. [PR #52](https://github.com/r404r/RnpArmor/pull/52) · [PR #53](https://github.com/r404r/RnpArmor/pull/53)

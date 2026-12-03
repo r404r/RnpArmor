@@ -370,6 +370,9 @@ func (s *uiState) menuLanguage(m *ui.Menu) {
 }
 
 func (s *uiState) menuHelp(m *ui.Menu) {
+	if m.Item(s.tr("menu.help.user_guide")).Chosen() {
+		s.openUserGuide("")
+	}
 	if m.Item(s.tr("menu.help.about")).Chosen() {
 		s.openAboutWindow()
 	}

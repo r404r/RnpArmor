@@ -6,7 +6,7 @@
 
 RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux（`amd64`）便携构建与测试链路。
 
-> **用户指南**：安装部署、校验方法、五大工作区图文步骤与故障排查请见 [用户指南（`docs/USER_GUIDE.zh-CN.md`）](docs/USER_GUIDE.zh-CN.md)。
+> 选择**帮助 → 用户指南**，即可在默认浏览器中查看安装、校验、五大工作区的使用步骤和故障排查。 [简体中文指南](docs/USER_GUIDE.zh-CN.md)
 >
 > 许可证：**Apache License, Version 2.0**（[`LICENSE`](LICENSE)）。第三方声明与许可文本见 [`third_party/NOTICES.md`](third_party/NOTICES.md) 及各平台分发包（Windows 与 Linux 位于 `LICENSE` 与 `licenses/`，macOS 位于 `RnpArmor.app/Contents/Resources/LICENSE` 与 `licenses/`）。
 
@@ -399,6 +399,7 @@ Windows 依赖准备支持两条路径：
 
 ## 仓库状态说明
 
+- `v0.1.11` 在**帮助**菜单的**关于**上方添加**用户指南**。默认浏览器会打开指南正文，简中界面打开中文版，英文和日文界面打开英文版。便携钥匙圈的 **?** 仍会跳到该章节。Linux 独立实窗验收覆盖中、日、英三语。 [PR #56](https://github.com/r404r/RnpArmor/pull/56)
 - `v0.1.10` 在文本和文件工作区加入自动匹配与手动选择私钥，支持消息密码的密文可单独选择密码解密。仅在需要解锁主钥或子钥时询问口令。截断密文不输出明文，保存文件时保留已有目标。Linux 独立实窗覆盖两个工作区的三语操作和取消流程。 [PR #55](https://github.com/r404r/RnpArmor/pull/55)
 - `v0.1.9` 固定新建密钥、工作目录选择、筛选和搜索。密钥列表和详情随窗高调整，各自按需滚动。空间不足时，次要命令收进**更多操作**。Linux 独立实窗验收覆盖中、日、英三语，以及日文 200% 字号和高对比布局。 [PR #54](https://github.com/r404r/RnpArmor/pull/54)
 - `v0.1.8` 强化当前工作区页签和密钥筛选的选中态。子密钥组默认全部展开，各组显示数量并可单独收起。搜索命中子密钥时临时展开，清空后恢复手动折叠状态。三个筛选视图统一使用灰底标记失效密钥、浅紫底标记带子密钥的有效主密钥，选中时加描边并保留行底色。私钥组中没有私钥材料的公钥子密钥仍保留原底色。 放大系统文字时，密钥名称仍保持单行，表格可横向滚动。 [PR #52](https://github.com/r404r/RnpArmor/pull/52) · [PR #53](https://github.com/r404r/RnpArmor/pull/53)
