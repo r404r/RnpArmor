@@ -381,6 +381,10 @@ func (s *Session) verify(src, sigPath string) (VerifyResult, error) {
 }
 
 func (s *Session) ListKeys(ctx context.Context) ([]KeySummary, error) {
+	return s.listKeys(ctx, nil)
+}
+
+func (s *Session) listKeys(ctx context.Context, display map[string]KeyDisplayDetails) ([]KeySummary, error) {
 	out := make([]KeySummary, 0, 8)
 	err := s.Do(ctx, func(context.Context) error {
 		var it uintptr
@@ -407,7 +411,7 @@ func (s *Session) ListKeys(ctx context.Context) ([]KeySummary, error) {
 			if err != nil {
 				return err
 			}
-			sum, err := s.keySummaryFromHandle(key, true)
+			sum, err := s.readKeySummary(key, true, display)
 			bound.keyDestroy(key)
 			if err != nil {
 				return err
@@ -1288,6 +1292,10 @@ func (s *Session) locateKeyHandle(typ, id string) (uintptr, error) {
 }
 
 func (s *Session) keySummaryFromHandle(key uintptr, includeSubkeys bool) (KeySummary, error) {
+	return s.readKeySummary(key, includeSubkeys, nil)
+}
+
+func (s *Session) readKeySummary(key uintptr, includeSubkeys bool, display map[string]KeyDisplayDetails) (KeySummary, error) {
 	var out KeySummary
 	var p uintptr
 	if err := bound.check("key_get_fprint", bound.keyFprint(key, &p)); err != nil {
@@ -1386,12 +1394,17 @@ func (s *Session) keySummaryFromHandle(key uintptr, includeSubkeys bool) (KeySum
 				}
 				return out, err
 			}
-			sum, err := s.keySummaryFromHandle(sub, false)
+			sum, err := s.readKeySummary(sub, false, display)
 			bound.keyDestroy(sub)
 			if err != nil {
 				return out, err
 			}
 			out.Subkeys = append(out.Subkeys, sum)
+		}
+	}
+	if display != nil {
+		if _, seen := display[out.Fingerprint]; !seen {
+			display[out.Fingerprint] = readKeyDisplayDetails(key, out)
 		}
 	}
 	return out, nil

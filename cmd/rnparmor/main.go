@@ -42,6 +42,7 @@ type uiState struct {
 	showUnlockPass bool
 
 	keys           []rnp.KeySummary
+	keyDisplay     map[string]rnp.KeyDisplayDetails
 	selected       string
 	selectedSubkey string
 	collapsedKeys  map[string]bool
@@ -1201,6 +1202,7 @@ type actionResult struct {
 type actionOutcome struct {
 	res           actionResult
 	keys          []rnp.KeySummary
+	keyDisplay    map[string]rnp.KeyDisplayDetails
 	selected      string
 	haveKeys      bool
 	suspendBadges bool
@@ -1538,6 +1540,7 @@ func (s *uiState) applyResult(title string, out actionOutcome) {
 		s.badgesSuspended = false
 		kept := s.selected
 		s.keys = out.keys
+		s.keyDisplay = out.keyDisplay
 		if s.wsGen == out.wsGen {
 			s.mailKeys = out.keys
 		}
@@ -1836,13 +1839,11 @@ func performAction(in actionInput, fn sessionAction) actionOutcome {
 			fresh.Close()
 			out = finishKeyRefresh(res, ws, nil, "", in.selected, lerr)
 		} else {
-			keys, selected, kerr := refreshKeyList(fresh, ctx, in.selected)
+			out = refreshKeyList(fresh, ctx, res, ws, in.selected)
 			fresh.Close()
-			out = finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
 		}
 	} else {
-		keys, selected, kerr := refreshKeyList(sess, ctx, in.selected)
-		out = finishKeyRefresh(res, ws, keys, selected, in.selected, kerr)
+		out = refreshKeyList(sess, ctx, res, ws, in.selected)
 	}
 	if in.keepWritten && out.err != nil {
 		out.listErr = out.err
@@ -1904,6 +1905,7 @@ func (s *uiState) adoptWorkspace(dir string) bool {
 	if changed {
 		s.workspace = dir
 		s.keys = nil
+		s.keyDisplay = nil
 		s.mailKeys = nil
 		s.badgesSuspended = true
 		s.wsGen++
@@ -2299,22 +2301,20 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-func refreshKeyList(sess *rnp.Session, ctx context.Context, selected string) ([]rnp.KeySummary, string, error) {
-	keys, err := sess.ListKeys(ctx)
-	if err != nil {
-		return nil, selected, err
+func refreshKeyList(sess *rnp.Session, ctx context.Context, res actionResult, workspace, selected string) actionOutcome {
+	keys, display, err := sess.ListKeysForDisplay(ctx)
+	out := finishKeyRefresh(res, workspace, keys, selected, selected, err)
+	if !out.haveKeys {
+		return out
 	}
-	found := false
-	for i := range keys {
-		if keys[i].Fingerprint == selected {
-			found = true
-			break
+	out.keyDisplay = display
+	for _, key := range keys {
+		if key.Fingerprint == selected {
+			return out
 		}
 	}
-	if !found {
-		selected = defaultSelectedKey(keys)
-	}
-	return keys, selected, nil
+	out.selected = defaultSelectedKey(keys)
+	return out
 }
 
 // defaultSelectedKey prefers a primary secret key (CanCertify && HasSecret) so

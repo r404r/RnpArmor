@@ -88,12 +88,6 @@ func (s *uiState) buildKeyToolbar(c *ui.Context, row ui.Element, actions []keyTo
 func (s *uiState) viewKeys(c *ui.Context) keysLayout {
 	t := c.Theme()
 	s.ensureKeyTable()
-	if c.Preferences().TextScale > 1.25 {
-		// At larger text sizes, keep a line of the active font inside the
-		// table's fixed-height rows, including CJK glyphs and the outline.
-		_, line := c.MeasureText(0, ui.Span{Text: s.tr("badge.secret")})
-		s.keyTable.RowHeight = max(s.keyTable.RowHeight, float32(math.Ceil(float64(line)))+4)
-	}
 	var layout keysLayout
 	workspace := ui.Column(c).Gap(8).Grow(1).MinHeight(0)
 	if _, height := c.Size(); height*c.Zoom() < float32(s.keyWindowMinHeight) {
@@ -130,6 +124,12 @@ func (s *uiState) viewKeys(c *ui.Context) keysLayout {
 		collapsed := s.effectiveKeyFolds(primaries)
 		rows := buildKeyTableRows(primaries, collapsed)
 		s.bindKeyTable(rows, collapsed)
+		if c.Preferences().TextScale > 1.25 {
+			// At larger text sizes, keep a line of the active font inside the
+			// table's fixed-height rows, including CJK glyphs and the outline.
+			_, line := c.MeasureText(0, ui.Span{Text: s.tr("badge.secret")})
+			s.keyTable.RowHeight = max(s.keyTable.RowHeight, float32(math.Ceil(float64(line)))+4)
+		}
 		detailIdx := -1
 		for i := range primaries {
 			if s.selected != "" && primaries[i].Fingerprint == s.selected {
@@ -147,7 +147,7 @@ func (s *uiState) viewKeys(c *ui.Context) keysLayout {
 			{Title: s.tr("col.type"), ID: "type", Width: typeWidth, MinWidth: 100, Sortable: true},
 			{Title: s.tr("col.name"), ID: "name", Width: 170, MinWidth: 120, Sortable: true},
 			{Title: s.tr(titleKey), ID: "id", Width: idWidth, MinWidth: 120, Sortable: true},
-			{Title: s.tr("col.algorithm"), ID: "alg", Width: 110, MinWidth: 96, Sortable: true},
+			s.sizeKeyAlgorithmColumn(c, rows),
 			{Title: s.tr("col.status"), ID: "status", Width: statusWidth, MinWidth: 68, Sortable: true},
 		}
 		layout.pane = ui.SplitPercent(c, &s.keySplitPct, func() {
@@ -266,6 +266,9 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 	ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Padding(8).Gap(8).Children(func() {
 			ui.Text(c, k.PrimaryUID).Bold()
+			if d := s.keyDisplay[k.Fingerprint]; d.Curve != "" && d.EncryptionCurve != "" {
+				ui.Textf(c, "%s: %s + %s", s.tr("label.key_combination"), d.Curve, d.EncryptionCurve)
+			}
 			ui.Row(c).Gap(6).Children(func() {
 				if k.HasSecret {
 					ui.Badge(c, s.tr("badge.secret_public"))
@@ -296,7 +299,7 @@ func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
 				s.copyFingerprintText(grouped)
 			}
 			ui.Textf(c, "%s: %s", s.tr("label.key_id"), keyIDText(k.Fingerprint, k.KeyID, keyIDModeShort))
-			ui.Textf(c, "%s: %s", s.tr("col.algorithm"), k.Algorithm)
+			ui.Textf(c, "%s: %s", s.tr("col.algorithm"), s.keyAlgorithmText(k))
 			ui.Textf(c, "%s: %s", s.tr("label.created"), formatKeyDate(uint64(k.CreatedUnix), s.tr("label.never")))
 			ui.Textf(c, "%s: %s", s.tr("label.expires"), formatKeyDate(k.ExpiresUnix, s.tr("label.never")))
 

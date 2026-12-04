@@ -999,6 +999,11 @@ var i18nCatalog = map[string]map[Lang]string{
 		LangZH: "指纹",
 		LangJA: "フィンガープリント",
 	},
+	"label.key_combination": {
+		LangEN: "Key combination",
+		LangZH: "组合摘要",
+		LangJA: "鍵の組み合わせ",
+	},
 	"col.algorithm": {
 		LangEN: "Algorithm",
 		LangZH: "算法",

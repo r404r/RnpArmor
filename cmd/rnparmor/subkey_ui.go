@@ -722,7 +722,7 @@ func (s *uiState) viewSubkeyCard(c *ui.Context, parentHasSecret bool, sub rnp.Ke
 			}
 			ui.Badge(c, s.tr("badge."+keyStatusCode(sub, time.Now().UTC())))
 		})
-		ui.Textf(c, "%s   %s", sub.Algorithm, keyIDText(sub.Fingerprint, sub.KeyID, keyIDModeShort)).FontSize(12)
+		ui.Textf(c, "%s   %s", s.keyAlgorithmText(sub), keyIDText(sub.Fingerprint, sub.KeyID, keyIDModeShort)).FontSize(12)
 		ui.Textf(c, "%s: %s    %s: %s",
 			s.tr("label.created"), formatKeyDate(uint64(sub.CreatedUnix), s.tr("label.never")),
 			s.tr("label.expires"), formatKeyDate(sub.ExpiresUnix, s.tr("label.never")),

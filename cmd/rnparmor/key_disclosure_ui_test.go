@@ -69,7 +69,7 @@ func TestKeyDisclosureSearchRestoresSelection(t *testing.T) {
 	}
 	clickKeyControl(t, tt, child.KeyID)
 	if s.selected != aurora.Fingerprint || s.selectedSubkey != child.Fingerprint ||
-		!tt.HasText(child.Algorithm+"   "+child.KeyID) {
+		!tt.HasText("EdDSA   "+child.KeyID) {
 		t.Fatal("search selection did not identify the matching subkey and its inspector card")
 	}
 	setSearch("")
