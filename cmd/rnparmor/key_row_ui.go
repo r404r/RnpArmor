@@ -365,7 +365,7 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 	case 2:
 		keyTableLabel(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
 	case 3:
-		keyTableLabel(c, k.Algorithm)
+		ui.Text(c, s.keyAlgorithmText(k)).MinWidth(0)
 	default:
 		label := keyTableLabel(c, s.tr("badge."+status))
 		if style.invalid {

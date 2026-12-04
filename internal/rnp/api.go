@@ -104,6 +104,9 @@ type api struct {
 	keyFprint      func(key uintptr, fprint *uintptr) uint32
 	keyKeyID       func(key uintptr, keyid *uintptr) uint32
 	keyAlg         func(key uintptr, alg *uintptr) uint32
+	keyCurve       func(key uintptr, curve *uintptr) uint32
+	keyBits        func(key uintptr, bits *uint32) uint32
+	keyDefault     func(key uintptr, usage string, flags uint32, out *uintptr) uint32
 	keyPrimaryID   func(key uintptr, uid *uintptr) uint32
 	keyCreation    func(key uintptr, ts *uint32) uint32
 	keyExpiry      func(key uintptr, sec *uint32) uint32
@@ -264,6 +267,9 @@ func bind(handle uintptr) error {
 		reg(&bound.keyFprint, "rnp_key_get_fprint")
 		reg(&bound.keyKeyID, "rnp_key_get_keyid")
 		reg(&bound.keyAlg, "rnp_key_get_alg")
+		reg(&bound.keyCurve, "rnp_key_get_curve")
+		reg(&bound.keyBits, "rnp_key_get_bits")
+		reg(&bound.keyDefault, "rnp_key_get_default_key")
 		reg(&bound.keyPrimaryID, "rnp_key_get_primary_uid")
 		reg(&bound.keyCreation, "rnp_key_get_creation")
 		reg(&bound.keyExpiry, "rnp_key_get_expiration")
