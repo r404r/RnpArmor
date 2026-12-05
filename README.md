@@ -409,6 +409,7 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 
 ## Repository Status Notes
 
+- `v0.1.14` keeps the **Name / Email** width you set in the Keys table for the current session. Drag the right edge of the column header to narrow it to 120 logical pixels. Before the first manual adjustment, the column uses the available space, and the table continues to fill the pane. [PR #59](https://github.com/r404r/RnpArmor/pull/59)
 - `v0.1.13` shows the algorithm, curve, and bit count for primary keys and subkeys in the Keys list and details. The details show the primary curve and the curve of librnp's default encryption subkey when both are available. Long labels wrap to keep the status and selection outline visible at the default split. [PR #58](https://github.com/r404r/RnpArmor/pull/58)
 - `v0.1.12` keeps the Keys list against the divider as the pane grows and gives the extra width to **Name / Email**. Shrinking the window after moving the divider to its right limit keeps the selection outline visible when the columns fit. Independent Linux window testing covered all three languages and horizontal scrolling in narrow panes. [PR #57](https://github.com/r404r/RnpArmor/pull/57)
 - `v0.1.11` adds **Help → User Guide** above **About**. The default browser opens the Chinese guide in the Chinese interface and the English guide in the English and Japanese interfaces. The Portable Keyring **?** still opens its own section. Independent Linux window testing covered all three languages. [PR #56](https://github.com/r404r/RnpArmor/pull/56)
