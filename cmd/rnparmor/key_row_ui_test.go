@@ -455,8 +455,10 @@ func TestKeyTableFollowsSplitAfterNameResize(t *testing.T) {
 					s := secretKeyTableFixture(lang)
 					s.keyFilter = filter
 					s.keyIDMode = mode
-					// The recorded result of dragging the name header's right
-					// edge by 42 DIPs from the old 170 DIP column.
+					s.selected = s.keys[0].Fingerprint
+					if filter == keyFilterPublic {
+						s.selected = s.keys[4].Fingerprint
+					}
 					s.keyTable.Columns.Widths = map[string]float32{"name": 212}
 					tt := ui.NewTester(s.view, 1380, 780)
 					tt.SetPreferences(ui.Preferences{TextScale: scale})
@@ -468,20 +470,20 @@ func TestKeyTableFollowsSplitAfterNameResize(t *testing.T) {
 					tt.Press(split.X, y)
 					tt.Move(split.X+120, y)
 					tt.Release(split.X+120, y)
-					nameW, listRight, splitX := keyTableEdge(t, tt, s)
-					moved := splitX - split.X
-					gap := splitX - listRight
-					if moved < 100 {
+					nameW, statusRight, splitX := keyTableEdge(t, tt, s)
+					if moved := splitX - split.X; moved < 100 {
 						t.Errorf("%s mode %d filter %d scale %.2f split moved only %.1f", lang, mode, filter, scale, moved)
 					}
-					// Before the fix this gap stayed at 218.6 DIP for a short
-					// key ID and 36.6 DIP for a fingerprint, padding included.
-					if gap < 4 || gap > 12 {
-						t.Errorf("%s mode %d filter %d scale %.2f gap = %.1f after the split moved %.1f", lang, mode, filter, scale, gap, moved)
+					if math.Abs(float64(nameW-212)) > 1 {
+						t.Errorf("%s mode %d filter %d scale %.2f name width = %.1f, want 212", lang, mode, filter, scale, nameW)
 					}
-					if nameW < 212 {
-						t.Errorf("%s mode %d filter %d scale %.2f name width = %.1f, below the resized floor", lang, mode, filter, scale, nameW)
+					right := splitX - 7
+					// MyGo's 16-DIP column minimum leaves a small remainder
+					// when the chosen widths almost fill the pane on their own.
+					if right-statusRight < 16 {
+						right = statusRight
 					}
+					assertKeyOutlineReaches(t, tt, s, right)
 					if got := s.keyTable.Columns.Widths["name"]; got != 212 {
 						t.Errorf("%s mode %d filter %d scale %.2f stored name width = %.1f, want 212", lang, mode, filter, scale, got)
 					}
@@ -493,8 +495,8 @@ func TestKeyTableFollowsSplitAfterNameResize(t *testing.T) {
 
 func TestKeyTableOtherColumnDragKeepsStoredName(t *testing.T) {
 	// 1380 DIP, My Keys, short key IDs. The name column is already stored
-	// at 212 and shows wider, because the pane has room left. Dragging
-	// another header's right edge must record that column only.
+	// at 212 even when the pane has room left. Dragging another
+	// header's right edge must record that column only.
 	drag := func(t *testing.T, title string, dx float32) map[string]float32 {
 		t.Helper()
 		s := secretKeyTableFixture(LangEN)
@@ -520,7 +522,7 @@ func TestKeyTableOtherColumnDragKeepsStoredName(t *testing.T) {
 	t.Run("key id", func(t *testing.T) {
 		got := drag(t, "col.key_id", 24)
 		if got["name"] != 212 {
-			t.Fatalf("stored widths = %v, want name kept at 212, not the width on screen", got)
+			t.Fatalf("stored widths = %v, want name kept at 212", got)
 		}
 		if math.Abs(float64(got["id"]-174)) > 1 {
 			t.Fatalf("stored id width = %.1f, want 174", got["id"])
@@ -597,7 +599,7 @@ func TestKeyTableHeadingFitRecordsThatColumn(t *testing.T) {
 	})
 }
 
-func TestKeyTableNameResizeDragSetsFloor(t *testing.T) {
+func TestKeyTableNameResizeDragSetsWidth(t *testing.T) {
 	s := secretKeyTableFixture(LangEN)
 	s.keyFilter = keyFilterMine
 	tt := ui.NewTester(s.view, 1380, 780)
@@ -743,4 +745,57 @@ func secretKeyTableFixture(lang Lang) *uiState {
 		selected: revoked.Fingerprint, workspace: "/demo/RnpArmor", version: "0.18.1", statusKey: "status.ready",
 		keys: []rnp.KeySummary{studio, revoked, lone, old, public, harbor},
 	}
+}
+
+func TestWideKeyTableNameDragShrinksOnScreen(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
+		t.Run(string(lang), func(t *testing.T) {
+			s := secretKeyTableFixture(lang)
+			s.keyFilter, s.keySplitPct = keyFilterAll, 71
+			s.selected = s.keys[0].Fingerprint
+			tt := ui.NewTester(s.view, 1470, 820)
+			header := func(key string) ui.Rect {
+				return requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr(key))
+			}
+			original := header("col.name")
+			id := header("col.key_id")
+			dragHeaderEdge(tt, original, -100)
+			want := original.W - 100
+			if got := s.keyTable.Columns.Widths["name"]; math.Abs(float64(got-want)) > 1 {
+				t.Fatalf("drag saved %.1f, want %.1f", got, want)
+			}
+			tt.Frame()
+			if got := header("col.name").W; math.Abs(float64(got-want)) > 1 {
+				t.Fatalf("name shows %.1f after drag and redraw, want %.1f", got, want)
+			}
+			split, _ := keyTableSplitter(tt)
+			assertKeyOutlineReaches(t, tt, s, split.X-7)
+			if got := header("col.key_id").W; math.Abs(float64(got-id.W)) > 1 {
+				t.Fatalf("ID width changed to %.1f, want %.1f", got, id.W)
+			}
+			dragHeaderEdge(tt, header("col.name"), -want+60)
+			if got := header("col.name").W; math.Abs(float64(got-120)) > 1 {
+				t.Fatalf("name shows %.1f at its minimum, want 120", got)
+			}
+		})
+	}
+}
+
+func assertKeyOutlineReaches(t *testing.T, tt *ui.Tester, s *uiState, right float32) {
+	t.Helper()
+	if s.keySel < 0 {
+		t.Fatal("no selected row")
+	}
+	left, top := keyTableImageOrigin(t, tt, s)
+	rowMid := top + int((float32(s.keySel)+0.5)*s.keyTable.RowHeight)
+	frame, blue := tt.Image(), rgbaKeyColor(keyRowSelection)
+	if frame.RGBAAt(left+1, rowMid) != blue {
+		t.Fatal("selected row lost the left outline")
+	}
+	for x := int(right) - 4; x <= int(right); x++ {
+		if frame.RGBAAt(x, rowMid) == blue {
+			return
+		}
+	}
+	t.Fatalf("selected row outline does not reach %.1f, row %d, mode %d, filter %d", right, s.keySel, s.keyIDMode, s.keyFilter)
 }

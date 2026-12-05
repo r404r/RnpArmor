@@ -1,7 +1,6 @@
 package main
 
 import (
-	"maps"
 	"slices"
 	"time"
 
@@ -48,13 +47,13 @@ func keyGroupHasSecret(rows []keyTableRow, item keyTableRow) bool {
 }
 
 func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyTableRow, collapsed map[string]bool) {
-	// Name / Email takes the width the other columns leave, so the rows
-	// meet the split. A width the user stored is remembered and shown,
-	// and it still grows when the pane is wider. It is not handed to MyGo
-	// as the column's minimum: that clamp would refuse a later drag that
-	// records a narrower width.
-	saved := s.sizeKeyNameColumn(c, cols)
-	_, first, last := keyTableRowExtent(cols, s.keyTable.Columns)
+	cols = s.sizeKeyTableColumns(c, cols)
+	s.keyTable.HeaderCell = func(header ui.Element, col int) {
+		if cols[col].Fixed {
+			header.Role(ui.RoleNone)
+		}
+	}
+	first, last := keyTableOutlineColumns(cols, s.keyTable.Columns.Order)
 	now := time.Now().UTC()
 	ui.Table(c, &s.keyTable, cols, len(rows), func(row, col int) {
 		if row < 0 || row >= len(rows) {
@@ -72,63 +71,39 @@ func (s *uiState) viewKeyTable(c *ui.Context, cols []ui.TableColumn, rows []keyT
 			s.viewKeyTableCell(c, item, col, status, style, collapsed)
 		})
 	}).Grow(1).MinHeight(0).FillWidth()
-	// MyGo writes the width map while the headers are built, before the
-	// table lays out. A heading fit writes during that layout and must
-	// still see a remembered name width, so put it back before returning.
-	s.restoreKeyNameWidth(saved)
 }
 
-// sizeKeyNameColumn sets the name column's width for this frame.
-// saved is the width map as the user left it. When that map remembers a
-// name width, this frame's map has the name key removed so the width set
-// here is what the table shows, and a drag of another column cannot freeze
-// the on-screen width into the map.
-func (s *uiState) sizeKeyNameColumn(c *ui.Context, cols []ui.TableColumn) (saved map[string]float32) {
+// sizeKeyTableColumns lets Name / Email fill the pane until the user
+// chooses a width. Afterward, unoccupied space belongs to the row, so
+// the selected outline still reaches the divider.
+func (s *uiState) sizeKeyTableColumns(c *ui.Context, cols []ui.TableColumn) []ui.TableColumn {
 	name := keyNameColumn(cols)
 	if name == nil {
-		return nil
+		return cols
 	}
-	declaredMin := name.MinWidth
-	// Short key IDs at the normal size may use the declared minimum, so
-	// the status outline stays inside the default 1120 DIP split. A
-	// fingerprint, or larger text, keeps the declared width and scrolls.
-	floor := declaredMin
-	if s.keyIDMode != keyIDModeShort || c.Preferences().TextScale > 1 {
-		floor = max(declaredMin, name.Width)
-	}
-	saved = s.keyTable.Columns.Widths
-	stored, remembered := saved["name"]
-	remembered = remembered && stored > 0
-	room, known := keyNameRoom(c, cols, saved, s.keySplitPct)
+	widths := s.keyTable.Columns.Widths
+	room, known := keyNameRoom(c, cols, widths, s.keySplitPct)
 	if !known {
-		// Share whatever width is left. A stored width can only be a
-		// minimum here, because the pane itself was not measured.
-		name.Width = 0
-		name.MinWidth = floor
-		if remembered {
-			name.MinWidth = stored
+		return cols
+	}
+	if widths["name"] > 0 {
+		spare := room - keyColumnDIP(*name, widths)
+		// MyGo clamps a table column to at least 16 DIPs. A narrower
+		// gap stays inside the table instead of adding horizontal overflow.
+		if spare >= 16 {
+			cols = append(cols, ui.TableColumn{ID: "filler", Width: spare, Fixed: true})
 		}
-		return saved
+		return cols
 	}
-	// A stored width replaces the declared floor, including one the user
-	// dragged below that floor. Extra room still widens the column.
-	show := floor
-	if remembered {
-		show = stored
+
+	// Short IDs at normal size can use the minimum to show Status and
+	// the selection outline. Larger text and full fingerprints can scroll.
+	preferred := name.MinWidth
+	if s.keyIDMode != keyIDModeShort || c.Preferences().TextScale > 1 {
+		preferred = name.Width
 	}
-	if room > show {
-		show = room
-	}
-	name.Width = show
-	// The declared minimum is the only clamp. The width shown above is
-	// not a minimum that a later drag is forbidden to cross.
-	name.MinWidth = declaredMin
-	if remembered {
-		stripped := maps.Clone(saved)
-		delete(stripped, "name")
-		s.keyTable.Columns.Widths = stripped
-	}
-	return saved
+	name.Width = max(preferred, room)
+	return cols
 }
 
 // keyNameRoom is the width left for Name / Email inside the list card.
@@ -174,80 +149,6 @@ func keyColumnDIP(col ui.TableColumn, widths map[string]float32) float32 {
 	return max(w, col.MinWidth, 16)
 }
 
-// restoreKeyNameWidth keeps a remembered name width when this frame's map
-// changed for some other column. MyGo clones the map for every resize and,
-// before writing the dragged column, freezes each flexible column in front
-// of it at the width on screen. That freeze, and a map that simply dropped
-// the name key, are not the user resizing Name / Email. A change of the
-// name key alone is.
-func (s *uiState) restoreKeyNameWidth(saved map[string]float32) {
-	const nameID = "name"
-	remembered, keep := float32(0), false
-	before := saved
-	if w, ok := saved[nameID]; ok && w > 0 {
-		keep, remembered = true, w
-		before = maps.Clone(saved)
-		delete(before, nameID)
-	}
-	after := s.keyTable.Columns.Widths
-	nameChanged := keyWidthChanged(before, after, nameID)
-	otherChanged := keyOtherWidthsChanged(before, after, nameID)
-	if !keep {
-		// Nothing was stored. A flexible name frozen in front of another
-		// column's drag is still not a width the user chose.
-		if nameChanged && otherChanged {
-			merged := maps.Clone(after)
-			delete(merged, nameID)
-			s.keyTable.Columns.Widths = keyWidthsOrNil(merged)
-		}
-		return
-	}
-	if !nameChanged && !otherChanged {
-		s.keyTable.Columns.Widths = saved
-		return
-	}
-	if otherChanged {
-		merged := maps.Clone(after)
-		if merged == nil {
-			merged = map[string]float32{}
-		}
-		merged[nameID] = remembered
-		s.keyTable.Columns.Widths = merged
-	}
-}
-
-func keyWidthChanged(before, after map[string]float32, id string) bool {
-	bw, bok := before[id]
-	aw, aok := after[id]
-	if bok != aok {
-		return true
-	}
-	return bok && bw != aw
-}
-
-func keyOtherWidthsChanged(before, after map[string]float32, id string) bool {
-	seen := map[string]struct{}{}
-	for k := range before {
-		seen[k] = struct{}{}
-	}
-	for k := range after {
-		seen[k] = struct{}{}
-	}
-	for k := range seen {
-		if k != id && keyWidthChanged(before, after, k) {
-			return true
-		}
-	}
-	return false
-}
-
-func keyWidthsOrNil(widths map[string]float32) map[string]float32 {
-	if len(widths) == 0 {
-		return nil
-	}
-	return widths
-}
-
 func keyNameColumn(cols []ui.TableColumn) *ui.TableColumn {
 	for i := range cols {
 		if cols[i].ID == "name" {
@@ -257,19 +158,18 @@ func keyNameColumn(cols []ui.TableColumn) *ui.TableColumn {
 	return nil
 }
 
-func keyTableRowExtent(cols []ui.TableColumn, layout ui.TableLayout) (width float32, first, last int) {
-	// MyGo orders these movable columns by ID, followed by the remaining
-	// columns in their declared order. It clamps resized widths to minima.
-	firstRank, lastRank := len(layout.Order)+len(cols), -1
+func keyTableOutlineColumns(cols []ui.TableColumn, order []string) (first, last int) {
+	// MyGo orders the movable headers by ID and keeps the fixed
+	// filler in its declared position at the end.
+	firstRank, lastRank := len(order)+len(cols), -1
 	for i, col := range cols {
-		w := col.Width
-		if resized, ok := layout.Widths[col.ID]; ok {
-			w = resized
+		if col.Fixed {
+			lastRank, last = len(order)+len(cols), i
+			continue
 		}
-		width += max(w, col.MinWidth)
-		rank := slices.Index(layout.Order, col.ID)
+		rank := slices.Index(order, col.ID)
 		if rank == -1 {
-			rank = len(layout.Order) + i
+			rank = len(order) + i
 		}
 		if rank < firstRank {
 			firstRank, first = rank, i
@@ -278,7 +178,7 @@ func keyTableRowExtent(cols []ui.TableColumn, layout ui.TableLayout) (width floa
 			lastRank, last = rank, i
 		}
 	}
-	return width, first, last
+	return first, last
 }
 
 func keyTablePaintedCell(c *ui.Context, style keyRowAppearance, first, last, typeCol bool) ui.Element {
@@ -366,7 +266,7 @@ func (s *uiState) viewKeyTableCell(c *ui.Context, item keyTableRow, col int, sta
 		keyTableLabel(c, keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
 	case 3:
 		ui.Text(c, s.keyAlgorithmText(k)).MinWidth(0)
-	default:
+	case 4:
 		label := keyTableLabel(c, s.tr("badge."+status))
 		if style.invalid {
 			label.Bold()
