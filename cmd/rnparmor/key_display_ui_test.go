@@ -78,8 +78,12 @@ func TestKeyAlgorithmWrapPreservesDefaultSplit(t *testing.T) {
 			}
 			label, ok := tt.Find("ECDH · Curve25519 · 255")
 			status, _ := tt.Find(s.tr("col.status"))
+			badge, _ := tt.Find(s.tr("badge.secret"))
 			if !ok || label.X+label.W > status.X || label.H > s.keyTable.RowHeight {
 				t.Fatalf("subkey algorithm label %+v does not fit before status %+v", label, status)
+			}
+			if badge.H <= 0 || label.H <= badge.H+1 {
+				t.Fatalf("algorithm text stayed on one line: label %+v badge %+v", label, badge)
 			}
 			typeHead := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
 			table := requireKeyScrollBounds(t, tt, ui.RoleTable, "")

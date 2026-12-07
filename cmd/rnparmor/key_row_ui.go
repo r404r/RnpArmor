@@ -431,7 +431,10 @@ func (s *uiState) viewKeyTableCell(item keyTableRow, col int, status string, sty
 	case 2:
 		keyTableLabel(keyIDText(k.Fingerprint, k.KeyID, s.keyIDMode))
 	case 3:
-		ui.Text(s.keyAlgorithmText(k)).Style(mygostyle.MinWidth(0))
+		// The table cell is NoWrap when the row has a fixed height. Set the
+		// opposite on this text so a narrow algorithm column wraps inside
+		// the width it was given instead of clipping the curve and size.
+		ui.Text(s.keyAlgorithmText(k)).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinWidth(0), mygostyle.NoWrap(false))
 	case 4:
 		label := keyTableLabel(s.tr("badge." + status))
 		if style.invalid {
