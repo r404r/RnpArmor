@@ -222,7 +222,7 @@ fi
 
 search_window() {
   local pid="$1"
-  xdotool search --onlyvisible --all --pid "$pid" --name '^RnpArmor$' --limit 1 2>/dev/null
+  xdotool search --onlyvisible --all --pid "$pid" --limit 1 --name '^RnpArmor$'
 }
 
 png_metrics() {
