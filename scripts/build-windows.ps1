@@ -922,7 +922,7 @@ function Build-Package {
     $env:GOARCH = "amd64"
     # package_stage is the Windows package entry (-Stage package).
     # It builds pinned MyGo v1.0.0-beta.4 plus third_party/patches/mygo-v1.0.0-beta.4-*.patch.
-    # The v0.10.0 hover patch is historical and is not applied. The module cache is not modified.
+    # The v0.10.0 hover patch is historical and is not applied. A missing pin is downloaded and checked; the module cache is not patched.
     & (Join-Path $root "scripts\prepare-mygo.ps1")
     $modfile = Join-Path $root "out\go.mod"
     if ($env:GOFLAGS) { $env:GOFLAGS = "$env:GOFLAGS -modfile=$modfile" } else { $env:GOFLAGS = "-modfile=$modfile" }

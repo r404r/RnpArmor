@@ -321,7 +321,7 @@ package_stage() {
   mkdir -p "$work"
   # package_stage is the macOS package entry (--stage package).
   # It builds pinned MyGo v1.0.0-beta.4 plus third_party/patches/mygo-v1.0.0-beta.4-*.patch.
-  # The v0.10.0 hover patches are historical and are not applied. The module cache is not modified.
+  # The v0.10.0 hover patches are historical and are not applied. A missing pin is downloaded and checked; the module cache is not patched.
   bash "$root/scripts/prepare-mygo.sh"
   export GOFLAGS="${GOFLAGS:-} -modfile=${root}/out/go.mod"
   [[ $(go list -m -f '{{.Version}}' github.com/egoist/mygo) == v1.0.0-beta.4 ]]

@@ -93,7 +93,7 @@
 - **方案**：保留签名覆盖的 MIME 字节，MSG 通过 CFB/MAPI 提取可无损取得的内容。密码学沿用固定 librnp，附件明文只在用户主动保存或完成外部拖放时写出。参见[实现方案](openpgp-mail-v4-design.md)。
 - **验收**：按原版样本 README 的预期运行 8 封邮件，补充异常与跨平台交互用例，逐条记录 v4 全部 14 项的预期、实际和结果。
 - v0.1.4 / MyGo v0.10.0 已在 X11 的 Thunar 和 Wayland 的 Dolphin 实测附件拖出，以及同名冲突和取消。Wayland 拖入及撤离已有原生事件证据。这些记录不属于 MyGo v1.0.0-beta.4。 [原生交付说明](openpgp-mail-native-delivery.md)
-- **GTK 4 拖出与悬停**：固定 MyGo `v1.0.0-beta.4`，正式构建用 `scripts/prepare-mygo.sh` / `scripts/prepare-mygo.ps1` 在构建目录套用 `third_party/patches/mygo-v1.0.0-beta.4-*.patch`，不改模块缓存。v0.10.0 补丁只保留为该旧版的历史记录。补丁修掉 Linux 首次布局在空 `asked` 上的崩溃，并提供 `OnFileDragPaths`、Linux 逐次读取和起拖后的 `GdkDrag`。X11 直接保存在预检时回 `F` 且不写明文，COPY（GTK 4 的值为 1）放下并核对本地 URI 后才独占创建，关闭后回 `S`，同一次会话的重复请求不写第二次。Wayland 仍用会话总线、随机路径、单次调用和 45 秒期限；对象路径在原生 COPY 之前保持为空。四端悬停只按名称判断单个 `.eml`/`.msg`。
+- **GTK 4 拖出与悬停**：固定 MyGo `v1.0.0-beta.4`，正式构建用 `scripts/prepare-mygo.sh` / `scripts/prepare-mygo.ps1` 在构建目录套用 `third_party/patches/mygo-v1.0.0-beta.4-*.patch`。缓存缺少该版本时先下载官方包并核对提交与 `go.sum`，补丁不写入模块缓存。v0.10.0 补丁只保留为该旧版的历史记录。补丁修掉 Linux 首次布局在空 `asked` 上的崩溃，并提供 `OnFileDragPaths`、Linux 逐次读取和起拖后的 `GdkDrag`。X11 直接保存在预检时回 `F` 且不写明文，COPY（GTK 4 的值为 1）放下并核对本地 URI 后才独占创建，关闭后回 `S`，同一次会话的重复请求不写第二次。Wayland 仍用会话总线、随机路径、单次调用和 45 秒期限；对象路径在原生 COPY 之前保持为空。四端悬停只按名称判断单个 `.eml`/`.msg`。
 - **已测**：`TestMailDropHoverNames`（未知、单个邮件、错误后缀、多个文件、撤离，放下后重新校验）、`TestMailXDSPreflightWritesNothing`（预检不写、重复请求不写、同名路径拒绝）、`TestMailNativeExactDestinationRejectsNameCollision`（同名不覆盖）、`TestKeyTableWidthCommitsOnRelease`（拖动中表头宽度变，`Columns.Widths` 要等松开才写入）。macOS 与 Windows 的 `package_stage` 仍断言 MyGo `v1.0.0-beta.4`，并套用上述 beta.4 补丁。
 - **未测**：这一版的真实 Thunar、Dolphin、Explorer、Finder 窗口。v0.1.4 / MyGo v0.10.0 的实窗记录不能当成这一版的拖放验收。Windows 与 macOS 在本机只做交叉编译，没有运行。
 
