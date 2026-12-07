@@ -385,19 +385,31 @@ func (s *uiState) viewMailDialogs() {
 	if m.warnOpen {
 		open := s.bindBool(&m.warnOpen)
 		ui.Watch(func() bool { return open.Get() }, func(v, prev bool) {
+			// Escape closes the alert without a button. Continue sets
+			// warnAccepted before this watch can see the close, so this
+			// branch is only the cancel path. The attachment rows were
+			// built while the alert was open and must be built again.
 			if prev && !v && !s.mail.warnAccepted {
 				s.mail.afterWarning = nil
+				s.mail.warnOpen = false
+				s.bumpUI()
 			}
 		})
 		ui.AlertDialog(open, s.mailText("plaintext"), s.mailText("plaintext_warning"),
-			ui.AlertButton{Label: s.tr("btn.cancel"), OnClick: func() { m.afterWarning = nil }},
+			ui.AlertButton{Label: s.tr("btn.cancel"), OnClick: func() {
+				m.afterWarning = nil
+				m.warnOpen = false
+				s.bumpUI()
+			}},
 			ui.AlertButton{Label: s.mailText("continue"), OnClick: func() {
 				m.warnAccepted = true
+				m.warnOpen = false
 				after := m.afterWarning
 				m.afterWarning = nil
 				if after != nil {
 					after()
 				}
+				s.bumpUI()
 			}},
 		)
 		return
