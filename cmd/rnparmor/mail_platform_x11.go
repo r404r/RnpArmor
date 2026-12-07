@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -38,16 +39,16 @@ func gtkMajorLoaded(major int) bool {
 // X11 and publishes the KIO directory promise on Wayland. It binds the
 // GTK 4 library MyGo already loaded and does not open an older GTK.
 type mailGTK struct {
-	window     uintptr
-	lib        uintptr
-	dpy        uintptr
-	xdsAtom    uintptr
-	selAtom    uintptr
-	textAtom   uintptr
-	hookSignal uint32
-	hookID     uintptr
-	active     *mailGTKDrag
-	kio        *mailKIO
+	window        uintptr
+	lib           uintptr
+	dpy           uintptr
+	xdsAtom       uintptr
+	selAtom       uintptr
+	textAtom      uintptr
+	display       uintptr
+	xeventHandler uintptr
+	active        *mailGTKDrag
+	kio           *mailKIO
 
 	dragSurface    func(uintptr) uintptr
 	surfaceXID     func(uintptr) uintptr
@@ -57,8 +58,6 @@ type mailGTK struct {
 	unref          func(uintptr)
 	connectSignal  func(uintptr, string, uintptr, uintptr, uintptr, uint32) uintptr
 	disconnect     func(uintptr, uintptr)
-	removeHook     func(uint32, uintptr)
-	stopEmission   func(instance uintptr, signal, detail uint32)
 	change         func(dpy, win, prop, typ uintptr, format, mode int32, data *byte, n int32) int32
 	getProperty    func(dpy, win, prop uintptr, off, length int64, del int32, req uintptr, actual *uintptr, format *int32, nitems, after *uintptr, data **byte) int32
 	deleteProp     func(dpy, win, prop uintptr) int32
@@ -91,12 +90,15 @@ type mailGTKDrag struct {
 const (
 	xdsIdle = iota
 	xdsWriting
-	xdsDone
+	xdsCommitted
+	xdsAborted
 )
 
-// mailXDSDelivery is the one write belonging to this drag. A later request
-// replays its reply only when the owner, target, and path are the same.
+// mailXDSDelivery is the one write belonging to this drag. Commit and
+// cancel share this state. A committed delivery stays S for the same
+// target; a later cancel does not turn that file into a failure.
 type mailXDSDelivery struct {
+	mu     sync.Mutex
 	owner  uintptr
 	target uint64
 	path   string
@@ -104,10 +106,55 @@ type mailXDSDelivery struct {
 	phase  int
 }
 
-// mailXDSRequest is a copy of the selection fields. The hook must not keep
-// the X event after it returns.
+// mailXDSRequest is a copy of the selection fields. The handler must not
+// keep the X event after it returns. owner is the SelectionRequest owner.
 type mailXDSRequest struct {
-	requestor, selection, target, property, when uint64
+	owner, requestor, selection, target, property, when uint64
+}
+
+// mailXDSAdvance is the only receipt transition. kind is 'R' for a
+// selection request, 'C' for the write finishing, or 'X' for cancel.
+// A zero reply means the caller must not answer yet. cleanup is set only
+// when this attempt created a complete file and cancel won before commit.
+func mailXDSAdvance(phase int, prior byte, kind byte, accepted, same, commitOK bool) (next int, reply byte, write, cleanup bool) {
+	switch kind {
+	case 'C':
+		if phase == xdsCommitted {
+			return phase, 0, false, false
+		}
+		if phase == xdsAborted {
+			return phase, 0, false, commitOK
+		}
+		if !commitOK {
+			return xdsAborted, 'F', false, false
+		}
+		return xdsCommitted, 'S', false, false
+	case 'X':
+		if phase == xdsCommitted || phase == xdsAborted {
+			return phase, 0, false, false
+		}
+		return xdsAborted, 'F', false, false
+	default:
+		switch phase {
+		case xdsCommitted:
+			if same {
+				return phase, 'S', false, false
+			}
+			return phase, 'F', false, false
+		case xdsAborted:
+			return phase, 'F', false, false
+		case xdsWriting:
+			if !accepted || !same {
+				return phase, 'F', false, false
+			}
+			return phase, 0, false, false
+		default:
+			if !accepted {
+				return phase, 'F', false, false
+			}
+			return xdsWriting, 0, true, false
+		}
+	}
 }
 
 // mailXDSPlan is one SelectionRequest against the delivery already bound
@@ -115,26 +162,8 @@ type mailXDSRequest struct {
 // that delivery. A different request never starts a second write. A zero
 // reply means the write is still running and the caller must not answer yet.
 func mailXDSPlan(accepted bool, phase int, same bool, prior byte) (reply byte, write bool) {
-	if !accepted {
-		return 'F', false
-	}
-	switch phase {
-	case xdsWriting:
-		if same {
-			return 0, false
-		}
-		return 'F', false
-	case xdsDone:
-		if same {
-			if prior == 0 {
-				prior = 'S'
-			}
-			return prior, false
-		}
-		return 'F', false
-	default:
-		return 0, true
-	}
+	_, reply, write, _ = mailXDSAdvance(phase, prior, 'R', accepted, same, false)
+	return reply, write
 }
 
 // mailXDSDecide is the X Direct Save gate. A preflight (the drop has not
@@ -143,7 +172,10 @@ func mailXDSPlan(accepted bool, phase int, same bool, prior byte) (reply byte, w
 func mailXDSDecide(accepted, wrote bool, prior byte) (reply byte, write bool) {
 	phase := xdsIdle
 	if wrote {
-		phase = xdsDone
+		phase = xdsCommitted
+		if prior == 'F' {
+			phase = xdsAborted
+		}
 	}
 	return mailXDSPlan(accepted, phase, true, prior)
 }
@@ -160,16 +192,11 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 	var displayDefault func() uintptr
 	var x11Type, waylandType func() uintptr
 	var isType func(uintptr, uintptr) int32
-	var signalLookup func(string, uintptr) uint32
-	var addHook mailAddSignalHook
 	bindings := []mailGTKBinding{
 		{&displayDefault, "gdk_display_get_default"},
 		{&x11Type, "gdk_x11_display_get_type"},
 		{&waylandType, "gdk_wayland_display_get_type"},
 		{&isType, "g_type_check_instance_is_a"},
-		{&signalLookup, "g_signal_lookup"},
-		{&addHook, "g_signal_add_emission_hook"},
-		{&x.removeHook, "g_signal_remove_emission_hook"},
 		{&x.connectSignal, "g_signal_connect_data"},
 		{&x.disconnect, "g_signal_handler_disconnect"},
 		{&x.ref, "g_object_ref"},
@@ -178,7 +205,6 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 		{&x.surfaceXID, "gdk_x11_surface_get_xid"},
 		{&x.xdisplay, "gdk_x11_display_get_xdisplay"},
 		{&x.selectedAction, "gdk_drag_get_selected_action"},
-		{&x.stopEmission, "g_signal_stop_emission"},
 	}
 	if !bindMailGTK(lib, bindings) {
 		purego.Dlclose(lib)
@@ -189,38 +215,33 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 		purego.Dlclose(lib)
 		return nil
 	}
+	x.display = display
+	// A normal handler installed before gdk_drag_begin runs ahead of GDK's
+	// own handler. Returning true stops that handler. An emission hook
+	// cannot stop the signal, so GDK would answer the same request with
+	// failure after us.
+	x.onXEvent = purego.NewCallback(func(got uintptr, ev uintptr, _ uintptr) int32 {
+		if ev == 0 || got != x.display {
+			return 0
+		}
+		switch mailCField[int32](ev, 0) {
+		case 30: // SelectionRequest
+			if x.serveXDS(ev) {
+				return 1
+			}
+		case 29: // SelectionClear. Return false so GDK still handles it.
+			x.noteSelectionClear(ev)
+		}
+		return 0
+	})
 	switch {
 	case isType(display, x11Type()) != 0:
 		if !x.bindX11(lib, display) {
 			purego.Dlclose(lib)
 			return nil
 		}
-		class := mailCField[uintptr](display, 0)
-		gtype := mailCField[uintptr](class, 0)
-		x.hookSignal = signalLookup("xevent", gtype)
-		if x.hookSignal == 0 {
-			purego.Dlclose(lib)
-			return nil
-		}
-		x.onXEvent = purego.NewCallback(func(ihint uintptr, n uint32, params uintptr, _ uintptr) int32 {
-			if n >= 2 && params != 0 {
-				ev := mailCField[uintptr](params, 32)
-				if ev != 0 {
-					switch mailCField[int32](ev, 0) {
-					case 30: // SelectionRequest
-						if x.serveXDS(ev) {
-							instance := mailCField[uintptr](params, 8)
-							x.stopEmission(instance, mailCField[uint32](ihint, 0), mailCField[uint32](ihint, 4))
-						}
-					case 29: // SelectionClear. GTK still handles this one.
-						x.noteSelectionClear(ev)
-					}
-				}
-			}
-			return 1
-		})
-		x.hookID = addHook(x.hookSignal, 0, x.onXEvent, 0, 0)
-		if x.hookID == 0 {
+		x.xeventHandler = x.connectSignal(display, "xevent", x.onXEvent, 0, 0, 0)
+		if x.xeventHandler == 0 {
 			purego.Dlclose(lib)
 			return nil
 		}
@@ -248,9 +269,9 @@ func newMailPlatform(w *mygo.Window) mailPlatform {
 		if x.kio != nil {
 			x.kio.close()
 		}
-		if x.hookID != 0 {
-			x.removeHook(x.hookSignal, x.hookID)
-			x.hookID = 0
+		if x.xeventHandler != 0 && x.display != 0 && x.disconnect != nil {
+			x.disconnect(x.display, x.xeventHandler)
+			x.xeventHandler = 0
 		}
 		if x.lib != 0 {
 			purego.Dlclose(x.lib)
@@ -396,13 +417,14 @@ func (x *mailGTK) serveXDS(ev uintptr) bool {
 		return false
 	}
 	req := mailXDSRequest{
+		owner:     mailCField[uint64](ev, 32),
 		requestor: mailCField[uint64](ev, 40),
 		selection: mailCField[uint64](ev, 48),
 		target:    mailCField[uint64](ev, 56),
 		property:  mailCField[uint64](ev, 64),
 		when:      mailCField[uint64](ev, 72),
 	}
-	if req.selection != uint64(x.selAtom) || req.target != uint64(x.xdsAtom) {
+	if req.owner != uint64(d.xid) || req.selection != uint64(x.selAtom) || req.target != uint64(x.xdsAtom) {
 		return false
 	}
 	if x.selectionOwner(x.dpy, x.selAtom) != d.xid {
@@ -411,19 +433,10 @@ func (x *mailGTK) serveXDS(ev uintptr) bool {
 	if req.property == 0 {
 		req.property = req.target
 	}
-	path := ""
-	accepted := d.accepted && !d.canceled && d.ctx.Err() == nil
-	if accepted {
-		path = x.destination(d)
-	}
-	if !accepted || path == "" {
-		x.replyCopied(req, 'F')
-		return true
-	}
-	same := d.delivery.phase != xdsIdle && d.delivery.owner == d.xid && d.delivery.target == req.target && d.delivery.path == path
-	reply, write := mailXDSPlan(true, d.delivery.phase, same, d.delivery.reply)
+	path := x.destination(d)
+	dropAccepted := d.accepted && d.ctx != nil && d.ctx.Err() == nil
+	reply, write := d.noteRequest(d.xid, req.target, path, dropAccepted)
 	if write {
-		d.delivery = mailXDSDelivery{owner: d.xid, target: req.target, path: path, phase: xdsWriting}
 		d.pending = append(d.pending[:0], req)
 		d.replied = false
 		x.startWrite(d)
@@ -437,38 +450,90 @@ func (x *mailGTK) serveXDS(ev uintptr) bool {
 	return true
 }
 
+// noteRequest applies one selection request. A committed delivery replays
+// S for the same target even after the drag context has been canceled.
+func (d *mailGTKDrag) noteRequest(owner uintptr, target uint64, path string, dropAccepted bool) (reply byte, write bool) {
+	d.delivery.mu.Lock()
+	defer d.delivery.mu.Unlock()
+	same := d.delivery.phase != xdsIdle && d.delivery.owner == owner && d.delivery.target == target && path != "" && d.delivery.path == path
+	accepted := dropAccepted && !d.canceled && path != ""
+	next, reply, write, _ := mailXDSAdvance(d.delivery.phase, d.delivery.reply, 'R', accepted, same, false)
+	d.delivery.phase = next
+	if reply != 0 {
+		d.delivery.reply = reply
+	}
+	if write {
+		d.delivery.owner = owner
+		d.delivery.target = target
+		d.delivery.path = path
+		d.delivery.reply = 0
+	}
+	return reply, write
+}
+
+// noteCommit records the finished write. Cancel that already won asks the
+// caller to remove the file this attempt created. A successful commit stays
+// S for a later cancel.
+func (d *mailGTKDrag) noteCommit(err error) (reply byte, cleanup bool, path string) {
+	d.delivery.mu.Lock()
+	defer d.delivery.mu.Unlock()
+	next, reply, _, cleanup := mailXDSAdvance(d.delivery.phase, d.delivery.reply, 'C', true, true, err == nil)
+	d.delivery.phase = next
+	if reply != 0 {
+		d.delivery.reply = reply
+	}
+	if cleanup {
+		path = d.delivery.path
+	}
+	return reply, cleanup, path
+}
+
+// noteCancel fails a delivery that has not been committed and leaves a
+// committed delivery at S. It does not delete a path: the write removes a
+// partial file, and noteCommit removes a complete file only when cancel won.
+func (d *mailGTKDrag) noteCancel() (reply byte) {
+	d.delivery.mu.Lock()
+	defer d.delivery.mu.Unlock()
+	d.canceled = true
+	next, reply, _, _ := mailXDSAdvance(d.delivery.phase, d.delivery.reply, 'X', true, true, false)
+	d.delivery.phase = next
+	if reply != 0 {
+		d.delivery.reply = reply
+	}
+	return reply
+}
+
+func (d *mailGTKDrag) deliveryPhase() int {
+	d.delivery.mu.Lock()
+	defer d.delivery.mu.Unlock()
+	return d.delivery.phase
+}
+
 func (x *mailGTK) startWrite(d *mailGTKDrag) {
 	promise := d.promise
+	d.delivery.mu.Lock()
 	path := d.delivery.path
+	d.delivery.mu.Unlock()
 	if promise == nil || promise.set == nil || !promise.set.beginWrite() {
-		d.delivery.phase = xdsDone
-		d.delivery.reply = 'F'
+		d.noteCommit(errors.New("mail drag write did not start"))
 		x.flushReply(d)
 		return
 	}
 	go func() {
 		err := promise.writeAtExactDrop(d.ctx, path)
+		reply, cleanup, cleanPath := d.noteCommit(err)
+		if cleanup && cleanPath != "" {
+			_ = os.Remove(cleanPath)
+		}
 		promise.Release()
 		promise.set.writes.Done()
-		mygo.RunOnMain(func() { x.completeWrite(d, err) })
+		mygo.RunOnMain(func() { x.completeWrite(d, err, reply) })
 	}()
 }
 
-func (x *mailGTK) completeWrite(d *mailGTKDrag, err error) {
-	if d.delivery.phase != xdsWriting {
-		return
-	}
-	reply := byte('F')
-	if err == nil && !d.canceled && d.ctx.Err() == nil {
-		reply = 'S'
-	}
-	d.delivery.phase = xdsDone
-	d.delivery.reply = reply
+func (x *mailGTK) completeWrite(d *mailGTKDrag, err error, reply byte) {
 	x.flushReply(d)
-	if d.cancel != nil {
-		d.cancel()
-	}
-	if reply == 'F' && err != nil && !errors.Is(err, context.Canceled) && !d.canceled && d.report != nil {
+	if reply == 'F' && err != nil && !errors.Is(err, context.Canceled) && d.report != nil {
 		msg := "drag_failed"
 		if errors.Is(err, os.ErrExist) {
 			msg = "drag_collision"
@@ -481,7 +546,9 @@ func (x *mailGTK) flushReply(d *mailGTKDrag) {
 	if d.replied {
 		return
 	}
+	d.delivery.mu.Lock()
 	reply := d.delivery.reply
+	d.delivery.mu.Unlock()
 	if reply == 0 {
 		reply = 'F'
 	}
@@ -501,8 +568,8 @@ func (x *mailGTK) replyCopied(req mailXDSRequest, reply byte) {
 }
 
 // noteSelectionClear cancels this drag when GTK loses XdndSelection.
-// The event itself is left for GTK. A reply that has not been sent yet
-// becomes F, including a write that finishes afterwards.
+// The event itself is left for GTK. A delivery that already committed
+// stays S; only a write that has not committed is answered F.
 func (x *mailGTK) noteSelectionClear(ev uintptr) {
 	d := x.active
 	if d == nil || d.xid == 0 {
@@ -515,16 +582,11 @@ func (x *mailGTK) noteSelectionClear(ev uintptr) {
 }
 
 func (x *mailGTK) cancelDrag(d *mailGTKDrag) {
-	if d.canceled {
-		return
-	}
-	d.canceled = true
+	reply := d.noteCancel()
 	if d.cancel != nil {
 		d.cancel()
 	}
-	if d.delivery.phase != xdsIdle {
-		d.delivery.phase = xdsDone
-		d.delivery.reply = 'F'
+	if reply != 0 {
 		x.flushReply(d)
 	}
 }
@@ -617,8 +679,10 @@ func (x *mailGTK) finish(result transfer.Result) {
 		return
 	}
 	x.active = nil
-	writing := d.delivery.phase == xdsWriting
-	failed := result.Canceled || result.Err != nil || result.Operation != transfer.Copy
+	phase := d.deliveryPhase()
+	writing := phase == xdsWriting
+	// A file that already committed must keep its success reply.
+	failed := phase != xdsCommitted && (result.Canceled || result.Err != nil || result.Operation != transfer.Copy)
 	if failed {
 		x.cancelDrag(d)
 	}
