@@ -8,40 +8,71 @@ import (
 	"testing"
 )
 
-func TestMailGTK3BridgeRefusesMyGo1Window(t *testing.T) {
+func TestMailGTK4BridgeDoesNotOpenGTK3(t *testing.T) {
 	if mygoLinuxGTKMajor != 4 {
 		t.Fatalf("MyGo v1.0.0-beta.4 Linux handle is GTK 4, got major %d", mygoLinuxGTKMajor)
-	}
-	if mailGTK3BridgeAllowed(mygoLinuxGTKMajor) || mailGTK3BridgeAllowed(0) {
-		t.Fatal("a GTK 4 window, or an unknown toolkit, must not take the GTK 3 drag-out bridge")
-	}
-	if !mailGTK3BridgeAllowed(3) {
-		t.Fatal("the bridge itself is still the GTK 3 implementation")
 	}
 	src, err := os.ReadFile("mail_platform_x11.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fnAt := bytes.Index(src, []byte("func newMailPlatform"))
-	if fnAt < 0 {
-		t.Fatal("newMailPlatform is missing")
+	if bytes.Contains(src, []byte("libgtk-3")) || bytes.Contains(src, []byte("gdk_drag_context_")) || bytes.Contains(src, []byte("gtk_selection_data_")) || bytes.Contains(src, []byte("gdk_atom_intern")) {
+		t.Fatal("GTK 4 drag-out still names a GTK 3 symbol or library")
 	}
-	fn := src[fnAt:]
-	guard := bytes.Index(fn, []byte("mailGTK3BridgeAllowed"))
-	open := bytes.Index(fn, []byte("purego.Dlopen"))
-	if guard < 0 || open < 0 || guard > open {
-		t.Fatal("libgtk-3.so.0 is opened before the isolation guard")
-	}
-	for _, sym := range []string{
-		"gdk_atom_intern",
-		"gtk_widget_get_toplevel",
-		"gdk_drag_context_get_source_window",
-		"gtk_selection_data_get_target",
-		"gtk_selection_data_set",
-		"gdk_drag_context_get_selected_action",
+	for _, needle := range []string{
+		"libgtk-4.so.1",
+		"gdk_drag_get_surface",
+		"gdk_drag_get_selected_action",
+		"XdndDirectSave0",
+		"mailXDSDecide",
 	} {
-		if !bytes.Contains(fn, []byte(`"`+sym+`"`)) {
-			t.Fatalf("GTK 3 drag-out bridge no longer names %s", sym)
+		if !bytes.Contains(src, []byte(needle)) {
+			t.Fatalf("GTK 4 drag-out is missing %s", needle)
+		}
+	}
+	fnAt := bytes.Index(src, []byte("func newMailPlatform"))
+	if fnAt < 0 || bytes.Contains(src[fnAt:], []byte("libgtk-3")) {
+		t.Fatal("newMailPlatform opens GTK 3")
+	}
+}
+
+func TestMailXDSPreflightWritesNothing(t *testing.T) {
+	reply, write := mailXDSDecide(false, false, 0)
+	if reply != 'F' || write {
+		t.Fatalf("preflight = %q write %v", reply, write)
+	}
+	reply, write = mailXDSDecide(true, false, 0)
+	if reply != 0 || !write {
+		t.Fatalf("accepted drop = %q write %v", reply, write)
+	}
+	reply, write = mailXDSDecide(true, true, 'S')
+	if reply != 'S' || write {
+		t.Fatalf("repeat success = %q write %v", reply, write)
+	}
+	reply, write = mailXDSDecide(true, true, 'F')
+	if reply != 'F' || write {
+		t.Fatalf("repeat failure = %q write %v", reply, write)
+	}
+	dir := t.TempDir()
+	if reply, write := mailXDSDecide(false, false, 0); write {
+		t.Fatalf("preflight would create a file in %s (%q)", dir, reply)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("preflight left files: %v %v", entries, err)
+	}
+	got := localMailXDSPath("file:///tmp/sample.txt", "sample.txt")
+	if got != "/tmp/sample.txt" {
+		t.Fatalf("local path %q", got)
+	}
+	for _, bad := range []string{
+		"file:///tmp/other.txt",
+		"file://host/tmp/sample.txt",
+		"/tmp/sample.txt",
+		"file:///tmp/nested/../sample.txt",
+	} {
+		if localMailXDSPath(bad, "sample.txt") != "" {
+			t.Fatalf("accepted unsafe destination %s", bad)
 		}
 	}
 }

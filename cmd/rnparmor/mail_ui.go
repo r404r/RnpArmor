@@ -108,9 +108,11 @@ func (s *uiState) viewMailInput() {
 	if m.req.Path != "" {
 		hint = filepath.Base(m.req.Path)
 	}
-	// MyGo 1.0 drag-over reports no paths, so the hover cannot say ready
-	// versus invalid. Drop still receives the paths and imports them.
+	// Names arrive after the hover starts. An empty hint stays neutral.
+	// The drop checks that drop's paths again.
 	over := ui.NewSignal(false)
+	hover := ui.NewSignal("")
+	shown := ui.NewSignal("")
 	if !busy {
 		zone.Style(
 			style.Cursor(style.CursorPointer),
@@ -123,7 +125,26 @@ func (s *uiState) viewMailInput() {
 				return style.Of(style.BorderWidth(2), style.BorderColor(style.Palette.Accent))
 			}),
 		)
-		zone.OnFileDragOver(func(v bool) { over.Set(v) })
+		zone.OnFileDragOver(func(v bool) {
+			over.Set(v)
+			if !v {
+				hover.Set("")
+				shown.Set("")
+			}
+		})
+		zone.OnFileDragPaths(func(paths []string) {
+			switch mailHoverHint(paths) {
+			case "ready":
+				hover.Set("ready")
+				shown.Set(filepath.Base(paths[0]))
+			case "invalid":
+				hover.Set("invalid")
+				shown.Set("")
+			default:
+				hover.Set("")
+				shown.Set("")
+			}
+		})
 		zone.OnFileDrop(func(paths []string) {
 			if len(paths) > 0 {
 				s.openMail(paths)
@@ -136,16 +157,26 @@ func (s *uiState) viewMailInput() {
 	zone.Label(title).Children(func() {
 		ui.Column().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
 			ui.Text(func() string {
-				if over.Get() {
+				if !over.Get() {
+					return title
+				}
+				switch hover.Get() {
+				case "ready":
+					return s.mailText("drop_ready")
+				case "invalid":
+					return s.mailText("drop_invalid")
+				default:
 					return s.mailText("drop_unknown")
 				}
-				return title
 			}).Style(style.FontWeight(style.Bold))
 			ui.Text(func() string {
-				if over.Get() {
-					return s.mailText("formats")
+				if !over.Get() {
+					return hint
 				}
-				return hint
+				if hover.Get() == "ready" {
+					return shown.Get()
+				}
+				return s.mailText("formats")
 			}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		})
 	})

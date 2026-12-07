@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Windows 10/11 portable & installer builds (`rnparmor.exe` + `rnp.dll`), macOS Apple Silicon (`arm64`) `.app`/`.dmg` bundles, and Linux portable builds/tests.
 
-The desktop UI uses MyGo `v1.0.0-beta.4` (`12323e4996822ab48ca39cf56a5913c7936841aa`). Cryptography stays on the pinned `librnp v0.18.1` and Botan `3.10.0`. On Linux a window needs GTK 4.14 or later. MyGo draws with Vulkan when a GPU driver is present, and on the CPU when it is not. This migration was executed on Linux arm64 (GTK 4.14.5). Linux amd64, Windows amd64, and macOS arm64 were cross-compiled and not run. The v0.10.0 hover-path patches under `third_party/patches/` do not apply to this MyGo: a mail drag does not learn local paths until the drop, and the drop still receives the paths MyGo delivers. The Linux mail drag-out bridge is an explicit regression, not a quiet downgrade. It binds GTK 3 symbols, and this pin does not load them onto the GTK 4 window: opening `libgtk-3.so.0` there aborts the process. X11 Direct Save and the Wayland KIO offer need a GTK 4 port before they can run. Keys-page toolbar and detail buttons use padding 4×8, and the detail column gap is 2, so the last action stays inside the card under MyGo 1.0 metrics.
+The desktop UI uses MyGo `v1.0.0-beta.4` (`12323e4996822ab48ca39cf56a5913c7936841aa`). Cryptography stays on the pinned `librnp v0.18.1` and Botan `3.10.0`. On Linux a window needs GTK 4.14 or later. MyGo draws with Vulkan when a GPU driver is present, and on the CPU when it is not. This migration was executed on Linux arm64 (GTK 4.14.5). Linux amd64, Windows amd64, and macOS arm64 were cross-compiled and not run. Official builds copy that MyGo and apply `third_party/patches/mygo-v1.0.0-beta.4-*.patch` (`scripts/prepare-mygo.sh`, `scripts/prepare-mygo.ps1`). The v0.10.0 hover patches stay in the tree as history for that older MyGo and are not applied. The beta.4 patches keep the Linux window from panicking on the first layout, restore X11 Direct Save and Wayland KIO drag-out on GTK 4, and pass hover file names into the mail input on Linux, Windows, and macOS. A drop still checks the paths of that drop. Opening `libgtk-3.so.0` in this GTK 4 process is not part of the build. Real Thunar, Dolphin, Explorer, and Finder windows were measured on the v0.1.4 / MyGo v0.10.0 line; this host's check is the patched Linux arm64 window plus unit tests. Cross-compiled binaries were not used as drag-and-drop acceptance. Keys-page toolbar and detail buttons use padding 4×8, and the detail column gap is 2, so the last action stays inside the card under MyGo 1.0 metrics.
 
 > Open **Help → User Guide** to read the guide in your default browser. The guide covers installation, checksum verification, all five workspaces, and troubleshooting. [English guide](docs/USER_GUIDE.md)
 >
@@ -281,7 +281,9 @@ Language preset fallback order:
 
 ```bash
 bash scripts/build-librnp.sh
+bash scripts/prepare-mygo.sh
 export RNPARMOR_LIBRNP="$PWD/out/lib/librnp.so"
+export GOFLAGS="-mod=readonly -modfile=$PWD/out/go.mod"
 go test ./...
 CGO_ENABLED=1 go test -race -gcflags=all=-d=checkptr=0 ./...
 CGO_ENABLED=0 go build -o rnparmor ./cmd/rnparmor

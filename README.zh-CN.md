@@ -6,7 +6,7 @@
 
 RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux 便携构建与测试链路。
 
-桌面界面使用 MyGo `v1.0.0-beta.4`（`12323e4996822ab48ca39cf56a5913c7936841aa`）。密码学仍钉在 `librnp v0.18.1` 与 Botan `3.10.0`。Linux 开窗需要 GTK 4.14 或更新。有 GPU 的 Vulkan 驱动时 MyGo 用 Vulkan 绘制，否则走 CPU。这次迁移在 Linux arm64（GTK 4.14.5）上实际运行。Linux amd64、Windows amd64 与 macOS arm64 只做了交叉编译，没有运行。`third_party/patches/` 里 v0.10.0 的拖放悬停补丁不适用于这一版：邮件拖入在放下之前拿不到本地路径，放下时仍收到 MyGo 交付的路径。Linux 邮件拖出桥是明确回归，不是悄悄降级。它绑定的是 GTK 3 符号，这一版不会把这些符号用到 GTK 4 窗口上，因为在那里打开 `libgtk-3.so.0` 会让窗口退出。X11 直接保存和 Wayland 的 KIO 提供需要先移植到 GTK 4 才能工作。钥匙页工具栏和详情按钮内边距为 4×8，详情列间距为 2，这样在 MyGo 1.0 的尺寸下最后一个操作仍留在卡片内。
+桌面界面使用 MyGo `v1.0.0-beta.4`（`12323e4996822ab48ca39cf56a5913c7936841aa`）。密码学仍钉在 `librnp v0.18.1` 与 Botan `3.10.0`。Linux 开窗需要 GTK 4.14 或更新。有 GPU 的 Vulkan 驱动时 MyGo 用 Vulkan 绘制，否则走 CPU。这次迁移在 Linux arm64（GTK 4.14.5）上实际运行。Linux amd64、Windows amd64 与 macOS arm64 只做了交叉编译，没有运行。正式构建会复制这份 MyGo，并套用 `third_party/patches/mygo-v1.0.0-beta.4-*.patch`（`scripts/prepare-mygo.sh`、`scripts/prepare-mygo.ps1`）。v0.10.0 的悬停补丁仍留在树里，只作为旧版 MyGo 的历史记录，不再套用。beta.4 补丁避免 Linux 窗口在首次布局时崩溃，在 GTK 4 上恢复 X11 直接保存和 Wayland KIO 拖出，并把 Linux、Windows、macOS 的悬停文件名传给邮件输入框。放下时仍按当次路径重新检查。这个 GTK 4 进程不会打开 `libgtk-3.so.0`。Thunar、Dolphin、Explorer 和 Finder 的实窗记录属于 v0.1.4 / MyGo v0.10.0；本机核对的是打过补丁的 Linux arm64 窗口和单元测试。交叉编译产物不当成拖放验收。钥匙页工具栏和详情按钮内边距为 4×8，详情列间距为 2，这样在 MyGo 1.0 的尺寸下最后一个操作仍留在卡片内。
 
 > 选择**帮助 → 用户指南**，即可在默认浏览器中查看安装、校验、五大工作区的使用步骤和故障排查。 [简体中文指南](docs/USER_GUIDE.zh-CN.md)
 >
@@ -272,7 +272,9 @@ i18n=ok
 
 ```bash
 bash scripts/build-librnp.sh
+bash scripts/prepare-mygo.sh
 export RNPARMOR_LIBRNP="$PWD/out/lib/librnp.so"
+export GOFLAGS="-mod=readonly -modfile=$PWD/out/go.mod"
 go test ./...
 CGO_ENABLED=1 go test -race -gcflags=all=-d=checkptr=0 ./...
 CGO_ENABLED=0 go build -o rnparmor ./cmd/rnparmor

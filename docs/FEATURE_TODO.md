@@ -92,18 +92,17 @@
 - **范围**：第一期同时支持 `.eml` 和经典 Outlook 的 `.msg`，包括离线解密与验签、按密钥匹配和重试、可取消的后台进度，以及系统级附件拖出和单个、所选、全部保存。
 - **方案**：保留签名覆盖的 MIME 字节，MSG 通过 CFB/MAPI 提取可无损取得的内容。密码学沿用固定 librnp，附件明文只在用户主动保存或完成外部拖放时写出。参见[实现方案](openpgp-mail-v4-design.md)。
 - **验收**：按原版样本 README 的预期运行 8 封邮件，补充异常与跨平台交互用例，逐条记录 v4 全部 14 项的预期、实际和结果。
-- Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 实测附件拖出，以及同名冲突和取消。Wayland 拖入及撤离已有原生事件证据。 [原生交付说明](openpgp-mail-native-delivery.md)
-- **回归（隔离，不是移植）**：MyGo v1.0.0-beta.4 的 `OnFileDragOver` 只有是否悬停，`OnDataDragOver` 只有格式和操作，`OnFileDrop` 才在放下后给出路径。v0.10.0 补丁补的是 Windows 和 macOS 放下前的路径提示，这一版不再套用。
-- **回归（GTK 3 拖出桥）**：`newMailPlatform` 在这一版直接不安装该桥。它要绑定的是 GTK 3 的 `gdk_atom_intern`、`gtk_widget_get_toplevel`、`gdk_drag_context_*` 和 `gtk_selection_data_*`，供 X11 直接保存、Wayland KIO 拖出和悬停预检。beta.4 的 `NativeHandle` 是 GTK 4 窗口，不能用这些符号解释那个指针；再打开 `libgtk-3.so.0` 还会让进程退出。策略是隔离：`mailGTK3BridgeAllowed` 只接受 GTK 3。这不是静默降级，X11 直接保存和 Wayland KIO 在这次迁移里明确缺失。MyGo 自己的放下路径仍在。
-- **已测**：`TestMailDropHoverHasNoPaths`（悬停无路径，放下后才看到路径）、`TestMailGTK3BridgeRefusesMyGo1Window`（GTK 4 句柄在 `Dlopen` 之前被拒绝）、`TestKeyTableWidthCommitsOnRelease`（拖动中表头宽度变，`Columns.Widths` 要等松开才写入）。macOS `scripts/build-macos.sh` 的 `package_stage` 和 Windows `scripts/build-windows.ps1` 的 `package_stage` 都断言 MyGo `v1.0.0-beta.4`，不再套用 v0.10.0 补丁。这两处是 smoke 与 release 工作流调用的真实打包入口。
-- **未测**：真实 Explorer、Finder、Dolphin 的悬停和拖出；GTK 4 拖出移植；本机产品窗口仍起不来。
+- v0.1.4 / MyGo v0.10.0 已在 X11 的 Thunar 和 Wayland 的 Dolphin 实测附件拖出，以及同名冲突和取消。Wayland 拖入及撤离已有原生事件证据。这些记录不属于 MyGo v1.0.0-beta.4。 [原生交付说明](openpgp-mail-native-delivery.md)
+- **GTK 4 拖出与悬停**：固定 MyGo `v1.0.0-beta.4`，正式构建用 `scripts/prepare-mygo.sh` / `scripts/prepare-mygo.ps1` 在构建目录套用 `third_party/patches/mygo-v1.0.0-beta.4-*.patch`，不改模块缓存。v0.10.0 补丁只保留为该旧版的历史记录。补丁修掉 Linux 首次布局在空 `asked` 上的崩溃，并提供 `OnFileDragPaths`、Linux 逐次读取和起拖后的 `GdkDrag`。X11 直接保存在预检时回 `F` 且不写明文，COPY（GTK 4 的值为 1）放下并核对本地 URI 后才独占创建，关闭后回 `S`，同一次会话的重复请求不写第二次。Wayland 仍用会话总线、随机路径、单次调用和 45 秒期限；对象路径在原生 COPY 之前保持为空。四端悬停只按名称判断单个 `.eml`/`.msg`。
+- **已测**：`TestMailDropHoverNames`（未知、单个邮件、错误后缀、多个文件、撤离，放下后重新校验）、`TestMailXDSPreflightWritesNothing`（预检不写、重复请求不写、同名路径拒绝）、`TestMailNativeExactDestinationRejectsNameCollision`（同名不覆盖）、`TestKeyTableWidthCommitsOnRelease`（拖动中表头宽度变，`Columns.Widths` 要等松开才写入）。macOS 与 Windows 的 `package_stage` 仍断言 MyGo `v1.0.0-beta.4`，并套用上述 beta.4 补丁。
+- **未测**：这一版的真实 Thunar、Dolphin、Explorer、Finder 窗口。v0.1.4 / MyGo v0.10.0 的实窗记录不能当成这一版的拖放验收。Windows 与 macOS 在本机只做交叉编译，没有运行。
 
 #### 待补原生环境手动验收
 
 - [ ] **经典 Outlook（Windows）**。从经典 Outlook 分别另存一封合成的 PGP/MIME 加密邮件和一封签名邮件为 `.msg`。用当前发布包验证解密、验签、正文和附件散列，记录 Outlook 版本与导出路径。另核对未保留原始签名实体时的明确提示。目前已覆盖构造的 CFB/MAPI 样本。
 - [ ] **Explorer（Windows）**。用当前发布包验证有效及无效文件的拖入、悬停、撤离，附件正常复制、重名、取消、接收失败和传输中关窗。核对实际落盘文件的散列和中断后的清理。
 - [ ] **Finder（macOS Apple Silicon）**。用当前发布包验证有效及无效文件的拖入、悬停、撤离，以及文件承诺回调驱动的附件复制、重名、取消、接收失败和关窗。核对实际落盘文件的散列和中断后的清理。
-- [ ] **Dolphin（Linux Wayland）**。补拍文件悬停期间的高亮状态，核对提示文字和颜色。已有真实的拖入、撤离、放下和拒收记录。
+- [ ] **Dolphin（Linux Wayland）**。在 MyGo v1.0.0-beta.4 上补拍文件悬停期间的高亮状态，核对提示文字和颜色。v0.1.4 / MyGo v0.10.0 已有真实的拖入、撤离、放下和拒收记录，不能代替这一版。
 
 #### 邮件层选择器
 

@@ -18,7 +18,7 @@ import (
 	"github.com/r404r/RnpArmor/internal/mailpgp"
 )
 
-func TestMailDropHoverHasNoPaths(t *testing.T) {
+func TestMailDropHoverNames(t *testing.T) {
 	state := &uiState{tab: 2, fileOp: studioOpMail}
 	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
 		t.Fatal("a hover or a rejected drop started processing")
@@ -36,19 +36,50 @@ func TestMailDropHoverHasNoPaths(t *testing.T) {
 	}
 	screen.Frame()
 	texts := screen.Texts()
-	if !slices.Contains(texts, state.mailText("drop_unknown")) || slices.Contains(texts, state.mailText("drop_ready")) {
-		t.Fatalf("hover did not stay path-less: %q", texts)
+	if !slices.Contains(texts, state.mailText("drop_unknown")) || slices.Contains(texts, state.mailText("drop_ready")) || slices.Contains(texts, state.mailText("drop_invalid")) {
+		t.Fatalf("unknown hover hint: %q", texts)
+	}
+	if !screen.DragFilePaths(p, "secret-hover.eml") {
+		t.Fatal("zone did not take named hover")
+	}
+	screen.Frame()
+	texts = screen.Texts()
+	if !slices.Contains(texts, state.mailText("drop_ready")) || !slices.Contains(texts, "secret-hover.eml") {
+		t.Fatalf("known mail hover: %q", texts)
+	}
+	if !screen.DragFilePaths(p, "secret-hover.dat") {
+		t.Fatal("zone did not take a rejected name")
+	}
+	screen.Frame()
+	if !slices.Contains(screen.Texts(), state.mailText("drop_invalid")) {
+		t.Fatalf("bad suffix hover: %q", screen.Texts())
+	}
+	if !screen.DragFilePaths(p, "a.eml", "b.eml") {
+		t.Fatal("zone did not take multiple names")
+	}
+	screen.Frame()
+	if !slices.Contains(screen.Texts(), state.mailText("drop_invalid")) || slices.Contains(screen.Texts(), state.mailText("drop_ready")) {
+		t.Fatalf("multiple-file hover: %q", screen.Texts())
 	}
 	if state.mail.req.Path != "" || state.mail.problem != "" {
 		t.Fatalf("hover changed mail state: path %q problem %q", state.mail.req.Path, state.mail.problem)
 	}
 	screen.DragFilesOut()
 	screen.Frame()
-	if slices.Contains(screen.Texts(), state.mailText("drop_unknown")) {
+	if slices.Contains(screen.Texts(), state.mailText("drop_unknown")) || slices.Contains(screen.Texts(), state.mailText("drop_ready")) || slices.Contains(screen.Texts(), state.mailText("drop_invalid")) {
 		t.Fatal("leave kept the hover hint")
 	}
 	if !screen.DropFiles(p, "secret-hover.dat") || state.mail.problem != "file_type" {
-		t.Fatalf("drop did not deliver the path, problem %q", state.mail.problem)
+		t.Fatalf("drop did not recheck the path, problem %q", state.mail.problem)
+	}
+}
+
+func TestMailHoverHint(t *testing.T) {
+	if mailHoverHint(nil) != "unknown" || mailHoverHint([]string{"a.EML"}) != "ready" || mailHoverHint([]string{"a.msg"}) != "ready" {
+		t.Fatal("ready and unknown names")
+	}
+	if mailHoverHint([]string{"a.dat"}) != "invalid" || mailHoverHint([]string{"a.eml", "b.eml"}) != "invalid" || mailHoverHint([]string{}) != "invalid" {
+		t.Fatal("rejected names")
 	}
 }
 

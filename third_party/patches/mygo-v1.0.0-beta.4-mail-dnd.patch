@@ -1,0 +1,493 @@
+diff --git a/transfer/drag.go b/transfer/drag.go
+--- a/transfer/drag.go
++++ b/transfer/drag.go
+@@ -48,6 +48,14 @@
+ 	// startup failure and source-window destruction. Delete or remove the
+ 	// original only after a successful Move; MyGo never deletes files.
+ 	Done func(Result)
++	// Live is asked each time a destination reads format. A true ok
++	// returns those bytes and does not use the cached Data read. Linux
++	// drag sources call it. Other platforms ignore it. Nil is the default.
++	Live func(format Format) (data []byte, ok bool, err error)
++	// Native runs on the main thread once the platform drag object
++	// exists. On Linux, handle is the GdkDrag pointer. Other platforms
++	// do not call it. Nil is the default.
++	Native func(handle uintptr)
+ }
+ 
+ // Result reports the destination's final effect. None means no drop.
+diff --git a/internal/platform/drag.go b/internal/platform/drag.go
+--- a/internal/platform/drag.go
++++ b/internal/platform/drag.go
+@@ -17,6 +17,10 @@
+ 	Preview                   []byte // premultiplied BGRA, one pixel per DIP
+ 	Width, Height, HotX, HotY int
+ 	Done                      func(transfer.Result)
++	// Live and Native mirror transfer.DragOptions. Zero values are ignored.
++	// Only the Linux backend calls them.
++	Live   func(format transfer.Format) (data []byte, ok bool, err error)
++	Native func(handle uintptr)
+ }
+ 
+ // DataDragEvent is a synchronous destination query. The core resolves
+@@ -31,5 +35,8 @@
+ 	Operation transfer.Operation
+ 	Formats   []transfer.Format
+ 	HasFiles  bool
++	// FilePaths is a snapshot of native drag names, nil when they are not
++	// known yet. Delivery still uses the paths of the drop itself.
++	FilePaths []string
+ 	Resolved  bool // the core substituted its process-local data
+ }
+diff --git a/drag.go b/drag.go
+--- a/drag.go
++++ b/drag.go
+@@ -75,7 +75,8 @@
+ 	activeDataDrag = src
+ 	req := platform.DragRequest{Data: src.data, Session: src.token, Operations: operations,
+ 		X: x, Y: y, Preview: pix, Width: width, Height: height,
+-		HotX: options.Hotspot.X, HotY: options.Hotspot.Y, Done: src.finish}
++		HotX: options.Hotspot.X, HotY: options.Hotspot.Y, Done: src.finish,
++		Live: options.Live, Native: options.Native}
+ 	// OLE tracks in a nested event loop. Enter it after the input callback
+ 	// returns, so UI input and frames are never suspended halfway through.
+ 	postMain(func() {
+diff --git a/content.go b/content.go
+--- a/content.go
++++ b/content.go
+@@ -274,7 +274,7 @@
+ 				if d.Operation == transfer.None {
+ 					return false
+ 				}
+-				fileEvent := platform.SurfaceEvent{Kind: platform.FileDragOver, X: ev.X, Y: ev.Y}
++				fileEvent := platform.SurfaceEvent{Kind: platform.FileDragOver, X: ev.X, Y: ev.Y, Files: d.FilePaths}
+ 				if ev.Kind == platform.DataDrop {
+ 					fileEvent.Kind = platform.FileDrop
+ 					paths := ev.Files
+diff --git a/internal/linux/gdkcontent.go b/internal/linux/gdkcontent.go
+--- a/internal/linux/gdkcontent.go
++++ b/internal/linux/gdkcontent.go
+@@ -70,6 +70,8 @@
+ 	extra    map[string][]byte // bytes of MIME types besides the data's
+ 	mimes    []string
+ 	released func()
++	// live is asked on every read. A true ok skips the cached Data read.
++	live func(mime string) ([]byte, bool, error)
+ }
+ 
+ // initContentCallbacks makes MyGoContentProvider's functions, which the
+@@ -155,6 +157,11 @@
+ 
+ // read returns the bytes of a MIME type: files go as a URI list.
+ func (c *lazyContent) read(mime string) ([]byte, error) {
++	if c.live != nil {
++		if b, ok, err := c.live(mime); ok || err != nil {
++			return b, err
++		}
++	}
+ 	if b, ok := c.extra[mime]; ok {
+ 		return b, nil
+ 	}
+@@ -341,6 +348,44 @@
+ 	gOutputStreamSpliceAsync(out, stream, closeBoth, 0, cancellable, cbAsyncReady, id)
+ }
+ 
++// readDropLimited reads at most limit bytes of a GdkDrop MIME type.
++// cancellable abandons the read. done is nil when the read fails, is
++// cancelled, or is longer than limit.
++func readDropLimited(drop ptr, mime string, cancellable ptr, limit int, done func([]byte)) {
++	loadContent()
++	mimes := []*byte{cs(mime), nil}
++	gObjectRef(drop)
++	id := pending.add(func(source, res ptr) {
++		defer gObjectUnref(drop)
++		var gerr ptr
++		stream := gdkDropReadFinish(drop, res, nil, &gerr)
++		if stream == 0 {
++			if gerr != 0 {
++				gErrorFree(gerr)
++			}
++			done(nil)
++			return
++		}
++		defer gObjectUnref(stream)
++		if limit <= 0 {
++			done(nil)
++			return
++		}
++		buf := make([]byte, limit+1)
++		var n uintptr
++		ok := gInputStreamReadAll(stream, unsafe.Pointer(&buf[0]), uintptr(len(buf)), &n, cancellable, &gerr)
++		if gerr != 0 {
++			gErrorFree(gerr)
++		}
++		if !ok || n == 0 || int(n) > limit {
++			done(nil)
++			return
++		}
++		done(append([]byte(nil), buf[:n]...))
++	})
++	gdkDropReadAsync(drop, &mimes[0], 0, cancellable, cbAsyncReady, id)
++}
++
+ // readDrop reads the data of a GdkDrop of a MIME type, and calls done with
+ // it, nil when it could not.
+ func readDrop(drop ptr, mime string, done func([]byte)) {
+diff --git a/internal/linux/surface.go b/internal/linux/surface.go
+--- a/internal/linux/surface.go
++++ b/internal/linux/surface.go
+@@ -279,6 +279,7 @@
+ 	dragEscaped  bool
+ 	dropTarget   ptr
+ 	dataDrop     *gtkDataDrop
++	fileHover    *fileHover
+ 	// layers is the overlay of the area over web, the GtkFixed of the
+ 	// web views under it, and placed where the content shows them
+ 	// (webview.go), once the window has some.
+diff --git a/internal/linux/surface_drop.go b/internal/linux/surface_drop.go
+--- a/internal/linux/surface_drop.go
++++ b/internal/linux/surface_drop.go
+@@ -83,14 +83,17 @@
+ 		}
+ 		d, _ := gtkOffer(drop)
+ 		if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
++			s.cancelFileHover()
+ 			return 0
+ 		}
++		s.noteFileHover(drop, x, y, d)
+ 		return gtkOperations(d.Operation)
+ 	}
+ 	cbDropEnter = purego.NewCallback(func(target, drop ptr, x, y float64, data ptr) int32 { return over(drop, x, y, data) })
+ 	cbDropMotion = purego.NewCallback(func(target, drop ptr, x, y float64, data ptr) int32 { return over(drop, x, y, data) })
+ 	cbDropLeave = purego.NewCallback(func(target, drop, data ptr) {
+ 		if s := b().surfaceOf(data); s != nil {
++			s.cancelFileHover()
+ 			s.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: &platform.DataDragEvent{}})
+ 		}
+ 	})
+@@ -293,7 +296,13 @@
+ 		return
+ 	}
+ 	loadDrops()
+-	_, provider := newLazyContent(r.Data, map[string][]byte{string(platform.DragSessionFormat): []byte(r.Session)}, nil)
++	content, provider := newLazyContent(r.Data, map[string][]byte{string(platform.DragSessionFormat): []byte(r.Session)}, nil)
++	if r.Live != nil {
++		live := r.Live
++		content.live = func(mime string) ([]byte, bool, error) {
++			return live(transfer.Format(mime))
++		}
++	}
+ 	defer gObjectUnref(provider)
+ 	// From where the press was, in the surface's coordinates.
+ 	px, py := surfacePoint(s.lastPointer)
+@@ -316,6 +325,9 @@
+ 	dragSources[drag] = s
+ 	connect(drag, "cancel", cbDragCancel, 0)
+ 	connect(drag, "dnd-finished", cbDragFinished, 0)
++	if r.Native != nil {
++		r.Native(uintptr(drag))
++	}
+ 	if len(r.Preview) > 0 && len(r.Preview) >= r.Width*r.Height*4 {
+ 		bytes := gBytesNew(unsafe.Pointer(&r.Preview[0]), uintptr(r.Width*r.Height*4))
+ 		t := gdkMemoryTextureNew(int32(r.Width), int32(r.Height), 0, bytes, uintptr(r.Width*4)) // premultiplied BGRA
+@@ -340,6 +352,62 @@
+ 	}
+ }
+ 
++// fileHover is one cancelable text/uri-list read for the drag over this
++// surface. A later leave, drop, or another drag discards its result.
++type fileHover struct {
++	drop   ptr
++	cancel ptr
++}
++
++func (s *surface) cancelFileHover() {
++	h := s.fileHover
++	if h == nil {
++		return
++	}
++	s.fileHover = nil
++	if h.cancel != 0 {
++		gCancellableCancel(h.cancel)
++		gObjectUnref(h.cancel)
++	}
++	if h.drop != 0 {
++		gObjectUnref(h.drop)
++	}
++}
++
++// noteFileHover reads text/uri-list once per drag, at most 64 KiB, and
++// sends the names when they arrive. It does not read before the pointer
++// is over a target that accepted the drag.
++func (s *surface) noteFileHover(drop ptr, x, y float64, d *platform.DataDragEvent) {
++	if d == nil || !d.HasFiles || len(d.FilePaths) > 0 || s.w.closed {
++		return
++	}
++	if s.fileHover != nil && s.fileHover.drop == drop {
++		return
++	}
++	s.cancelFileHover()
++	cancel := gCancellableNew()
++	h := &fileHover{drop: gObjectRef(drop), cancel: cancel}
++	s.fileHover = h
++	readDropLimited(drop, string(transfer.URIList), cancel, 64<<10, func(buf []byte) {
++		if s.fileHover != h {
++			return
++		}
++		s.fileHover = nil
++		if h.cancel != 0 {
++			gObjectUnref(h.cancel)
++		}
++		if h.drop != 0 {
++			gObjectUnref(h.drop)
++		}
++		if s.w.closed || buf == nil {
++			return
++		}
++		d2, _ := gtkOffer(drop)
++		d2.FilePaths = uriListPaths(buf)
++		s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d2})
++	})
++}
++
+ func (s *surface) fileDragOver(x, y float64) bool {
+ 	return s.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: x, Y: y})
+ }
+diff --git a/ui/drop.go b/ui/drop.go
+--- a/ui/drop.go
++++ b/ui/drop.go
+@@ -35,6 +35,17 @@
+ 	return el
+ }
+ 
++// OnFileDragPaths runs fn with the file names known while files are over
++// the element. Nil means the names are not known yet. It runs again when
++// names arrive even if the pointer has not moved. The drop still carries
++// the paths of that drop.
++func (el Element) OnFileDragPaths(fn func(paths []string)) Element {
++	if t := el.dropTarget(); t != nil {
++		t.filePaths = fn
++	}
++	return el
++}
++
+ // OnFileDragMove runs fn with where files dragged from another app are,
+ // in the window, as they come over the element, which takes them
+ // (OnFileDrop), and as they move over it: an editor's timeline shows where
+@@ -137,6 +148,8 @@
+ 	scrolling func()
+ 	// fileAt is where files were last told to be over fileOver.
+ 	fileAt Point
++	// fileNames are the names last told to the element under the pointer.
++	fileNames []string
+ 	// valueAt is where a value was last told to be over valueOver or
+ 	// dataOver (OnDragMove).
+ 	valueAt Point
+@@ -144,14 +157,15 @@
+ 
+ // dropRecord is what an element takes.
+ type dropRecord struct {
+-	gen      uint32
+-	files    func([]string)
+-	fileOver func(bool)
+-	fileMove func(Point)
+-	data     *transfer.DropOptions
+-	dataDrop func(transfer.Drop)
+-	dataOver func(transfer.Offer, bool)
+-	values   []valueTaker
++	gen       uint32
++	files     func([]string)
++	fileOver  func(bool)
++	fileMove  func(Point)
++	filePaths func([]string)
++	data      *transfer.DropOptions
++	dataDrop  func(transfer.Drop)
++	dataOver  func(transfer.Offer, bool)
++	values    []valueTaker
+ }
+ 
+ // valueTaker takes values of a type: a drop, its hover, or both.
+@@ -230,7 +244,7 @@
+ 	e.on(platform.FileDragOver, func(ev platform.SurfaceEvent) bool {
+ 		p := evPoint(ev)
+ 		d.edge(p, true)
+-		return d.fileDrag(p)
++		return d.fileDrag(p, ev.Files)
+ 	})
+ 	e.on(platform.FileDragLeave, func(platform.SurfaceEvent) bool { d.stopEdge(); d.setFileOver(0); return false })
+ 	e.on(platform.FileDrop, func(ev platform.SurfaceEvent) bool { d.stopEdge(); return d.fileDrop(ev) })
+@@ -268,7 +282,7 @@
+ 	}
+ 	// What is under it changes as the content moves.
+ 	if d.filesIn {
+-		d.fileDrag(d.inAt)
++		d.fileDrag(d.inAt, d.fileNames)
+ 	} else if in := d.incoming; in != nil {
+ 		dd := *in
+ 		dd.Offer.Formats = slices.Clone(in.Offer.Formats)
+@@ -327,8 +341,8 @@
+ }
+ 
+ // fileDrag follows files dragged over p, and reports whether an element
+-// takes them there.
+-func (d *drops) fileDrag(p Point) bool {
++// takes them there. paths are the names known so far, nil when unknown.
++func (d *drops) fileDrag(p Point, paths []string) bool {
+ 	id, r := d.at(p, func(r *dropRecord) bool { return r.files != nil })
+ 	entered := id != d.fileOver
+ 	d.setFileOver(id)
+@@ -336,6 +350,13 @@
+ 		d.fileAt = p
+ 		d.e.handle(func() { r.fileMove(p) })
+ 	}
++	if r != nil && r.filePaths != nil && (entered || !slices.Equal(paths, d.fileNames)) {
++		d.fileNames = slices.Clone(paths)
++		got := slices.Clone(paths)
++		d.e.handle(func() { r.filePaths(got) })
++	} else if entered {
++		d.fileNames = slices.Clone(paths)
++	}
+ 	return id != 0
+ }
+ 
+diff --git a/ui/tester_platform.go b/ui/tester_platform.go
+--- a/ui/tester_platform.go
++++ b/ui/tester_platform.go
+@@ -129,10 +129,17 @@
+ 
+ // DragFiles drags files from another app over p without dropping them,
+ // as from Finder, and reports whether an element there takes them.
++// The names are not known yet.
+ func (t *Tester) DragFiles(p Point) bool {
+ 	return t.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: float64(p.X), Y: float64(p.Y)})
+ }
+ 
++// DragFilePaths is DragFiles once the names are known. An empty list is a
++// known rejection, not an unknown hover.
++func (t *Tester) DragFilePaths(p Point, paths ...string) bool {
++	return t.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: float64(p.X), Y: float64(p.Y), Files: slices.Clone(paths)})
++}
++
+ // DragFilesOut drags the files DragFiles dragged over the window out of
+ // it, without dropping them.
+ func (t *Tester) DragFilesOut() { t.send(platform.SurfaceEvent{Kind: platform.FileDragLeave}) }
+diff --git a/internal/windows/surface_drop.go b/internal/windows/surface_drop.go
+--- a/internal/windows/surface_drop.go
++++ b/internal/windows/surface_drop.go
+@@ -265,6 +265,9 @@
+ 	addRef(data)
+ 	t.data = data
+ 	t.drag, t.formats = oleOffer(data, allowed, keys)
++	if t.drag != nil && t.drag.HasFiles {
++		t.drag.FilePaths = droppedHoverNames(data)
++	}
+ }
+ func (t *dropTarget) leave() {
+ 	data := t.data
+@@ -384,6 +387,41 @@
+ 	return s.send(platform.SurfaceEvent{Kind: platform.FileDrop, X: x, Y: y, Files: paths})
+ }
+ 
++// droppedHoverNames reads the CF_HDROP name list once, bounded, and
++// releases the medium. It does not open the file streams.
++func droppedHoverNames(data uintptr) []string {
++	format := hdropFormat
++	var m stgMedium
++	if comCall(data, dataGetData, uintptr(unsafe.Pointer(&format)), uintptr(unsafe.Pointer(&m))) != sOK {
++		return nil
++	}
++	defer procReleaseStgMedium.Call(uintptr(unsafe.Pointer(&m)))
++	n, _, _ := procDragQueryFileW.Call(m.Handle, 0xFFFFFFFF, 0, 0)
++	if n > 64 {
++		n = 64
++	}
++	var paths []string
++	total := 0
++	for i := range n {
++		size, _, _ := procDragQueryFileW.Call(m.Handle, i, 0, 0)
++		if size == 0 || size > 4096 {
++			continue
++		}
++		buf := make([]uint16, size+1)
++		procDragQueryFileW.Call(m.Handle, i, uintptr(unsafe.Pointer(&buf[0])), size+1)
++		p := syscall.UTF16ToString(buf)
++		if p == "" {
++			continue
++		}
++		total += len(p)
++		if total > 64<<10 {
++			break
++		}
++		paths = append(paths, p)
++	}
++	return paths
++}
++
+ // droppedPaths returns the paths of the files of a data object.
+ func droppedPaths(data uintptr) []string {
+ 	format := hdropFormat
+diff --git a/internal/darwin/surface.go b/internal/darwin/surface.go
+--- a/internal/darwin/surface.go
++++ b/internal/darwin/surface.go
+@@ -198,6 +198,9 @@
+ 	accessDead    bool
+ 	dataDrag      *macDataSource
+ 	dragOperation transfer.Operation
++	// hoverInfo is the dragging info whose file-url names were read once.
++	hoverInfo  id
++	hoverPaths []string
+ 	// pageDrag is the web view the drag came in over last, if any: its
+ 	// page takes the drag, and hears the rest of it (webViewAtDrag).
+ 	// pageDropped says the drop came, and the page took it: the rest of the
+diff --git a/internal/darwin/surface_drag.go b/internal/darwin/surface_drag.go
+--- a/internal/darwin/surface_drag.go
++++ b/internal/darwin/surface_drag.go
+@@ -330,8 +330,16 @@
+ 	}
+ 	x, y := s.dragPoint(info)
+ 	if kind == platform.DataDragLeave {
++		s.hoverInfo, s.hoverPaths = 0, nil
+ 		return s.send(platform.SurfaceEvent{Kind: kind, Drag: d})
+ 	}
++	if d.HasFiles {
++		if kind != platform.DataDragOver || s.hoverInfo != info {
++			s.hoverInfo = info
++			s.hoverPaths = macHoverFilePaths(items)
++		}
++		d.FilePaths = append([]string(nil), s.hoverPaths...)
++	}
+ 	if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
+ 		return false
+ 	}
+@@ -354,6 +362,31 @@
+ 	return s.send(platform.SurfaceEvent{Kind: platform.DataDrop, X: x, Y: y, Drag: d})
+ }
+ 
++// macHoverFilePaths reads public.file-url names once. File-reference URLs
++// resolve the same way as a dropped file URL. The bytes of the files are
++// not read.
++func macHoverFilePaths(items []id) []string {
++	var paths []string
++	for _, item := range items {
++		value := send(item, "dataForType:", uintptr(nsString("public.file-url")))
++		if value == 0 {
++			continue
++		}
++		if send(value, "length") > 64<<10 {
++			continue
++		}
++		raw := filePathURLBytes(goBytes(value))
++		u := nsURL(strings.TrimRight(string(raw), "\x00"))
++		if u == 0 {
++			continue
++		}
++		if p := goString(send(u, "path")); p != "" {
++			paths = append(paths, p)
++		}
++	}
++	return paths
++}
++
+ func (s *surface) nativeDataOperation(info id) uint {
+ 	if !s.nativeDataEvent(info, platform.DataDragOver) {
+ 		return 0

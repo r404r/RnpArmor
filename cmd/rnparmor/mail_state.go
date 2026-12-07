@@ -209,6 +209,19 @@ func (s *uiState) resetMail() {
 	}
 }
 
+// mailHoverHint classifies names known during a hover. Nil is unknown.
+// One .eml or .msg is ready. Anything else is a rejection. The drop
+// checks the paths of that drop again.
+func mailHoverHint(paths []string) string {
+	if paths == nil {
+		return "unknown"
+	}
+	if validMailSelection(paths) {
+		return "ready"
+	}
+	return "invalid"
+}
+
 func validMailSelection(paths []string) bool {
 	if len(paths) != 1 {
 		return false
