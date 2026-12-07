@@ -229,13 +229,13 @@ func (s *uiState) syncTextDecrypt() {
 	}
 }
 
-// studioSnap is the decrypt state the retained form shows. It omits the
-// text being typed so a keystroke does not build the form again.
+// studioSnap is the decrypt state the retained form shows. It tracks the
+// available password method without reading the text or passphrase values.
 func (s *uiState) studioSnap() string {
 	p, f := &s.textDec, &s.fileDec
-	return fmt.Sprintf("%d %s %d %t %t %t %t %t %t %d %s %d %t %t %t %t %t %t %d %d %t %t %t %t",
-		p.insp.Class, p.chosenFP, p.mode, p.mismatch, p.ready, p.picker, p.unlock, p.unlockBad, p.subPick,
-		f.insp.Class, f.chosenFP, f.mode, f.mismatch, f.ready, f.picker, f.unlock, f.unlockBad, f.subPick,
+	return fmt.Sprintf("%d %s %d %d %t %t %t %t %t %t %t %d %s %d %d %t %t %t %t %t %t %t %d %d %t %t %t %t",
+		p.insp.Class, p.chosenFP, p.mode, p.method, p.insp.SKESK > 0, p.mismatch, p.ready, p.picker, p.unlock, p.unlockBad, p.subPick,
+		f.insp.Class, f.chosenFP, f.mode, f.method, f.insp.SKESK > 0, f.mismatch, f.ready, f.picker, f.unlock, f.unlockBad, f.subPick,
 		s.textOp, s.fileOp, p.unlockPass.blank(), f.unlockPass.blank(), s.textDec.unlockSub, s.fileDec.unlockSub)
 }
 
