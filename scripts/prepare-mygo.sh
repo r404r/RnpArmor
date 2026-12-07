@@ -6,6 +6,9 @@
 # already contain the pin, this downloads github.com/egoist/mygo@v1.0.0-beta.4
 # and checks the upstream commit and go.sum. Patches are applied only to
 # the build-local copy. The module cache is not patched.
+# Patch paths may contain spaces. A newline in a patch path is not supported.
+# Hash with sha256sum, or with shasum -a 256 where that is the system tool.
+# An empty stamp is never treated as current and is never written.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -23,8 +26,60 @@ json_sum() {
   printf '%s' "$1" | tr -d '\n\r' | sed -n 's/.*"Sum"[[:space:]]*:[[:space:]]*"\([^"]*\)".*"GoModSum".*/\1/p'
 }
 
-stamp=$(find "$root/third_party/patches" -name "mygo-${version}-*.patch" -type f -print | sort | xargs sha256sum | sha256sum | awk '{print $1}')
-if [ -f "$dest/.rnparmor-stamp" ] && [ "$(cat "$dest/.rnparmor-stamp")" = "$stamp" ] && [ -f "$modfile" ]; then
+if command -v sha256sum >/dev/null 2>&1; then
+  hash_mode=sha256sum
+elif command -v shasum >/dev/null 2>&1; then
+  hash_mode=shasum
+else
+  echo "prepare-mygo: need sha256sum or shasum" >&2
+  exit 1
+fi
+
+hash_one() {
+  if [ "$hash_mode" = sha256sum ]; then
+    sha256sum -- "$1"
+  else
+    shasum -a 256 -- "$1"
+  fi
+}
+
+hash_digest() {
+  printf '%s\n' "$1" | awk 'NR == 1 { print $1 }'
+}
+
+list="$root/out/mygo-patches.list"
+listing="$root/out/mygo-patch-stamp.list"
+mkdir -p "$root/out"
+trap 'rm -f "$list" "$listing"' EXIT
+find "$root/third_party/patches" -name "mygo-${version}-*.patch" -type f -print | sort > "$list"
+: > "$listing"
+while IFS= read -r patch; do
+  [ -n "$patch" ] || continue
+  line=$(hash_one "$patch") || {
+    echo "prepare-mygo: hash failed: $patch" >&2
+    exit 1
+  }
+  digest=$(hash_digest "$line")
+  if [ -z "$digest" ]; then
+    echo "prepare-mygo: empty hash: $patch" >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$digest" "$patch" >> "$listing"
+done < "$list"
+line=$(hash_one "$listing") || {
+  echo "prepare-mygo: hash failed: patch stamp" >&2
+  exit 1
+}
+stamp=$(hash_digest "$line")
+if [ -z "$stamp" ]; then
+  echo "prepare-mygo: empty patch stamp" >&2
+  exit 1
+fi
+saved=
+if [ -f "$dest/.rnparmor-stamp" ]; then
+  saved=$(tr -d '[:space:]' < "$dest/.rnparmor-stamp")
+fi
+if [ -n "$saved" ] && [ "$saved" = "$stamp" ] && [ -d "$dest" ] && [ -f "$modfile" ]; then
   exit 0
 fi
 
@@ -58,11 +113,14 @@ cp -a "$src" "$dest"
 chmod -R u+w "$dest"
 # dest is inside this repository. Stop git from using that checkout, or
 # apply skips every path that is not a file of RnpArmor itself.
-find "$root/third_party/patches" -name "mygo-${version}-*.patch" -type f -print | sort > "$root/out/mygo-patches.list"
 while IFS= read -r patch; do
+  [ -n "$patch" ] || continue
   GIT_CEILING_DIRECTORIES="$root" git -C "$dest" apply --whitespace=nowarn "$patch"
-done < "$root/out/mygo-patches.list"
-rm -f "$root/out/mygo-patches.list"
+done < "$list"
+if [ -z "$stamp" ]; then
+  echo "prepare-mygo: empty patch stamp" >&2
+  exit 1
+fi
 printf '%s\n' "$stamp" > "$dest/.rnparmor-stamp"
 cp "$root/go.mod" "$modfile"
 cp "$root/go.sum" "$sumfile"
