@@ -43,7 +43,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-deps-v3-
       - name: packages
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake python3 zlib1g-dev libbz2-dev pkg-config patchelf xvfb openbox scrot xdotool wmctrl libgtk-3-0 libgl1-mesa-dri libegl1 libgles2 fonts-dejavu-core fonts-noto-cjk imagemagick
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake python3 zlib1g-dev libbz2-dev pkg-config patchelf xvfb openbox scrot xdotool wmctrl libgtk-4-1 fonts-dejavu-core fonts-noto-cjk imagemagick
       - name: build pinned librnp
         run: bash scripts/build-librnp.sh
       - name: prepare pinned mygo

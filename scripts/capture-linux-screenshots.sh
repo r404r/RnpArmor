@@ -69,16 +69,25 @@ LIB=$(readlink -f "$LIB")
 SEEDER=$(readlink -f "$SEEDER")
 mkdir -p "$OUT"
 OUT=$(readlink -f "$OUT")
-DEMO_DIR="$HOME/RnpArmor-Demo"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/rnparmor-shot.XXXXXX")
 xdg=$(mktemp -d "${TMPDIR:-/tmp}/rnparmor-xdg.XXXXXX")
 chmod 700 "$xdg"
 export XDG_RUNTIME_DIR="$xdg"
+mkdir -p "$xdg/config" "$xdg/cache" "$xdg/data"
+# Screenshot scenes already skip the user config file. These directories
+# keep a missing scene from reading the real XDG config.
+export XDG_CONFIG_HOME="$xdg/config"
+export XDG_CACHE_HOME="$xdg/cache"
+export XDG_DATA_HOME="$xdg/data"
 export DISPLAY=:99
 export GDK_BACKEND=x11
+# Xvfb has no Vulkan device. MYGO_GPU=0 selects GSK Cairo. This is the CPU
+# path, not a Vulkan pass. LIBGL_ALWAYS_SOFTWARE only affects a GL fallback.
+export MYGO_GPU=0
 export LIBGL_ALWAYS_SOFTWARE=1
 export RNPARMOR_LIBRNP="$LIB"
+DEMO_DIR="$work/RnpArmor-Demo"
 
 CURRENT_CMD="init"
 LAST_LOG=""
@@ -512,6 +521,16 @@ capture_shot() {
   done
   if [[ -z "$wid" ]]; then
     FAIL_DETAIL="main window not found for $png_name"
+    echo "$FAIL_DETAIL" >&2
+    exit 1
+  fi
+  if ! grep -a 'libgtk-4' "/proc/${APP_PID}/maps" >/dev/null 2>&1; then
+    FAIL_DETAIL="GTK 4 was not mapped for $png_name"
+    echo "$FAIL_DETAIL" >&2
+    exit 1
+  fi
+  if grep -a 'libgtk-3' "/proc/${APP_PID}/maps" >/dev/null 2>&1; then
+    FAIL_DETAIL="GTK 3 was mapped for $png_name"
     echo "$FAIL_DETAIL" >&2
     exit 1
   fi

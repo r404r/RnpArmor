@@ -16,3 +16,8 @@ require (
 	github.com/richardlehane/msoleps v1.0.1 // indirect
 	golang.org/x/image v0.46.0 // indirect
 )
+
+// The required version stays v1.0.0-beta.4. prepare-mygo copies that module
+// and applies third_party/patches/mygo-v1.0.0-beta.4-*.patch. A plain go
+// build then uses the same tree as -modfile=out/go.mod.
+replace github.com/egoist/mygo => ./out/mygo-v1.0.0-beta.4

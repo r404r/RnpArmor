@@ -1,7 +1,8 @@
 #!/bin/sh
 # Copy pinned MyGo v1.0.0-beta.4 out of the module cache and apply
-# third_party/patches/mygo-v1.0.0-beta.4-*.patch. Writes out/go.mod, which
-# official builds pass with -modfile. This does not modify the module cache.
+# third_party/patches/mygo-v1.0.0-beta.4-*.patch. go.mod requires that
+# version and replaces it with this copy, so a later plain go build uses
+# the same tree as -modfile=out/go.mod. This does not modify the module cache.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
