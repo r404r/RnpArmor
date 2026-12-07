@@ -921,8 +921,11 @@ function Build-Package {
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
     # package_stage is the Windows package entry (-Stage package).
-    # It requires MyGo v1.0.0-beta.4 and does not apply the v0.10.0 hover patch.
-    # A drop still receives the paths MyGo delivers. Hover does not.
+    # It builds pinned MyGo v1.0.0-beta.4 plus third_party/patches/mygo-v1.0.0-beta.4-*.patch.
+    # The v0.10.0 hover patch is historical and is not applied. The module cache is not modified.
+    & (Join-Path $root "scripts\prepare-mygo.ps1")
+    $modfile = Join-Path $root "out\go.mod"
+    if ($env:GOFLAGS) { $env:GOFLAGS = "$env:GOFLAGS -modfile=$modfile" } else { $env:GOFLAGS = "-modfile=$modfile" }
     $pinned = & $go list -m -f "{{.Version}}" "github.com/egoist/mygo"
     if ($LASTEXITCODE -ne 0 -or $pinned -ne "v1.0.0-beta.4") {
         throw "package stage requires the pinned MyGo v1.0.0-beta.4, got $pinned"
