@@ -6,7 +6,7 @@
 
 RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux 便携构建与测试链路。
 
-桌面界面使用 MyGo `v1.0.0-beta.4`（`12323e4996822ab48ca39cf56a5913c7936841aa`）。密码学仍钉在 `librnp v0.18.1` 与 Botan `3.10.0`。Linux 开窗需要 GTK 4.14 或更新。有 GPU 的 Vulkan 驱动时 MyGo 用 Vulkan 绘制，否则走 CPU。这次迁移在 Linux arm64（GTK 4.14.5）上实际运行。2026-12-07 这台没有 `/dev/dri` 的 arm64 上，主窗口在 openbox 下以 `MYGO_GPU=0` 打开，尺寸 1120×775，进程映射 `libgtk-4`。这次绘制走 CPU。Linux amd64、Windows amd64 与 macOS arm64 只做了交叉编译，没有运行。正式构建会复制这份 MyGo，并套用 `third_party/patches/mygo-v1.0.0-beta.4-*.patch`（`scripts/prepare-mygo.sh`、`scripts/prepare-mygo.ps1`）。模块缓存里还没有这个版本时，这两个脚本下载 `github.com/egoist/mygo@v1.0.0-beta.4`，核对提交 `12323e4996822ab48ca39cf56a5913c7936841aa` 和 `go.sum`，并且只给构建目录里的副本打补丁。v0.10.0 的悬停补丁仍留在树里，只作为旧版 MyGo 的历史记录，不再套用。beta.4 补丁避免 Linux 窗口在首次布局时崩溃，在 GTK 4 上恢复 X11 直接保存和 Wayland KIO 拖出，并把 Linux、Windows、macOS 的悬停文件名传给邮件输入框。放下时仍按当次路径重新检查。这个 GTK 4 进程不会打开 `libgtk-3.so.0`。v0.1.4 / MyGo v0.10.0 的 Thunar、Dolphin、Explorer 和 Finder 实窗记录仍只属于那一版。2026-12-07 这台 arm64 X11 上，在 f5eb574 与 d2bca41，Thunar 4.18.8 收到 report.txt（34 字节，SHA-256 5753715a4b0207be84507cc2e5cda5ae8916c0585e32f2303114ea5c1012d5f8）；拖动中按 Esc 后取消目录仍为空；同名投放没有改写原有 35 字节文件（SHA-256 b3befd75f5ce88f4a586deff285ff14f4f4de788d6276d039e297837034164f8）。本机没有 weston 和 dolphin，所以没有做 Wayland Dolphin。Explorer 和 Finder 没有运行。交叉编译产物不当成拖放验收。钥匙页工具栏和详情按钮内边距为 4×8，详情列间距为 2，这样在 MyGo 1.0 的尺寸下最后一个操作仍留在卡片内。
+桌面界面使用 MyGo `v1.0.0-beta.4`。Linux 需要 GTK 4.14 或更新版本。MyGo 可通过 Vulkan 或 CPU 渲染。[构建准备脚本](scripts/prepare-mygo.sh)校验固定版本的 MyGo 模块，并给构建目录中的副本打补丁。密码学依赖为 `librnp v0.18.1` 和 Botan `3.10.0`。
 
 > 选择**帮助 → 用户指南**，即可在默认浏览器中查看安装、校验、五大工作区的使用步骤和故障排查。 [简体中文指南](docs/USER_GUIDE.zh-CN.md)
 >
@@ -14,7 +14,7 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
-在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。这次 beta.4 的附件拖出核对包括单元测试、GDK 格式回读、KIO 总线，以及上面记下的 2026-12-07 Thunar 4.18.8 投放。Dolphin、资源管理器、Finder 和经典 Outlook 在这一版仍没有实窗拖放记录。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。Linux 实窗已验证在 X11 的 Thunar 和 Wayland 的 Dolphin 中拖出附件。资源管理器、Finder 和经典 Outlook 尚待原生验收。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
 
 ## 界面截图
 

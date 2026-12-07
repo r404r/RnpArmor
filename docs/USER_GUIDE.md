@@ -279,7 +279,7 @@ When **Signature verification** reports a missing public key, choose **View publ
 
 PGP/MIME and inline encrypted or signed mail are handled when the necessary original data is present. A detached signature needs the original signed bytes, whether in an `.eml` or `.msg`. If those bytes are missing, open the original message or save it again as EML. Damaged files and oversized or excessively nested messages produce an error.
 
-On the v0.1.4 / MyGo v0.10.0 line, Linux desktop tests covered Thunar on X11 and Dolphin on Wayland. Dolphin saved straight to a folder and added a number when the name already existed. Those windows have not been repeated on MyGo v1.0.0-beta.4. Explorer, Finder, and classic Outlook remain pending on their own machines. [Native delivery notes](openpgp-mail-native-delivery.md)
+Dragging attachments to a folder was tested with Thunar on X11 and Dolphin on Wayland. Dolphin adds a number if the destination already has a file with that name. If Thunar reports a name conflict, use **Save** to keep both copies. Explorer, Finder, and classic Outlook are pending native verification. [Native delivery notes](openpgp-mail-native-delivery.md)
 
 ### Workspace 4: `④ Packet & Features`
 

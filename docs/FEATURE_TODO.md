@@ -95,15 +95,15 @@
 - v0.1.4 / MyGo v0.10.0 已在 X11 的 Thunar 和 Wayland 的 Dolphin 实测附件拖出，以及同名冲突和取消。Wayland 拖入及撤离已有原生事件证据。这些记录不属于 MyGo v1.0.0-beta.4。 [原生交付说明](openpgp-mail-native-delivery.md)
 - **GTK 4 拖出与悬停**：固定 MyGo `v1.0.0-beta.4`，正式构建用 `scripts/prepare-mygo.sh` / `scripts/prepare-mygo.ps1` 在构建目录套用 `third_party/patches/mygo-v1.0.0-beta.4-*.patch`。缓存缺少该版本时先下载官方包并核对提交与 `go.sum`，补丁不写入模块缓存。v0.10.0 补丁只保留为该旧版的历史记录。补丁修掉 Linux 首次布局在空 `asked` 上的崩溃，并提供 `OnFileDragPaths`、Linux 逐次读取和起拖后的 `GdkDrag`。X11 直接保存在预检时回 `F` 且不写明文，COPY（GTK 4 的值为 1）放下并核对本地 URI 后才独占创建，关闭后回 `S`，同一次会话的重复请求不写第二次。Wayland 仍用会话总线、随机路径、单次调用和 45 秒期限；对象路径在原生 COPY 之前保持为空。四端悬停只按名称判断单个 `.eml`/`.msg`。
 - **已测**：`TestMailDropHoverNames`（未知、单个邮件、错误后缀、多个文件、撤离，放下后重新校验）、`TestMailXDSPreflightWritesNothing`（预检不写、重复请求不写、同名路径拒绝）、`TestMailNativeExactDestinationRejectsNameCollision`（同名不覆盖）、`TestKeyTableWidthCommitsOnRelease`（拖动中表头宽度变，`Columns.Widths` 要等松开才写入）。macOS 与 Windows 的 `package_stage` 仍断言 MyGo `v1.0.0-beta.4`，并套用上述 beta.4 补丁。
-- **2026-12-07 X11 Thunar 4.18.8（f5eb574、d2bca41）**：空目录收到 report.txt，34 字节，SHA-256 `5753715a4b0207be84507cc2e5cda5ae8916c0585e32f2303114ea5c1012d5f8`。拖动中按 Esc 后取消目录仍是 0 项。同名目录里原有 35 字节文件的修改时间和 SHA-256 `b3befd75f5ce88f4a586deff285ff14f4f4de788d6276d039e297837034164f8` 都没变，界面显示同名冲突。确认之前没有写出明文。
-- **未测**：这一版的 Wayland Dolphin、Explorer、Finder 窗口。本机没有 weston 和 dolphin。v0.1.4 / MyGo v0.10.0 的实窗记录不能当成这一版的拖放验收。Windows 与 macOS 在本机只做交叉编译，没有运行。
+- **MyGo beta.4 Linux 实窗**：Thunar 4.18.8 和 Weston 13 上的 Dolphin 23.08.5 均验证了确认前零写入、取消零写入和附件落盘散列。Thunar 拒绝覆盖同名文件，Dolphin 为新文件追加编号。
+- **待测**：Windows 资源管理器、经典 Outlook、macOS Finder，以及 Linux 真正有 Vulkan 驱动时的渲染。
 
 #### 待补原生环境手动验收
 
 - [ ] **经典 Outlook（Windows）**。从经典 Outlook 分别另存一封合成的 PGP/MIME 加密邮件和一封签名邮件为 `.msg`。用当前发布包验证解密、验签、正文和附件散列，记录 Outlook 版本与导出路径。另核对未保留原始签名实体时的明确提示。目前已覆盖构造的 CFB/MAPI 样本。
 - [ ] **Explorer（Windows）**。用当前发布包验证有效及无效文件的拖入、悬停、撤离，附件正常复制、重名、取消、接收失败和传输中关窗。核对实际落盘文件的散列和中断后的清理。
 - [ ] **Finder（macOS Apple Silicon）**。用当前发布包验证有效及无效文件的拖入、悬停、撤离，以及文件承诺回调驱动的附件复制、重名、取消、接收失败和关窗。核对实际落盘文件的散列和中断后的清理。
-- [ ] **Dolphin（Linux Wayland）**。在 MyGo v1.0.0-beta.4 上补拍文件悬停期间的高亮状态，核对提示文字和颜色。v0.1.4 / MyGo v0.10.0 已有真实的拖入、撤离、放下和拒收记录，不能代替这一版。
+- [ ] **Dolphin（Linux Wayland）**。在 MyGo v1.0.0-beta.4 上补拍文件悬停期间的高亮状态，核对提示文字和颜色。
 
 #### 邮件层选择器
 

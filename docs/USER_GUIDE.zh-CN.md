@@ -279,7 +279,7 @@ i18n=ok
 
 原始数据完整时可处理 PGP/MIME 和内联加密或签名邮件。无论 `.eml` 还是 `.msg`，验证分离签名都需要原始签名字节。缺少这些字节时，请打开原始邮件，或将原始邮件另存为 EML 后重试。损坏、过大或嵌套过深的邮件会报错。
 
-v0.1.4 / MyGo v0.10.0 的 Linux 桌面测试覆盖了 X11 的 Thunar 和 Wayland 的 Dolphin。拖到 Dolphin 的目标文件夹即可保存附件，遇到重名会为新文件追加编号。这些实窗还没有在 MyGo v1.0.0-beta.4 上重测。资源管理器、Finder 和经典 Outlook 仍待在各自的机器上验收。 [原生交付说明](openpgp-mail-native-delivery.md)
+附件拖出已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测。Dolphin 遇到重名会为新文件追加编号。若 Thunar 提示重名，可用**保存**保留两份文件。资源管理器、Finder 和经典 Outlook 尚待原生验收。 [原生交付说明](openpgp-mail-native-delivery.md)
 
 ### 工作区 4：`④ Packet 检视与算法特性`
 

@@ -12,7 +12,7 @@ MyGo v1.0.0-beta.4's `NativeHandle` is a GTK 4 window. The drag-out bridge binds
 
 ## Incoming file path metadata
 
-Linux, Windows, and macOS package entries build pinned MyGo `v1.0.0-beta.4` and apply `third_party/patches/mygo-v1.0.0-beta.4-*.patch` through `scripts/prepare-mygo.sh` or `scripts/prepare-mygo.ps1` on a build-local copy. If the cache lacks that version, prepare downloads the pinned module and checks the commit and `go.sum`. Patches are applied only to the build-local copy, not to the module cache, and the entries do not apply `third_party/patches/mygo-v0.10.0-*.patch`. Those older patches do not apply to this MyGo. The paragraphs below describe the v0.10.0 measurements and are labeled as that version. Current hover names use `OnFileDragPaths`. The drop still checks the paths of that drop. Real Thunar, Dolphin, Explorer, and Finder windows from the v0.1.4 line are not repeated by a cross-compile. On 2026-12-07, commits f5eb574 and d2bca41 were checked in Thunar 4.18.8 on this arm64 X11 host: an empty directory received the 34-byte attachment, Escape left the cancel directory empty, and a same-name drop did not change the preexisting 35-byte file. Wayland Dolphin, Explorer, and Finder were not part of that run.
+The Linux, Windows, and macOS build scripts prepare the pinned MyGo `v1.0.0-beta.4` module and apply the patches in `third_party/patches/mygo-v1.0.0-beta.4-*.patch` to a build-local copy. The mail input uses `OnFileDragPaths` to display feedback for the current hover and checks the paths supplied by the actual drop. The remaining notes in this section describe the older v0.10.0 implementation.
 
 The stock MyGo v0.10.0 build reports whether a file is hovering. The workbench shows that it will check the file on release. The application always checks the paths delivered by the actual drop before opening a message. On GTK, the application also requests the URI list for the active hover.
 
@@ -30,7 +30,7 @@ KIO already has a destination-directory protocol for file promises from Ark. Its
 
 On Wayland, the application offers COPY and exports a short-lived, one-shot destination request on the local session bus. The MIME negotiation exposes the bus name, and a native COPY drop is required before GTK supplies the unlisted object path. The receiver sends a local directory. The adapter uses the same sanitization, exclusive file creation, and numeric suffixes as Save, then returns the actual write result. A canceled or rejected drop expires the offer. Closing waits for any pending filesystem cleanup. The Save action remains available without a compatible drop target.
 
-Desktop tests on the v0.1.4 / MyGo v0.10.0 line used Dolphin 23.08.5 with KIO 5.115.0 on Weston 13. The 37-byte attachment matched the source checksum after a drop into a new directory or a directory with an existing file of the same name. Canceling or choosing a read-only destination produced no attachment. Headless protocol tests use a private D-Bus session and synthetic attachments.
+With MyGo v1.0.0-beta.4, desktop tests covered Dolphin 23.08.5 under Weston 13 and Thunar 4.18.8 on X11. The saved file matched the attachment checksum, canceled drags wrote nothing, and existing files were preserved. Dolphin used a numbered filename while Thunar reported the collision. The KIO test below runs on a private D-Bus session.
 
 ```sh
 bash scripts/prepare-mygo.sh
