@@ -458,11 +458,10 @@ func (d *mailGTKDrag) noteRequest(owner uintptr, target uint64, path string, dro
 	same := d.delivery.phase != xdsIdle && d.delivery.owner == owner && d.delivery.target == target && path != "" && d.delivery.path == path
 	accepted := dropAccepted && !d.canceled && path != ""
 	next, reply, write, _ := mailXDSAdvance(d.delivery.phase, d.delivery.reply, 'R', accepted, same, false)
-	d.delivery.phase = next
-	if reply != 0 {
-		d.delivery.reply = reply
-	}
+	// This reply is for the current request only. A request for a different
+	// destination must not change the pending receipt for the bound delivery.
 	if write {
+		d.delivery.phase = next
 		d.delivery.owner = owner
 		d.delivery.target = target
 		d.delivery.path = path

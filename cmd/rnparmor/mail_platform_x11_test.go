@@ -156,6 +156,29 @@ func TestMailXDSCommitSurvivesCancel(t *testing.T) {
 	}
 }
 
+func TestMailXDSOtherDestinationKeepsCommittedReceipt(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first", "report.txt")
+	other := filepath.Join(dir, "other", "report.txt")
+	d := &mailGTKDrag{}
+
+	if reply, write := d.noteRequest(1, 2, first, true); reply != 0 || !write {
+		t.Fatalf("first destination replied %q, write = %v", reply, write)
+	}
+	if reply, cleanup, _ := d.noteCommit(nil); reply != 'S' || cleanup {
+		t.Fatalf("commit replied %q, cleanup = %v", reply, cleanup)
+	}
+	if reply, write := d.noteRequest(1, 2, other, true); reply != 'F' || write {
+		t.Fatalf("other destination replied %q, write = %v", reply, write)
+	}
+	if d.delivery.reply != 'S' || d.delivery.path != first {
+		t.Fatalf("pending receipt for %q is %q, want success for %q", d.delivery.path, d.delivery.reply, first)
+	}
+	if reply, write := d.noteRequest(1, 2, first, true); reply != 'S' || write {
+		t.Fatalf("first destination retry replied %q, write = %v", reply, write)
+	}
+}
+
 func TestMailXDSCancelBeforeCommitRemovesLateFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "report.txt")
