@@ -13,6 +13,7 @@ func (s *uiState) viewMailAttachments() {
 
 	items := m.attachments.items
 	canSave := m.save == nil && !m.picking && !m.warnOpen
+	armed := m.dragArmedSignal()
 	rnpCard().Style(style.Padding(14), style.Gap(7)).Children(func() {
 		ui.Text(s.mailText("attachments")).Style(style.FontSize(16), style.FontWeight(style.Bold))
 		if m.platform != nil {
@@ -41,9 +42,9 @@ func (s *uiState) viewMailAttachments() {
 						kind = s.mailText("unknown")
 					}
 					ui.Text(mailByteSize(len(item.Bytes))+" · "+kind).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
-					if m.dragArmed == i+1 {
+					ui.Show(func() bool { return armed.Get() == i+1 }, func() {
 						ui.Text(s.mailText("drag_again")).Style(style.FontSize(12))
-					}
+					})
 				})
 				rnpButton(s.mailText("save")).Disabled(!canSave).Label(fmt.Sprintf(s.mailText("save_attachment"), item.Name)).OnClick(func() {
 					if canSave {

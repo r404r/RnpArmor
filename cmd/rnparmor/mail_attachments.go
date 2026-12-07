@@ -363,6 +363,7 @@ func (s *uiState) confirmMailPlaintext(action func()) {
 
 func (s *uiState) makeMailDragSource(index int, item mailpgp.Attachment) mailDragSource {
 	set := s.mail.attachments
+	armed := s.mail.dragArmedSignal()
 	return mailDragSource{
 		Name: item.Name, MediaType: item.MediaType, Size: int64(len(item.Bytes)),
 		Begin: func() *mailFilePromise {
@@ -373,14 +374,14 @@ func (s *uiState) makeMailDragSource(index int, item mailpgp.Attachment) mailDra
 			if !m.warnAccepted {
 				// The first drag asks for permission. The next gesture gives
 				// the adapter a fresh native pointer event to start a drag.
-				s.confirmMailPlaintext(func() { m.dragArmed = index + 1 })
+				s.confirmMailPlaintext(func() { armed.Set(index + 1) })
 				return nil
 			}
 			items, release := set.borrow()
 			if release == nil {
 				return nil
 			}
-			m.dragArmed = 0
+			armed.Set(0)
 			m.dragProblem = ""
 			return &mailFilePromise{Context: set.ctx, item: items[index], set: set, release: release}
 		},

@@ -45,7 +45,7 @@ type mailWorkbench struct {
 	warnAccepted bool
 	afterWarning func()
 	dragProblem  string
-	dragArmed    int // index + 1, for the first drag after the warning
+	dragArmed    *ui.Signal[int] // index + 1, for the first drag after the warning
 
 	keyPreview func(context.Context, mailpgp.KeyInspect) (mailpgp.KeyPreview, error)
 	keyApply   func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error)
@@ -68,6 +68,13 @@ type mailKeyHold struct {
 	workspace string
 	picked    int
 	pickedSet bool
+}
+
+func (m *mailWorkbench) dragArmedSignal() *ui.Signal[int] {
+	if m.dragArmed == nil {
+		m.dragArmed = ui.NewSignal(0)
+	}
+	return m.dragArmed
 }
 
 type mailJob struct {

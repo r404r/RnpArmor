@@ -488,8 +488,8 @@ func TestMailConfirmRestoresDragAndSave(t *testing.T) {
 		if err := screen.Click(state.mailText("continue")); err != nil {
 			t.Fatal(err)
 		}
-		if !state.mail.warnAccepted || state.mail.warnOpen || state.mail.dragArmed != 1 || probe.binds != 2 {
-			t.Fatalf("after continue accepted=%v warning=%v armed=%d binds=%d", state.mail.warnAccepted, state.mail.warnOpen, state.mail.dragArmed, probe.binds)
+		if armed := state.mail.dragArmed.Peek(); !state.mail.warnAccepted || state.mail.warnOpen || armed != 1 || probe.binds != 2 {
+			t.Fatalf("after continue accepted=%v warning=%v armed=%d binds=%d", state.mail.warnAccepted, state.mail.warnOpen, armed, probe.binds)
 		}
 		if !slices.Contains(screen.Texts(), state.mailText("drag_again")) {
 			t.Fatalf("second-drag hint missing: %q", screen.Texts())
@@ -500,6 +500,12 @@ func TestMailConfirmRestoresDragAndSave(t *testing.T) {
 			t.Fatalf("second gesture begins=%d formats=%v", probe.begins, drag)
 		}
 		endMailDrag(screen, at)
+		if slices.Contains(screen.Texts(), state.mailText("drag_again")) {
+			t.Fatalf("second-drag hint remained after the native gesture: %q", screen.Texts())
+		}
+		if probe.binds != 2 {
+			t.Fatalf("clearing the hint rebound the drag source %d times", probe.binds)
+		}
 		if err := screen.Click(state.mailText("save")); err != nil {
 			t.Fatal(err)
 		}
@@ -531,8 +537,8 @@ func assertMailCancelRestoresSave(t *testing.T, dismiss func(*ui.Tester, *uiStat
 	}
 	endMailDrag(screen, at)
 	dismiss(screen, state)
-	if state.mail.warnOpen || state.mail.warnAccepted || state.mail.dragArmed != 0 || probe.binds != 2 {
-		t.Fatalf("after dismiss warning=%v accepted=%v armed=%d binds=%d", state.mail.warnOpen, state.mail.warnAccepted, state.mail.dragArmed, probe.binds)
+	if armed := state.mail.dragArmed.Peek(); state.mail.warnOpen || state.mail.warnAccepted || armed != 0 || probe.binds != 2 {
+		t.Fatalf("after dismiss warning=%v accepted=%v armed=%d binds=%d", state.mail.warnOpen, state.mail.warnAccepted, armed, probe.binds)
 	}
 	if err := screen.Click(state.mailText("save")); err != nil {
 		t.Fatal(err)
