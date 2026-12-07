@@ -220,21 +220,9 @@ if ! command -v identify >/dev/null 2>&1; then
   echo "identify not found; screenshot metrics will use python3" >&2
 fi
 
-first_id() {
-  awk 'NF { print; exit }'
-}
-
 search_window() {
   local pid="$1"
-  local ids=""
-  ids=$(xdotool search --onlyvisible --name "RnpArmor" 2>/dev/null || true)
-  if [[ -z "${ids//[$' \t\n']/}" ]]; then
-    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null || true)
-  fi
-  if [[ -z "${ids//[$' \t\n']/}" ]]; then
-    ids=$(xdotool search --onlyvisible --name ".*" 2>/dev/null || true)
-  fi
-  printf '%s\n' "$ids" | first_id || true
+  xdotool search --onlyvisible --all --pid "$pid" --name '^RnpArmor$' --limit 1 2>/dev/null
 }
 
 png_metrics() {
@@ -495,6 +483,7 @@ capture_shot() {
   local png="$OUT/$png_name"
   local log="$work/$png_name.log"
   local wid=""
+  local maps
   local _
 
   stop_app
@@ -507,7 +496,7 @@ capture_shot() {
   APP_PID=$!
 
   CURRENT_CMD="find-window-$png_name"
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 10); do
     if ! kill -0 "$APP_PID" 2>/dev/null; then
       FAIL_DETAIL="rnparmor exited before the window appeared ($png_name)"
       echo "$FAIL_DETAIL" >&2
@@ -517,19 +506,24 @@ capture_shot() {
     if [[ -n "$wid" ]]; then
       break
     fi
-    sleep 0.5
+    sleep 2
   done
   if [[ -z "$wid" ]]; then
     FAIL_DETAIL="main window not found for $png_name"
     echo "$FAIL_DETAIL" >&2
     exit 1
   fi
-  if ! grep -a 'libgtk-4' "/proc/${APP_PID}/maps" >/dev/null 2>&1; then
+  if ! maps=$(cat "/proc/${APP_PID}/maps"); then
+    FAIL_DETAIL="cannot read RnpArmor library mappings for $png_name"
+    echo "$FAIL_DETAIL" >&2
+    exit 1
+  fi
+  if [[ "$maps" != */libgtk-4.so* ]]; then
     FAIL_DETAIL="GTK 4 was not mapped for $png_name"
     echo "$FAIL_DETAIL" >&2
     exit 1
   fi
-  if grep -a 'libgtk-3' "/proc/${APP_PID}/maps" >/dev/null 2>&1; then
+  if [[ "$maps" == */libgtk-3.so* ]]; then
     FAIL_DETAIL="GTK 3 was mapped for $png_name"
     echo "$FAIL_DETAIL" >&2
     exit 1
