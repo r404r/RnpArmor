@@ -5,7 +5,10 @@ package main
 import (
 	"bytes"
 	"os"
+	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/transfer"
 )
 
 func TestMailGTK4BridgeDoesNotOpenGTK3(t *testing.T) {
@@ -23,6 +26,7 @@ func TestMailGTK4BridgeDoesNotOpenGTK3(t *testing.T) {
 		"libgtk-4.so.1",
 		"gdk_drag_get_surface",
 		"gdk_drag_get_selected_action",
+		"g_signal_stop_emission",
 		"XdndDirectSave0",
 		"mailXDSDecide",
 	} {
@@ -33,6 +37,9 @@ func TestMailGTK4BridgeDoesNotOpenGTK3(t *testing.T) {
 	fnAt := bytes.Index(src, []byte("func newMailPlatform"))
 	if fnAt < 0 || bytes.Contains(src[fnAt:], []byte("libgtk-3")) {
 		t.Fatal("newMailPlatform opens GTK 3")
+	}
+	if bytes.Contains(src, []byte("*mailCAt[int32](ev, 0) = 0")) {
+		t.Fatal("xevent hook still rewrites the event")
 	}
 }
 
@@ -74,5 +81,43 @@ func TestMailXDSPreflightWritesNothing(t *testing.T) {
 		if localMailXDSPath(bad, "sample.txt") != "" {
 			t.Fatalf("accepted unsafe destination %s", bad)
 		}
+	}
+}
+
+func TestMailXDSPlanBindsOneDelivery(t *testing.T) {
+	if reply, write := mailXDSPlan(false, xdsIdle, false, 0); reply != 'F' || write {
+		t.Fatalf("preflight %q write %v", reply, write)
+	}
+	if reply, write := mailXDSPlan(true, xdsIdle, false, 0); reply != 0 || !write {
+		t.Fatalf("first write %q write %v", reply, write)
+	}
+	if reply, write := mailXDSPlan(true, xdsWriting, true, 0); reply != 0 || write {
+		t.Fatalf("duplicate while writing %q write %v", reply, write)
+	}
+	if reply, write := mailXDSPlan(true, xdsWriting, false, 0); reply != 'F' || write {
+		t.Fatalf("different target while writing %q write %v", reply, write)
+	}
+	if reply, write := mailXDSPlan(true, xdsDone, true, 'S'); reply != 'S' || write {
+		t.Fatalf("replay %q write %v", reply, write)
+	}
+	if reply, write := mailXDSPlan(true, xdsDone, true, 'F'); reply != 'F' || write {
+		t.Fatalf("replay failure %q write %v", reply, write)
+	}
+	if reply, write := mailXDSPlan(true, xdsDone, false, 'S'); reply != 'F' || write {
+		t.Fatalf("different path after success %q write %v", reply, write)
+	}
+}
+
+func TestMailXDSFormatSurvivesGDK(t *testing.T) {
+	want := []string{"application/x-rnparmor-mail-drag", mailXDSFormat}
+	got, err := mailGDKMimeTypes(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("gdk formats %q", got)
+	}
+	if !slices.Equal(mailX11Offer().Formats(), []transfer.Format{transfer.Format(want[0]), transfer.Format(want[1])}) {
+		t.Fatalf("offer formats %v", mailX11Offer().Formats())
 	}
 }

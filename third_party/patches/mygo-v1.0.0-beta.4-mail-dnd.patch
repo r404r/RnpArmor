@@ -1,7 +1,7 @@
 diff --git a/transfer/drag.go b/transfer/drag.go
 --- a/transfer/drag.go
 +++ b/transfer/drag.go
-@@ -48,6 +48,14 @@
+@@ -48,6 +48,32 @@
  	// startup failure and source-window destruction. Delete or remove the
  	// original only after a successful Move; MyGo never deletes files.
  	Done func(Result)
@@ -13,6 +13,24 @@ diff --git a/transfer/drag.go b/transfer/drag.go
 +	// exists. On Linux, handle is the GdkDrag pointer. Other platforms
 +	// do not call it. Nil is the default.
 +	Native func(handle uintptr)
++}
++
++// nextDragLive is installed by the drag's data function and copied onto
++// that drag once. A later drag must not replace a callback the platform
++// is already using.
++var nextDragLive func(Format) ([]byte, bool, error)
++
++// SetNextDragLive binds live to the drag whose data function is running.
++// Drag start takes the binding before another drag can replace it.
++func SetNextDragLive(live func(Format) ([]byte, bool, error)) {
++	nextDragLive = live
++}
++
++// TakeNextDragLive returns the binding from SetNextDragLive and clears it.
++func TakeNextDragLive() func(Format) ([]byte, bool, error) {
++	live := nextDragLive
++	nextDragLive = nil
++	return live
  }
  
  // Result reports the destination's final effect. None means no drop.
@@ -67,7 +85,24 @@ diff --git a/content.go b/content.go
 diff --git a/internal/linux/gdkcontent.go b/internal/linux/gdkcontent.go
 --- a/internal/linux/gdkcontent.go
 +++ b/internal/linux/gdkcontent.go
-@@ -70,6 +70,8 @@
+@@ -4,6 +4,7 @@
+ 
+ import (
+ 	"errors"
++	"runtime"
+ 	"slices"
+ 	"sort"
+ 	"strings"
+@@ -33,6 +34,8 @@
+ 	gMemoryOutputStreamStealBytes   func(s ptr) ptr
+ 	gOutputStreamSpliceAsync        func(out, in ptr, flags, prio int32, cancellable, cb, data ptr)
+ 	gOutputStreamSpliceFinish       func(out, res ptr, gerr *ptr) int64
++	gInputStreamReadAllAsync        func(stream ptr, buf unsafe.Pointer, count uintptr, prio int32, cancellable, cb, data ptr)
++	gInputStreamReadAllFinish       func(stream, res ptr, read *uintptr, gerr *ptr) bool
+ 
+ 	gdkContentProviderGetType   func() ptr
+ 	gObjectWeakRef              func(obj, notify, data ptr)
+@@ -70,6 +73,8 @@
  	extra    map[string][]byte // bytes of MIME types besides the data's
  	mimes    []string
  	released func()
@@ -76,7 +111,7 @@ diff --git a/internal/linux/gdkcontent.go b/internal/linux/gdkcontent.go
  }
  
  // initContentCallbacks makes MyGoContentProvider's functions, which the
-@@ -155,6 +157,11 @@
+@@ -155,6 +160,11 @@
  
  // read returns the bytes of a MIME type: files go as a URI list.
  func (c *lazyContent) read(mime string) ([]byte, error) {
@@ -88,13 +123,23 @@ diff --git a/internal/linux/gdkcontent.go b/internal/linux/gdkcontent.go
  	if b, ok := c.extra[mime]; ok {
  		return b, nil
  	}
-@@ -341,6 +348,44 @@
+@@ -190,6 +200,8 @@
+ 		mustBind(o, &gMemoryOutputStreamStealBytes, "g_memory_output_stream_steal_as_bytes")
+ 		mustBind(o, &gOutputStreamSpliceAsync, "g_output_stream_splice_async")
+ 		mustBind(o, &gOutputStreamSpliceFinish, "g_output_stream_splice_finish")
++		mustBind(o, &gInputStreamReadAllAsync, "g_input_stream_read_all_async")
++		mustBind(o, &gInputStreamReadAllFinish, "g_input_stream_read_all_finish")
+ 		mustBind(o, &gCancellableNew, "g_cancellable_new")
+ 		mustBind(o, &gCancellableCancel, "g_cancellable_cancel")
+ 		mustBind(o, &gTaskNew, "g_task_new")
+@@ -341,6 +353,53 @@
  	gOutputStreamSpliceAsync(out, stream, closeBoth, 0, cancellable, cbAsyncReady, id)
  }
  
 +// readDropLimited reads at most limit bytes of a GdkDrop MIME type.
 +// cancellable abandons the read. done is nil when the read fails, is
-+// cancelled, or is longer than limit.
++// cancelled, or is longer than limit. The byte read is asynchronous, so
++// the GTK main thread does not wait on the stream.
 +func readDropLimited(drop ptr, mime string, cancellable ptr, limit int, done func([]byte)) {
 +	loadContent()
 +	mimes := []*byte{cs(mime), nil}
@@ -110,22 +155,30 @@ diff --git a/internal/linux/gdkcontent.go b/internal/linux/gdkcontent.go
 +			done(nil)
 +			return
 +		}
-+		defer gObjectUnref(stream)
 +		if limit <= 0 {
++			gObjectUnref(stream)
 +			done(nil)
 +			return
 +		}
 +		buf := make([]byte, limit+1)
-+		var n uintptr
-+		ok := gInputStreamReadAll(stream, unsafe.Pointer(&buf[0]), uintptr(len(buf)), &n, cancellable, &gerr)
-+		if gerr != 0 {
-+			gErrorFree(gerr)
-+		}
-+		if !ok || n == 0 || int(n) > limit {
-+			done(nil)
-+			return
-+		}
-+		done(append([]byte(nil), buf[:n]...))
++		var pin runtime.Pinner
++		pin.Pin(&buf[0])
++		readID := pending.add(func(source, res ptr) {
++			pin.Unpin()
++			defer gObjectUnref(stream)
++			var n uintptr
++			var gerr ptr
++			ok := gInputStreamReadAllFinish(stream, res, &n, &gerr)
++			if gerr != 0 {
++				gErrorFree(gerr)
++			}
++			if !ok || n == 0 || int(n) > limit {
++				done(nil)
++				return
++			}
++			done(append([]byte(nil), buf[:n]...))
++		})
++		gInputStreamReadAllAsync(stream, unsafe.Pointer(&buf[0]), uintptr(len(buf)), 0, cancellable, cbAsyncReady, readID)
 +	})
 +	gdkDropReadAsync(drop, &mimes[0], 0, cancellable, cbAsyncReady, id)
 +}
@@ -136,20 +189,33 @@ diff --git a/internal/linux/gdkcontent.go b/internal/linux/gdkcontent.go
 diff --git a/internal/linux/surface.go b/internal/linux/surface.go
 --- a/internal/linux/surface.go
 +++ b/internal/linux/surface.go
-@@ -279,6 +279,7 @@
+@@ -279,6 +279,8 @@
  	dragEscaped  bool
  	dropTarget   ptr
  	dataDrop     *gtkDataDrop
 +	fileHover    *fileHover
++	hoverGen     uint64
  	// layers is the overlay of the area over web, the GtkFixed of the
  	// web views under it, and placed where the content shows them
  	// (webview.go), once the window has some.
+@@ -338,6 +340,7 @@
+ }
+ 
+ func (s *surface) destroy() {
++	s.cancelFileHover()
+ 	s.cancelPendingDrop()
+ 	s.CancelDataDrag()
+ 	s.setLastPointer(0)
 diff --git a/internal/linux/surface_drop.go b/internal/linux/surface_drop.go
 --- a/internal/linux/surface_drop.go
 +++ b/internal/linux/surface_drop.go
-@@ -83,14 +83,17 @@
+@@ -82,15 +82,21 @@
+ 			return 0
  		}
  		d, _ := gtkOffer(drop)
++		if h := s.fileHover; h != nil && h.drop == drop && len(h.paths) > 0 {
++			d.FilePaths = append([]string(nil), h.paths...)
++		}
  		if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
 +			s.cancelFileHover()
  			return 0
@@ -165,7 +231,15 @@ diff --git a/internal/linux/surface_drop.go b/internal/linux/surface_drop.go
  			s.send(platform.SurfaceEvent{Kind: platform.DataDragLeave, Drag: &platform.DataDragEvent{}})
  		}
  	})
-@@ -293,7 +296,13 @@
+@@ -99,6 +105,7 @@
+ 		if s == nil {
+ 			return false
+ 		}
++		s.cancelFileHover()
+ 		d, from := gtkOffer(drop)
+ 		if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
+ 			return false
+@@ -293,7 +300,13 @@
  		return
  	}
  	loadDrops()
@@ -180,7 +254,7 @@ diff --git a/internal/linux/surface_drop.go b/internal/linux/surface_drop.go
  	defer gObjectUnref(provider)
  	// From where the press was, in the surface's coordinates.
  	px, py := surfacePoint(s.lastPointer)
-@@ -316,6 +325,9 @@
+@@ -316,6 +329,9 @@
  	dragSources[drag] = s
  	connect(drag, "cancel", cbDragCancel, 0)
  	connect(drag, "dnd-finished", cbDragFinished, 0)
@@ -190,15 +264,20 @@ diff --git a/internal/linux/surface_drop.go b/internal/linux/surface_drop.go
  	if len(r.Preview) > 0 && len(r.Preview) >= r.Width*r.Height*4 {
  		bytes := gBytesNew(unsafe.Pointer(&r.Preview[0]), uintptr(r.Width*r.Height*4))
  		t := gdkMemoryTextureNew(int32(r.Width), int32(r.Height), 0, bytes, uintptr(r.Width*4)) // premultiplied BGRA
-@@ -340,6 +352,62 @@
+@@ -340,6 +356,67 @@
  	}
  }
  
-+// fileHover is one cancelable text/uri-list read for the drag over this
-+// surface. A later leave, drop, or another drag discards its result.
++// fileHover is one bounded text/uri-list read for the drag over this
++// surface. Leave, drop, destroy, and a newer drag bump hoverGen so the
++// callback is discarded. paths, once known, stay with this drop so a
++// later motion does not start another read.
 +type fileHover struct {
 +	drop   ptr
 +	cancel ptr
++	gen    uint64
++	x, y   float64
++	paths  []string
 +}
 +
 +func (s *surface) cancelFileHover() {
@@ -207,6 +286,7 @@ diff --git a/internal/linux/surface_drop.go b/internal/linux/surface_drop.go
 +		return
 +	}
 +	s.fileHover = nil
++	s.hoverGen++
 +	if h.cancel != 0 {
 +		gCancellableCancel(h.cancel)
 +		gObjectUnref(h.cancel)
@@ -217,36 +297,35 @@ diff --git a/internal/linux/surface_drop.go b/internal/linux/surface_drop.go
 +}
 +
 +// noteFileHover reads text/uri-list once per drag, at most 64 KiB, and
-+// sends the names when they arrive. It does not read before the pointer
-+// is over a target that accepted the drag.
++// sends the names at the latest pointer position. It does not read before
++// the pointer is over a target that accepted the drag, and it does not
++// block the GTK main thread on the stream.
 +func (s *surface) noteFileHover(drop ptr, x, y float64, d *platform.DataDragEvent) {
 +	if d == nil || !d.HasFiles || len(d.FilePaths) > 0 || s.w.closed {
 +		return
 +	}
-+	if s.fileHover != nil && s.fileHover.drop == drop {
++	if h := s.fileHover; h != nil && h.drop == drop {
++		h.x, h.y = x, y
 +		return
 +	}
 +	s.cancelFileHover()
 +	cancel := gCancellableNew()
-+	h := &fileHover{drop: gObjectRef(drop), cancel: cancel}
++	h := &fileHover{drop: gObjectRef(drop), cancel: cancel, gen: s.hoverGen, x: x, y: y}
 +	s.fileHover = h
 +	readDropLimited(drop, string(transfer.URIList), cancel, 64<<10, func(buf []byte) {
-+		if s.fileHover != h {
++		if s.fileHover != h || h.gen != s.hoverGen {
 +			return
-+		}
-+		s.fileHover = nil
-+		if h.cancel != 0 {
-+			gObjectUnref(h.cancel)
-+		}
-+		if h.drop != 0 {
-+			gObjectUnref(h.drop)
 +		}
 +		if s.w.closed || buf == nil {
 +			return
 +		}
-+		d2, _ := gtkOffer(drop)
-+		d2.FilePaths = uriListPaths(buf)
-+		s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d2})
++		h.paths = uriListPaths(buf)
++		if len(h.paths) == 0 {
++			return
++		}
++		d2, _ := gtkOffer(h.drop)
++		d2.FilePaths = append([]string(nil), h.paths...)
++		s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: h.x, Y: h.y, Drag: d2})
 +	})
 +}
 +
@@ -491,3 +570,18 @@ diff --git a/internal/darwin/surface_drag.go b/internal/darwin/surface_drag.go
  func (s *surface) nativeDataOperation(info id) uint {
  	if !s.nativeDataEvent(info, platform.DataDragOver) {
  		return 0
+diff --git a/ui/dragdrop.go b/ui/dragdrop.go
+--- a/ui/dragdrop.go
++++ b/ui/dragdrop.go
+@@ -266,6 +266,11 @@
+ 	var data transfer.Data
+ 	e.handle(func() { data = s.data() })
+ 	options := s.options
++	// The data function may bind a Live callback to the promise it just
++	// created. Copy that function onto this drag and clear the slot.
++	if live := transfer.TakeNextDragLive(); live != nil {
++		options.Live = live
++	}
+ 	if options.Preview == nil {
+ 		options.Preview, options.Hotspot = e.preview(id, d.from)
+ 	}
