@@ -5,6 +5,9 @@
 # downloads github.com/egoist/mygo@v1.0.0-beta.4 and checks the upstream
 # commit and go.sum. Patches are applied only to the build-local copy.
 # The module cache is not patched.
+# An empty stamp is never treated as current.
+# A matching patch stamp still rewrites out/go.mod and out/go.sum when
+# go.mod or go.sum changed. That refresh does not recopy the patched tree.
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $version = "v1.0.0-beta.4"
@@ -21,8 +24,49 @@ foreach ($patch in $patches) {
     [void]$stampRaw.AppendLine("$hash $($patch.Name)")
 }
 $stamp = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($stampRaw.ToString()))).Replace("-", "").ToLowerInvariant()
+if ([string]::IsNullOrWhiteSpace($stamp)) {
+    throw "prepare-mygo: empty patch stamp"
+}
 $stampFile = Join-Path $dest ".rnparmor-stamp"
-if ((Test-Path -LiteralPath $stampFile) -and ((Get-Content -LiteralPath $stampFile -Raw).Trim() -eq $stamp) -and (Test-Path -LiteralPath $modfile)) {
+
+function Write-Modfiles {
+    Copy-Item -LiteralPath (Join-Path $root "go.mod") -Destination $modfile -Force
+    Copy-Item -LiteralPath (Join-Path $root "go.sum") -Destination $sumfile -Force
+    $modText = Get-Content -LiteralPath $modfile -Raw
+    if ($modText -notmatch 'github.com/egoist/mygo =>') {
+        Add-Content -LiteralPath $modfile -Value "`nreplace github.com/egoist/mygo => ./out/mygo-$version`n"
+    }
+}
+
+function Test-ModfilesCurrent {
+    if (-not (Test-Path -LiteralPath $modfile) -or -not (Test-Path -LiteralPath $sumfile)) {
+        return $false
+    }
+    $sumSrc = Get-FileHash -LiteralPath (Join-Path $root "go.sum") -Algorithm SHA256
+    $sumDst = Get-FileHash -LiteralPath $sumfile -Algorithm SHA256
+    if ($sumSrc.Hash -ne $sumDst.Hash) {
+        return $false
+    }
+    $expected = Join-Path $root "out\mygo-modfile.expected"
+    Copy-Item -LiteralPath (Join-Path $root "go.mod") -Destination $expected -Force
+    $modText = Get-Content -LiteralPath $expected -Raw
+    if ($modText -notmatch 'github.com/egoist/mygo =>') {
+        Add-Content -LiteralPath $expected -Value "`nreplace github.com/egoist/mygo => ./out/mygo-$version`n"
+    }
+    $want = Get-FileHash -LiteralPath $expected -Algorithm SHA256
+    $got = Get-FileHash -LiteralPath $modfile -Algorithm SHA256
+    Remove-Item -LiteralPath $expected -Force
+    return ($want.Hash -eq $got.Hash)
+}
+
+$savedStamp = ""
+if (Test-Path -LiteralPath $stampFile) {
+    $savedStamp = (Get-Content -LiteralPath $stampFile -Raw)
+}
+if ((Test-Path -LiteralPath $dest) -and -not [string]::IsNullOrWhiteSpace($savedStamp) -and ($savedStamp.Trim() -eq $stamp)) {
+    if (-not (Test-ModfilesCurrent)) {
+        Write-Modfiles
+    }
     exit 0
 }
 $modcache = $env:GOMODCACHE
@@ -69,9 +113,4 @@ foreach ($patch in $patches) {
     }
 }
 Set-Content -LiteralPath $stampFile -Value $stamp -NoNewline
-Copy-Item -LiteralPath (Join-Path $root "go.mod") -Destination $modfile -Force
-Copy-Item -LiteralPath (Join-Path $root "go.sum") -Destination $sumfile -Force
-$modText = Get-Content -LiteralPath $modfile -Raw
-if ($modText -notmatch 'github.com/egoist/mygo =>') {
-    Add-Content -LiteralPath $modfile -Value "`nreplace github.com/egoist/mygo => ./out/mygo-$version`n"
-}
+Write-Modfiles

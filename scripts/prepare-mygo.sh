@@ -9,6 +9,8 @@
 # Patch paths may contain spaces. A newline in a patch path is not supported.
 # Hash with sha256sum, or with shasum -a 256 where that is the system tool.
 # An empty stamp is never treated as current and is never written.
+# A matching patch stamp still rewrites out/go.mod and out/go.sum when
+# go.mod or go.sum changed. That refresh does not recopy the patched tree.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -47,10 +49,40 @@ hash_digest() {
   printf '%s\n' "$1" | awk 'NR == 1 { print $1 }'
 }
 
+write_modfiles() {
+  cp "$root/go.mod" "$modfile"
+  cp "$root/go.sum" "$sumfile"
+  if ! grep -q 'github.com/egoist/mygo =>' "$modfile"; then
+    printf '\nreplace github.com/egoist/mygo => ./out/mygo-%s\n' "$version" >> "$modfile"
+  fi
+}
+
+refresh_modfiles() {
+  need=0
+  if [ ! -f "$modfile" ] || [ ! -f "$sumfile" ]; then
+    need=1
+  elif ! cmp -s "$root/go.sum" "$sumfile"; then
+    need=1
+  else
+    expected="$root/out/mygo-modfile.expected"
+    cp "$root/go.mod" "$expected"
+    if ! grep -q 'github.com/egoist/mygo =>' "$expected"; then
+      printf '\nreplace github.com/egoist/mygo => ./out/mygo-%s\n' "$version" >> "$expected"
+    fi
+    if ! cmp -s "$expected" "$modfile"; then
+      need=1
+    fi
+    rm -f "$expected"
+  fi
+  if [ "$need" -eq 1 ]; then
+    write_modfiles
+  fi
+}
+
 list="$root/out/mygo-patches.list"
 listing="$root/out/mygo-patch-stamp.list"
 mkdir -p "$root/out"
-trap 'rm -f "$list" "$listing"' EXIT
+trap 'rm -f "$list" "$listing" "$root/out/mygo-modfile.expected"' EXIT
 find "$root/third_party/patches" -name "mygo-${version}-*.patch" -type f -print | sort > "$list"
 : > "$listing"
 while IFS= read -r patch; do
@@ -79,7 +111,8 @@ saved=
 if [ -f "$dest/.rnparmor-stamp" ]; then
   saved=$(tr -d '[:space:]' < "$dest/.rnparmor-stamp")
 fi
-if [ -n "$saved" ] && [ "$saved" = "$stamp" ] && [ -d "$dest" ] && [ -f "$modfile" ]; then
+if [ -n "$saved" ] && [ "$saved" = "$stamp" ] && [ -d "$dest" ]; then
+  refresh_modfiles
   exit 0
 fi
 
@@ -122,8 +155,4 @@ if [ -z "$stamp" ]; then
   exit 1
 fi
 printf '%s\n' "$stamp" > "$dest/.rnparmor-stamp"
-cp "$root/go.mod" "$modfile"
-cp "$root/go.sum" "$sumfile"
-if ! grep -q 'github.com/egoist/mygo =>' "$modfile"; then
-  printf '\nreplace github.com/egoist/mygo => ./out/mygo-%s\n' "$version" >> "$modfile"
-fi
+write_modfiles
