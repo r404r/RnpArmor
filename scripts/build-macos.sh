@@ -388,7 +388,6 @@ package_stage() {
   [[ -s "$dmg" ]]
   echo "DMG_SHA256 $(sha256_file "$dmg")"
   rm -rf "$dmg_stage"
-  rm -rf "$hover_work"
   emit_notice "macos-package" "done in $((SECONDS-t0))s"
 }
 
