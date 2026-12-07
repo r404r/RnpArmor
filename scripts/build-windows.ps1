@@ -920,7 +920,8 @@ function Build-Package {
     $env:CGO_ENABLED = "0"
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
-    # MyGo v1.0.0-beta.4 does not take the v0.10.0 hover-path patch.
+    # package_stage is the Windows package entry (-Stage package).
+    # It requires MyGo v1.0.0-beta.4 and does not apply the v0.10.0 hover patch.
     # A drop still receives the paths MyGo delivers. Hover does not.
     $pinned = & $go list -m -f "{{.Version}}" "github.com/egoist/mygo"
     if ($LASTEXITCODE -ne 0 -or $pinned -ne "v1.0.0-beta.4") {

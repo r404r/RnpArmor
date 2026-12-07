@@ -93,8 +93,10 @@
 - **方案**：保留签名覆盖的 MIME 字节，MSG 通过 CFB/MAPI 提取可无损取得的内容。密码学沿用固定 librnp，附件明文只在用户主动保存或完成外部拖放时写出。参见[实现方案](openpgp-mail-v4-design.md)。
 - **验收**：按原版样本 README 的预期运行 8 封邮件，补充异常与跨平台交互用例，逐条记录 v4 全部 14 项的预期、实际和结果。
 - Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 实测附件拖出，以及同名冲突和取消。Wayland 拖入及撤离已有原生事件证据。 [原生交付说明](openpgp-mail-native-delivery.md)
-- **MyGo v1.0.0-beta.4**：打包脚本不再套用 `third_party/patches/mygo-v0.10.0-*.patch`（补丁对不上这一版）。悬停阶段拿不到本地路径；放下时仍收到 MyGo 交付的路径。Explorer、Finder 和 Dolphin 的悬停提示需要按这一行为重新验收。
-- **GTK 4**：Linux 拖出桥调用 GTK 3。MyGo 1.0 已加载 GTK 4，再打开 `libgtk-3.so.0` 会让进程退出，所以当前不加载该桥。X11 直接保存和 Wayland KIO 提供要等 GTK 4 移植。MyGo 自己的放下路径仍在。
+- **回归（隔离，不是移植）**：MyGo v1.0.0-beta.4 的 `OnFileDragOver` 只有是否悬停，`OnDataDragOver` 只有格式和操作，`OnFileDrop` 才在放下后给出路径。v0.10.0 补丁补的是 Windows 和 macOS 放下前的路径提示，这一版不再套用。
+- **回归（GTK 3 拖出桥）**：`newMailPlatform` 在这一版直接不安装该桥。它要绑定的是 GTK 3 的 `gdk_atom_intern`、`gtk_widget_get_toplevel`、`gdk_drag_context_*` 和 `gtk_selection_data_*`，供 X11 直接保存、Wayland KIO 拖出和悬停预检。beta.4 的 `NativeHandle` 是 GTK 4 窗口，不能用这些符号解释那个指针；再打开 `libgtk-3.so.0` 还会让进程退出。策略是隔离：`mailGTK3BridgeAllowed` 只接受 GTK 3。这不是静默降级，X11 直接保存和 Wayland KIO 在这次迁移里明确缺失。MyGo 自己的放下路径仍在。
+- **已测**：`TestMailDropHoverHasNoPaths`（悬停无路径，放下后才看到路径）、`TestMailGTK3BridgeRefusesMyGo1Window`（GTK 4 句柄在 `Dlopen` 之前被拒绝）、`TestKeyTableWidthCommitsOnRelease`（拖动中表头宽度变，`Columns.Widths` 要等松开才写入）。macOS `scripts/build-macos.sh` 的 `package_stage` 和 Windows `scripts/build-windows.ps1` 的 `package_stage` 都断言 MyGo `v1.0.0-beta.4`，不再套用 v0.10.0 补丁。这两处是 smoke 与 release 工作流调用的真实打包入口。
+- **未测**：真实 Explorer、Finder、Dolphin 的悬停和拖出；GTK 4 拖出移植；本机产品窗口仍起不来。
 
 #### 待补原生环境手动验收
 

@@ -756,6 +756,33 @@ func secretKeyTableFixture(lang Lang) *uiState {
 	}
 }
 
+func TestKeyTableWidthCommitsOnRelease(t *testing.T) {
+	s := secretKeyTableFixture(LangEN)
+	s.keyFilter, s.keySplitPct = keyFilterAll, 71
+	s.selected = s.keys[0].Fingerprint
+	tt := ui.NewTester(s.view, 1470, 820)
+	header := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.name"))
+	before := s.keyTable.Columns.Widths["name"]
+	edge := header.X + header.W - 2
+	y := header.Y + header.H/2
+	const dx float32 = -100
+	tt.Press(ui.Point{X: edge, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: edge + dx, Y: y})
+	tt.Frame()
+	live := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.name"))
+	if math.Abs(float64(live.W-(header.W+dx))) > 1 {
+		t.Fatalf("live name width %.1f, want %.1f", live.W, header.W+dx)
+	}
+	if got := s.keyTable.Columns.Widths["name"]; got != before {
+		t.Fatalf("width committed during the drag: %.1f, was %.1f", got, before)
+	}
+	tt.Release(ui.Point{X: edge + dx, Y: y})
+	tt.Frame()
+	if got := s.keyTable.Columns.Widths["name"]; math.Abs(float64(got-live.W)) > 1 {
+		t.Fatalf("release stored %.1f, live width was %.1f", got, live.W)
+	}
+}
+
 func TestWideKeyTableNameDragShrinksOnScreen(t *testing.T) {
 	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
 		t.Run(string(lang), func(t *testing.T) {

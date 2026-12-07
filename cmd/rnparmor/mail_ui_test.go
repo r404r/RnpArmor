@@ -18,6 +18,40 @@ import (
 	"github.com/r404r/RnpArmor/internal/mailpgp"
 )
 
+func TestMailDropHoverHasNoPaths(t *testing.T) {
+	state := &uiState{tab: 2, fileOp: studioOpMail}
+	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
+		t.Fatal("a hover or a rejected drop started processing")
+		return mailpgp.Result{}, nil
+	}
+	t.Cleanup(state.resetMail)
+	screen := ui.NewTester(state.view, 1120, 780)
+	zone, found := screen.Find(state.mailText("choose"))
+	if !found {
+		t.Fatal("drop zone not visible")
+	}
+	p := ui.Point{X: zone.X + zone.W/2, Y: zone.Y + zone.H/2}
+	if !screen.DragFiles(p) {
+		t.Fatal("zone did not take a file hover")
+	}
+	screen.Frame()
+	texts := screen.Texts()
+	if !slices.Contains(texts, state.mailText("drop_unknown")) || slices.Contains(texts, state.mailText("drop_ready")) {
+		t.Fatalf("hover did not stay path-less: %q", texts)
+	}
+	if state.mail.req.Path != "" || state.mail.problem != "" {
+		t.Fatalf("hover changed mail state: path %q problem %q", state.mail.req.Path, state.mail.problem)
+	}
+	screen.DragFilesOut()
+	screen.Frame()
+	if slices.Contains(screen.Texts(), state.mailText("drop_unknown")) {
+		t.Fatal("leave kept the hover hint")
+	}
+	if !screen.DropFiles(p, "secret-hover.dat") || state.mail.problem != "file_type" {
+		t.Fatalf("drop did not deliver the path, problem %q", state.mail.problem)
+	}
+}
+
 func TestMailWorkbenchDropAndLanguage(t *testing.T) {
 	type event struct {
 		fn   func()

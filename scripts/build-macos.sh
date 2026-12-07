@@ -319,7 +319,8 @@ package_stage() {
   local app_lic="$app_res/licenses"
   local dylib="$work/rnp-dylib/librnp.dylib"
   mkdir -p "$work"
-  # MyGo v1.0.0-beta.4 does not take the v0.10.0 hover-path patches.
+  # package_stage is the macOS package entry (--stage package).
+  # It requires MyGo v1.0.0-beta.4 and does not apply the v0.10.0 hover patches.
   # A drop still receives the paths MyGo delivers. Hover does not.
   [[ $(go list -m -f '{{.Version}}' github.com/egoist/mygo) == v1.0.0-beta.4 ]]
   run_cmd "go build darwin arm64" env CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -ldflags "-s -w -X main.appVersion=${VERSION}" -o "$out_bin" ./cmd/rnparmor

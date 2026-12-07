@@ -21,6 +21,19 @@ import (
 
 const mailXDSFormat = "XdndDirectSave0"
 
+// mygoLinuxGTKMajor is the toolkit behind Window.NativeHandle on this pin.
+// MyGo v1.0.0-beta.4 builds a GTK 4 window. A GTK 3 pointer is a different
+// object, so the drag-out symbols below must not see this handle.
+const mygoLinuxGTKMajor = 4
+
+// mailGTK3BridgeAllowed is the isolation rule for the X11 Direct Save and
+// Wayland KIO bridge. Only a real GTK 3 window may be bound. On this pin
+// the answer is no: that drag-out and its hover preflight are an explicit
+// regression until a GTK 4 port. MyGo's own OnFileDrop still delivers paths.
+func mailGTK3BridgeAllowed(nativeMajor int) bool {
+	return nativeMajor == 3
+}
+
 // gtkMajorLoaded reports whether this process already mapped libgtk-N.
 func gtkMajorLoaded(major int) bool {
 	b, err := os.ReadFile("/proc/self/maps")
@@ -84,13 +97,11 @@ type mailGTKDrag struct {
 }
 
 func newMailPlatform(w *mygo.Window) mailPlatform {
-	if w == nil || w.NativeHandle() == 0 {
+	if w == nil || w.NativeHandle() == 0 || !mailGTK3BridgeAllowed(mygoLinuxGTKMajor) {
 		return nil
 	}
-	// MyGo 1.0 already loaded GTK 4. Opening libgtk-3.so.0 here registers
-	// GdkDisplayManager a second time and aborts the process. The bridges
-	// below call GTK 3 entry points, so they stay off until a GTK 4 port.
-	// MyGo still reports drop paths on its own.
+	// A second guard: opening libgtk-3.so.0 in a process that already
+	// mapped GTK 4 registers GdkDisplayManager again and aborts.
 	if gtkMajorLoaded(4) {
 		return nil
 	}
