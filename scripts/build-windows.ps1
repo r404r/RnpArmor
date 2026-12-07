@@ -83,29 +83,6 @@ function To-CMakePath([string]$Path) {
     return ($Path -replace '\\', '/')
 }
 
-function New-MyGoFileHoverMod([string]$Go, [string]$SourceRoot, [string]$BuildRoot) {
-    $module = & $Go mod download -json "github.com/egoist/mygo" | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $module.Version -ne "v0.10.0" -or -not $module.Dir) {
-        throw "The drag path patch requires the pinned MyGo v0.10.0 source."
-    }
-    $stage = Join-Path $BuildRoot "mygo-file-hover"
-    if (Test-Path -LiteralPath $stage) {
-        Remove-Item -LiteralPath $stage -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $stage | Out-Null
-    $copy = Join-Path $stage "source"
-    $mod = Join-Path $stage "build.mod"
-    Copy-Item -LiteralPath $module.Dir -Destination $copy -Recurse
-    Get-ChildItem -LiteralPath $copy -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }
-    Copy-Item -LiteralPath (Join-Path $SourceRoot "go.mod") -Destination $mod
-    Copy-Item -LiteralPath (Join-Path $SourceRoot "go.sum") -Destination (Join-Path $stage "build.sum")
-    $patch = Join-Path $SourceRoot "third_party\patches\mygo-v0.10.0-file-drag-paths.patch"
-    Run "git.exe" @("-C", $copy, "init", "-q")
-    Run "git.exe" @("-C", $copy, "apply", "--whitespace=error-all", $patch)
-    Run $Go @("mod", "edit", "-modfile=$mod", "-replace=github.com/egoist/mygo=$copy")
-    return $mod
-}
-
 function Get-Pinned([string]$Url, [string]$Dest, [string]$Sha256, [string]$Sha512) {
     if (-not (Test-Path -LiteralPath $Dest)) {
         Log "download $Url"
@@ -943,13 +920,22 @@ function Build-Package {
     $env:CGO_ENABLED = "0"
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
-    $hoverMod = New-MyGoFileHoverMod $go $root $work
+    # package_stage is the Windows package entry (-Stage package).
+    # It builds pinned MyGo v1.0.0-beta.4 plus third_party/patches/mygo-v1.0.0-beta.4-*.patch.
+    # The v0.10.0 hover patch is historical and is not applied. A missing pin is downloaded and checked; the module cache is not patched.
+    & (Join-Path $root "scripts\prepare-mygo.ps1")
+    $modfile = Join-Path $root "out\go.mod"
+    if ($env:GOFLAGS) { $env:GOFLAGS = "$env:GOFLAGS -modfile=$modfile" } else { $env:GOFLAGS = "-modfile=$modfile" }
+    $pinned = & $go list -m -f "{{.Version}}" "github.com/egoist/mygo"
+    if ($LASTEXITCODE -ne 0 -or $pinned -ne "v1.0.0-beta.4") {
+        throw "package stage requires the pinned MyGo v1.0.0-beta.4, got $pinned"
+    }
     $exeBuilt = Join-Path $work "rnparmor.exe"
     $ldflags = "-s -w -H=windowsgui -X main.appVersion=$Version"
     $sysoPath = Join-Path $root "cmd\rnparmor\rsrc_windows_amd64.syso"
     try {
         Run $go @("run", ".\cmd\genwinres", "-ico", (Join-Path $root "assets\icons\rnparmor.ico"), "-out", $sysoPath)
-        Run $go @("build", "-mod=readonly", "-modfile=$hoverMod", "-trimpath", "-ldflags", $ldflags, "-o", $exeBuilt, ".\cmd\rnparmor")
+        Run $go @("build", "-mod=readonly", "-trimpath", "-ldflags", $ldflags, "-o", $exeBuilt, ".\cmd\rnparmor")
     } finally {
         if (Test-Path -LiteralPath $sysoPath) {
             Remove-Item -LiteralPath $sysoPath -Force
@@ -1099,7 +1085,7 @@ cancelled; cancellation only discards output after the call returns.
         $testLog = Join-Path $work "go-test.txt"
         $testErr = Join-Path $work "go-test-err.txt"
         Write-Host "go test with RNPARMOR_LIBRNP=$env:RNPARMOR_LIBRNP"
-        $testCmd = @("test", "-mod=readonly", "-modfile=$hoverMod", "-count=1", "-timeout", "20m", "./internal/loadlib/", "./internal/rnp/", "./internal/mailpgp/", "./cmd/rnparmor/")
+        $testCmd = @("test", "-mod=readonly", "-count=1", "-timeout", "20m", "./internal/loadlib/", "./internal/rnp/", "./internal/mailpgp/", "./cmd/rnparmor/")
         $prevNative = $PSNativeCommandUseErrorActionPreference
         try {
             $PSNativeCommandUseErrorActionPreference = $false

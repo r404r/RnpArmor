@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -163,29 +164,31 @@ func fileDialogFilters(titleKey, openpgpName, allName string) []mygo.FileFilter 
 	return filters
 }
 
-func (s *uiState) recipientPicker(c *ui.Context) {
+func (s *uiState) recipientPicker() {
 	labels, fps := recipientOptions(s.keys)
-	ui.Column(c).Gap(6).Grow(1).Children(func() {
+	if len(labels) > 0 && !labelIn(s.recipientPick, labels) {
+		s.recipientPick = labels[0]
+	}
+	encSig := s.bindStr(&s.encRecipients)
+	pickSig := s.bindStr(&s.recipientPick)
+	ui.Column().Style(style.Gap(6), style.Grow(1)).Children(func() {
 		if len(labels) == 0 {
-			ui.Text(c, s.tr("empty.recipient_guide")).FontSize(12)
-			if rnpButton(c, s.tr("btn.goto_keys")).Clicked() {
+			ui.Text(s.tr("empty.recipient_guide")).Style(style.FontSize(12))
+			rnpButton(s.tr("btn.goto_keys")).OnClick(func() {
 				s.selectTab(0)
-			}
+			})
 		} else {
-			if !labelIn(s.recipientPick, labels) {
-				s.recipientPick = labels[0]
-			}
-			ui.Row(c).Gap(8).Grow(1).Children(func() {
-				ui.Select(c, &s.recipientPick, labels).Grow(1)
-				if rnpButton(c, s.tr("btn.add_recipient")).Clicked() {
-					s.encRecipients = appendRecipientFingerprint(s.encRecipients, fingerprintForLabel(s.recipientPick, labels, fps))
-				}
-				if rnpButton(c, s.tr("btn.clear_recipients")).Clicked() {
-					s.encRecipients = clearRecipientList(s.encRecipients)
-				}
+			ui.Row().Style(style.Gap(8), style.Grow(1)).Children(func() {
+				ui.Select(pickSig, labels).Style(style.Grow(1))
+				rnpButton(s.tr("btn.add_recipient")).OnClick(func() {
+					encSig.Set(appendRecipientFingerprint(encSig.Peek(), fingerprintForLabel(pickSig.Peek(), labels, fps)))
+				})
+				rnpButton(s.tr("btn.clear_recipients")).OnClick(func() {
+					encSig.Set(clearRecipientList(encSig.Peek()))
+				})
 			})
 		}
-		ui.TextInput(c, &s.encRecipients).Placeholder(s.tr("placeholder.recipients"))
+		ui.TextInput(encSig).Placeholder(s.tr("placeholder.recipients"))
 	})
 }
 
@@ -198,36 +201,44 @@ func labelIn(v string, labels []string) bool {
 	return false
 }
 
-func (s *uiState) signerPicker(c *ui.Context) {
+func (s *uiState) signerPicker() {
 	labels, fps := signerOptions(s.keys, s.tr("signer.use_selected"))
-	previous := signerLabelFor(s.textSigner, labels, fps)
-	cur := previous
-	ui.Column(c).Gap(6).Grow(1).Children(func() {
+	signerSig := s.bindStr(&s.textSigner)
+	previous := signerLabelFor(signerSig.Peek(), labels, fps)
+	ui.Column().Style(style.Gap(6), style.Grow(1)).Children(func() {
 		if len(labels) > 0 {
-			ui.Select(c, &cur, labels).Grow(1)
-			s.textSigner = applySignerPick(cur, previous, labels, fps, s.textSigner)
+			cur := ui.NewSignal(previous)
+			ui.Select(cur, labels).Style(style.Grow(1)).OnChange(func() {
+				signerSig.Set(applySignerPick(cur.Peek(), previous, labels, fps, signerSig.Peek()))
+			})
 		}
-		ui.TextInput(c, &s.textSigner).Placeholder(s.tr("placeholder.signer"))
+		ui.TextInput(signerSig).Placeholder(s.tr("placeholder.signer"))
 	})
 }
 
 // filePathEditors is a path box plus native browse and save buttons.
 // openTitle or saveTitle empty hides that button. saveSibling is the other
 // path whose directory is the save dialog's fallback.
-func (s *uiState) filePathEditors(c *ui.Context, value *string, openTitle, saveTitle, saveSibling string) {
-	ui.Row(c).Gap(8).Grow(1).Children(func() {
-		input := ui.TextInput(c, value).Grow(1)
+func (s *uiState) filePathEditors(value *string, openTitle, saveTitle, saveSibling string) {
+	ui.Row().Style(style.Gap(8), style.Grow(1)).Children(func() {
+		input := ui.TextInput(s.bindStr(value))
+		input.Style(style.Grow(1))
+		focus := s.bindStr(&s.decryptFocus)
 		if value == &s.fileSrc {
-			input.FocusBind(&s.decryptFocus, "file-source")
+			s.armFocus(input.Element, focus, "file-source", nil)
 		}
 		if value == &s.fileDst {
-			input.FocusBind(&s.decryptFocus, "file-dest")
+			s.armFocus(input.Element, focus, "file-dest", nil)
 		}
-		if openTitle != "" && rnpButton(c, s.tr("btn.browse")).Clicked() {
-			s.pickOpenPath(openTitle, dialogDefaultPath(*value, "", s.workspace), value)
+		if openTitle != "" {
+			rnpButton(s.tr("btn.browse")).OnClick(func() {
+				s.pickOpenPath(openTitle, dialogDefaultPath(*value, "", s.workspace), value)
+			})
 		}
-		if saveTitle != "" && rnpButton(c, s.tr("btn.save_as")).Clicked() {
-			s.pickSavePath(saveTitle, dialogDefaultPath(*value, saveSibling, s.workspace), value)
+		if saveTitle != "" {
+			rnpButton(s.tr("btn.save_as")).OnClick(func() {
+				s.pickSavePath(saveTitle, dialogDefaultPath(*value, saveSibling, s.workspace), value)
+			})
 		}
 	})
 }

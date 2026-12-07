@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,7 +14,7 @@ func TestWorkspaceNavigationFitsAndKeepsSelectionSemantics(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%g", lang, scale), func(t *testing.T) {
 				prefs := ui.Preferences{TextScale: scale}
 				wide := ui.NewTester(secretKeyTableFixture(lang).view, 1120, 769)
-				wide.SetPreferences(prefs)
+				setTesterPreferences(wide, prefs)
 				wideWidths := map[string]float32{}
 				for _, item := range wide.AccessAll() {
 					if item.Role == ui.RoleTab || item.Role == ui.RoleRadio {
@@ -23,7 +24,7 @@ func TestWorkspaceNavigationFitsAndKeepsSelectionSemantics(t *testing.T) {
 
 				s := secretKeyTableFixture(lang)
 				tt := ui.NewTester(s.view, 680, 769)
-				tt.SetPreferences(prefs)
+				setTesterPreferences(tt, prefs)
 				var tabs, selected, filters, checked int
 				var scope bool
 				for _, item := range tt.AccessAll() {
@@ -83,10 +84,18 @@ func TestWorkspaceNavigationFitsAndKeepsSelectionSemantics(t *testing.T) {
 	}
 }
 
+// setTesterPreferences applies desktop settings and paints one frame.
+// MyGo 1.0 SetPreferences no longer settles the way v0.10 did, so a check
+// of layout or pixels has to run after that frame.
+func setTesterPreferences(tt *ui.Tester, p ui.Preferences) {
+	tt.SetPreferences(p)
+	tt.Frame()
+}
+
 func TestWorkspaceNavigationSelectedColors(t *testing.T) {
 	s := secretKeyTableFixture(LangEN)
 	tt := ui.NewTester(s.view, 1120, 769)
-	checkFill := func(label string, want ui.Color) {
+	checkFill := func(label string, want style.Color) {
 		t.Helper()
 		r, ok := tt.Find(label)
 		if !ok {
@@ -100,7 +109,7 @@ func TestWorkspaceNavigationSelectedColors(t *testing.T) {
 	checkFill(s.tr("tab.keys"), navBlue)
 	checkFill(s.tr("seg.mine"), navFilterFill)
 	prefs := ui.Preferences{HighContrast: true}
-	tt.SetPreferences(prefs)
+	setTesterPreferences(tt, prefs)
 	theme := rnpLightTheme(prefs)
 	checkFill(s.tr("tab.keys"), theme.Surface)
 	checkFill(s.tr("seg.mine"), theme.Surface)

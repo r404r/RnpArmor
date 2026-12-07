@@ -202,7 +202,7 @@ func (k *mailKIO) endDrag(p *mailFilePromise, result transfer.Result) {
 }
 
 func (k *mailKIO) deliver(o *mailKIOOffer, dir string, invocation uintptr) {
-	if !o.accepted || !o.published || o.invocation != 0 || o.promise.Context.Err() != nil {
+	if k.offer != o || !o.accepted || !o.published || o.invocation != 0 || o.promise.Context.Err() != nil {
 		k.reject(invocation, "This drop is not available.")
 		return
 	}

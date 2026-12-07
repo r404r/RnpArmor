@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -16,7 +17,8 @@ const toastLifetime = 4 * time.Second
 
 // flushPendingToasts moves queued notices into the window before the
 // toast viewport for this frame is built.
-func (s *uiState) flushPendingToasts(c *ui.Context) {
+func (s *uiState) flushPendingToasts() {
+	c := ui.Current()
 	if len(s.pendingToasts) == 0 {
 		return
 	}
@@ -27,13 +29,10 @@ func (s *uiState) flushPendingToasts(c *ui.Context) {
 	}
 }
 
-func (s *uiState) viewStatusBar(c *ui.Context) ui.Element {
-	t := c.Theme()
-	return ui.Row(c).Shrink(0).Padding(6, 12).Gap(12).AlignItems(ui.Center).
-		Background(ui.RGBA(255, 255, 255, 0.82)).
-		BorderWidth(1, 0, 0, 0).BorderColor(ui.Hex("#d8dfe9")).
+func (s *uiState) viewStatusBar() ui.Element {
+	return ui.Row().Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(12), style.Align(style.Center), style.Background(style.RGBA(255, 255, 255, 0.82)), style.BorderColor(style.Hex("#d8dfe9")), style.BorderWidth(1, 0, 0, 0)).
 		Role(ui.RoleStatus).Children(func() {
-		ui.Textf(c, "librnp %s", s.version).SingleLine().Shrink(0).TextColor(t.TextMuted)
+		ui.Textf("librnp %s", s.version).Style(style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
 		shown := s.libPath
 		if shown == "" {
 			shown = "—"
@@ -43,35 +42,47 @@ func (s *uiState) viewStatusBar(c *ui.Context) ui.Element {
 			tip += "\n"
 		}
 		tip += s.tr("tip.copy_lib_path")
-		path := ui.Text(c, shown).Grow(1).Shrink(1).SingleLine().Tooltip(tip)
-		if path.Clicked() {
+		path := ui.Text(shown).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true)).Tooltip(tip)
+		path.OnClick(func() {
 			s.copyLibPath()
-		}
-		ui.Text(c, s.statusBarRight()).SingleLine().Shrink(0).TextColor(t.TextMuted)
+		})
+		ui.Text(s.statusBarRight()).Style(style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
 	})
 }
 
-func (s *uiState) viewToastViewport(c *ui.Context) {
-	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Bottom(44).AlignItems(ui.Center).Gap(8).Padding(0, 16)
-		for _, ts := range toasts {
-			p := ui.ToastBase(c, ts)
-			g, fg, border := toastGlass(ts.Type)
-			p.Root.Row().AlignItems(ui.Center).Gap(12).Padding(10, 14).Radius(10).
-				MaxWidth(520).Material(g).Border(1, border).TextColor(fg).
-				Shadow(0, 8, 24, 0, ui.RGBA(15, 23, 42, 0.16))
-			p.Root.Children(func() {
-				ui.Column(c).Shrink(1).Gap(2).Children(func() {
-					ui.Text(c, ts.Title).Bold().SingleLine()
-					if ts.Description != "" {
-						ui.Text(c, ts.Description).FontSize(12)
-					}
-				})
-				p.CloseButton().Label(s.tr("btn.close")).Children(func() {
-					ui.Text(c, "×").TextColor(fg)
-				})
+func (s *uiState) viewToastViewport() {
+	ui.ToastViewportBase(func(viewport ui.Element) {
+		viewport.Style(
+			style.Position(style.Absolute),
+			style.Bottom(44), style.Left(16), style.Right(16),
+			style.Align(style.Center),
+			style.Gap(8),
+		)
+	}, func(t ui.ToastParts) {
+		g, fg, border := toastGlass(t.Type)
+		t.Root.Style(
+			style.Direction(style.Horizontal),
+			style.Align(style.Center),
+			style.Gap(12),
+			style.Padding(10, 14),
+			style.Radius(10),
+			style.MaxWidth(520),
+			style.BorderWidth(1),
+			style.BorderColor(border),
+			style.TextColor(fg),
+			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(15, 23, 42, 0.16)}),
+		).Material(g)
+		t.Root.Children(func() {
+			ui.Column().Style(style.Shrink(1), style.Gap(2)).Children(func() {
+				ui.Text(t.Title).Style(style.FontWeight(style.Bold), style.SingleLine(true))
+				if t.Description != "" {
+					ui.Text(t.Description).Style(style.FontSize(12))
+				}
 			})
-		}
+			t.CloseButton().Label(s.tr("btn.close")).Children(func() {
+				ui.Text("×").Style(style.TextColor(fg))
+			})
+		})
 	})
 }
 

@@ -8,7 +8,11 @@ Attachment saving and native delivery use a read lease over the existing in-memo
 - **macOS AppKit** uses the app's native window and pointer event to start an `NSDraggingSession` with an `NSFilePromiseProvider`. Filename negotiation reads metadata alone. The provider keeps its delegate alive until after the session so Finder can request the file on the provider's operation queue. Delivery uses the coordinated URL supplied to the write callback. A canceled, closed, or expired offer releases the attachment. Only the write callback can claim it, once. Finder behavior requires a macOS run. [Apple file-promise write callback](https://developer.apple.com/documentation/appkit/nsfilepromiseproviderdelegate/filepromiseprovider(_:writepromiseto:completionhandler:))
 - **Linux GTK/X11** uses a fresh native selection response for each X Direct Save request. Preflight cannot write. After the native drop signal, the adapter copies in the background to the negotiated path while the GTK loop remains available for cancel and close. It responds with success once the file has been written and closed. A collision produces a visible failure and leaves the existing file untouched. A file manager that cancels after a negative preflight can still use the Save workflow. [X Direct Save protocol](https://www.freedesktop.org/specifications/xds/)
 
+MyGo v1.0.0-beta.4's `NativeHandle` is a GTK 4 window. The drag-out bridge binds that already-loaded `libgtk-4.so.1` and does not open `libgtk-3.so.0`. X Direct Save is answered from an early `GdkX11Display::xevent` hook: a preflight replies `F` and writes nothing; after `drop-performed` with GTK 4 COPY (`1`, not the GTK 3 value `2`) the adapter checks the local URI and the expected file name, writes with the existing exclusive create, and replies `S` only after the file is closed. A repeated request in the same session does not write again. Wayland keeps the session bus, the random path, the single call, and the 45 second receive deadline. The bus name may be read during preflight. The object path is read again on every request and stays empty until that native COPY; `transfer.Lazy` is not used, because its `sync.Once` would cache the empty preflight. Hover names come from the beta.4 MyGo patch (`OnFileDragPaths`): Linux reads at most 64 KiB of `text/uri-list`, Windows reads one bounded `CF_HDROP` list per drag and releases the medium, and macOS reads `public.file-url` once per drag sequence, including file-reference URLs, then reads the pasteboard again on drop. The v0.10.0 patches remain historical and are not applied.
+
 ## Incoming file path metadata
+
+The Linux, Windows, and macOS build scripts prepare the pinned MyGo `v1.0.0-beta.4` module and apply the patches in `third_party/patches/mygo-v1.0.0-beta.4-*.patch` to a build-local copy. The mail input uses `OnFileDragPaths` to display feedback for the current hover and checks the paths supplied by the actual drop. The remaining notes in this section describe the older v0.10.0 implementation.
 
 The stock MyGo v0.10.0 build reports whether a file is hovering. The workbench shows that it will check the file on release. The application always checks the paths delivered by the actual drop before opening a message. On GTK, the application also requests the URI list for the active hover.
 
@@ -26,10 +30,11 @@ KIO already has a destination-directory protocol for file promises from Ark. Its
 
 On Wayland, the application offers COPY and exports a short-lived, one-shot destination request on the local session bus. The MIME negotiation exposes the bus name, and a native COPY drop is required before GTK supplies the unlisted object path. The receiver sends a local directory. The adapter uses the same sanitization, exclusive file creation, and numeric suffixes as Save, then returns the actual write result. A canceled or rejected drop expires the offer. Closing waits for any pending filesystem cleanup. The Save action remains available without a compatible drop target.
 
-Desktop tests used Dolphin 23.08.5 with KIO 5.115.0 on Weston 13. The 37-byte attachment matched the source checksum after a drop into a new directory or a directory with an existing file of the same name. Canceling or choosing a read-only destination produced no attachment. Headless protocol tests use a private D-Bus session and synthetic attachments.
+With MyGo v1.0.0-beta.4, desktop tests covered Dolphin 23.08.5 under Weston 13 and Thunar 4.18.8 on X11. The saved file matched the attachment checksum, canceled drags wrote nothing, and existing files were preserved. Dolphin used a numbered filename while Thunar reported the collision. The KIO test below runs on a private D-Bus session.
 
 ```sh
-RNPARMOR_TEST_KIO_BUS=1 dbus-run-session -- go test -mod=readonly ./cmd/rnparmor -run '^TestMailKIOBus$'
+bash scripts/prepare-mygo.sh
+RNPARMOR_TEST_KIO_BUS=1 dbus-run-session -- go test -mod=readonly -modfile=out/go.mod ./cmd/rnparmor -run '^TestMailKIOBus$'
 ```
 
 ## Passphrase input boundary

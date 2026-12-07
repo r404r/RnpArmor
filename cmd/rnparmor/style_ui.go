@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,12 +24,12 @@ var (
 
 // rnpFace is the painted look of one restrained raised button.
 type rnpFace struct {
-	From, To        ui.Color
-	Border, Text    ui.Color
-	Shadow          ui.Color
+	From, To        style.Color
+	Border, Text    style.Color
+	Shadow          style.Color
 	ShadowY         float32
 	ShadowBlur      float32
-	Highlight, Fold ui.Color
+	Highlight, Fold style.Color
 }
 
 // useIntegratedMenuBar reports whether the window draws the File,
@@ -58,17 +59,17 @@ func mainWindowOptions(goos string) mygo.WindowOptions {
 }
 
 // canvasColor is the cool gray behind cards when the window has no Mica.
-func canvasColor() ui.Color { return ui.Hex("#edf1f7") }
+func canvasColor() style.Color { return style.Hex("#edf1f7") }
 
 // rnpLightTheme is the only appearance: a light theme that still follows
 // high contrast, text size and an accent the desktop actually set.
 func rnpLightTheme(p ui.Preferences) *ui.Theme {
 	t := ui.LightTheme()
 	t.Background = canvasColor()
-	t.Surface = ui.Hex("#ffffff")
-	t.SurfaceHover = ui.Hex("#f3f6fb")
-	t.SurfacePressed = ui.Hex("#e7edf5")
-	t.Border = ui.Hex("#d8dfe9")
+	t.Surface = style.Hex("#ffffff")
+	t.SurfaceHover = style.Hex("#f3f6fb")
+	t.SurfacePressed = style.Hex("#e7edf5")
+	t.Border = style.Hex("#d8dfe9")
 	t.Radius = 8
 	t.Dark = false
 	return t.WithPreferences(p)
@@ -76,56 +77,65 @@ func rnpLightTheme(p ui.Preferences) *ui.Theme {
 
 // prepareSurface applies the light theme, drawn menus, and the canvas.
 // A Mica window stays transparent so the material shows through.
-func prepareSurface(c *ui.Context) {
+func prepareSurface() {
+	c := ui.Current()
 	c.SetMenuPresentation(ui.PopoverMenus)
 	c.SetTheme(rnpLightTheme(c.Preferences()))
-	if c.Vibrancy() {
-		c.Root().Background(ui.Transparent)
-		return
-	}
-	c.Root().Background(canvasColor())
+	ui.Dynamic(func() {
+		if c.Vibrancy().Get() {
+			c.Root().Style(style.Background(style.Transparent))
+			return
+		}
+		c.Root().Style(style.Background(canvasColor()))
+	})
 }
 
 // rnpCard is a white raised panel on the canvas.
-func rnpCard(c *ui.Context) ui.Element {
-	return ui.Column(c).Radius(10).Border(1, ui.Hex("#d8dfe9")).
-		Background(ui.Hex("#ffffff")).
-		Shadow(0, 2, 8, 0, ui.RGBA(15, 23, 42, 0.07))
+func rnpCard() ui.Element {
+	return ui.Column().Style(style.Radius(10), style.BorderWidth(1), style.BorderColor(style.Hex("#d8dfe9")), style.Background(style.Hex("#ffffff")), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: style.RGBA(15, 23, 42, 0.07)}))
 }
 
-func rnpButton(c *ui.Context, label string) ui.Element {
-	return paintRnpButton(c, label, rnpBtnSecondary, false)
+func rnpButton(label string) ui.Element {
+	return paintRnpButton(label, rnpBtnSecondary, false)
+}
+
+// rnpDensePad is the padding of a button on a row that has to fit the
+// 800-wide keys page. MyGo 1.0 faces are wider than 0.10, and the old
+// 6,14 padding pushed the last detail action below the card.
+func rnpDensePad(el ui.Element) ui.Element {
+	return el.Style(style.Padding(4, 8))
 }
 
 // rnpPassEye is the show/hide control beside a passphrase field.
 // shown false draws the open eye (Show). shown true draws the slashed eye (Hide).
-func rnpPassEye(c *ui.Context, shown *bool, showLabel, hideLabel string) ui.Element {
-	label := showLabel
-	icon := passEyeIcon
-	if shown != nil && *shown {
-		label = hideLabel
-		icon = passEyeOffIcon
+func rnpPassEye(shown *ui.Signal[bool], showLabel, hideLabel string) ui.Element {
+	b := ui.ButtonBase().Style(rnpButtonAttrs(rnpBtnSecondary, 4, 6, false)...)
+	label := func() string {
+		if shown != nil && shown.Get() {
+			return hideLabel
+		}
+		return showLabel
 	}
-	b := ui.ButtonBase(c)
-	face := secondaryFace(b.Hovered(), b.Pressed())
-	b.Padding(4, 6).Radius(7).Cursor(ui.CursorPointer).
-		Gradient(face.From, face.To, 180).
-		Border(1, face.Border).
-		TextColor(face.Text).
-		Tooltip(label).
-		Label(label)
-	if b.Pressed() {
-		b.Translate(0, 1)
-	}
+	b.Tooltip(label).Label(label)
 	b.Children(func() {
-		ui.Icon(c, icon).FontSize(16)
+		ui.Dynamic(func() {
+			icon := passEyeIcon
+			if shown != nil && shown.Get() {
+				icon = passEyeOffIcon
+			}
+			ui.Icon(icon).Style(style.FontSize(16))
+		})
 	})
-	if b.Clicked() {
-		flipPassVisible(shown)
-	}
+	b.OnClick(func() {
+		if shown == nil {
+			return
+		}
+		shown.Set(!shown.Peek())
+	})
 	return b
 }
 
+// flipPassVisible toggles a passphrase show flag. A nil pointer is a no-op.
 func flipPassVisible(shown *bool) {
 	if shown == nil {
 		return
@@ -133,51 +143,78 @@ func flipPassVisible(shown *bool) {
 	*shown = !*shown
 }
 
-func rnpPrimaryButton(c *ui.Context, label string) ui.Element {
-	return paintRnpButton(c, label, rnpBtnPrimary, false)
+func rnpPrimaryButton(label string) ui.Element {
+	return paintRnpButton(label, rnpBtnPrimary, false)
 }
 
-func rnpDangerButton(c *ui.Context, label string) ui.Element {
-	return paintRnpButton(c, label, rnpBtnDanger, false)
+func rnpDangerButton(label string) ui.Element {
+	return paintRnpButton(label, rnpBtnDanger, false)
 }
 
 // rnpWrapButton is a full-width button whose label wraps on a narrow window.
-func rnpWrapButton(c *ui.Context, label string, primary bool) ui.Element {
+func rnpWrapButton(label string, primary bool) ui.Element {
 	kind := rnpBtnSecondary
 	if primary {
 		kind = rnpBtnPrimary
 	}
-	return paintRnpButton(c, label, kind, true)
+	return paintRnpButton(label, kind, true)
 }
 
-func paintRnpButton(c *ui.Context, label, kind string, wrap bool) ui.Element {
-	b := ui.ButtonBase(c)
-	face := rnpButtonFace(kind, b.Hovered(), b.Pressed())
-	b.Padding(6, 14).Gap(6).Radius(7).Cursor(ui.CursorPointer).
-		Gradient(face.From, face.To, 180).
-		Border(1, face.Border).
-		TextColor(face.Text).
-		Shadow(0, face.ShadowY, face.ShadowBlur, 0, face.Shadow)
+func faceShadow(face rnpFace) style.BoxShadow {
+	return style.BoxShadow{X: 0, Y: face.ShadowY, Blur: face.ShadowBlur, Spread: 0, Color: face.Shadow}
+}
+
+func rnpButtonAttrs(kind string, padY, padX float32, wrap bool) []style.Attr {
+	rest := rnpButtonFace(kind, false, false)
+	hover := rnpButtonFace(kind, true, false)
+	pressed := rnpButtonFace(kind, false, true)
+	attrs := []style.Attr{
+		style.Padding(padY, padX),
+		style.Gap(6),
+		style.Radius(7),
+		style.Cursor(style.CursorPointer),
+		style.Background(rest.To),
+		style.BorderWidth(1),
+		style.BorderColor(rest.Border),
+		style.TextColor(rest.Text),
+		style.Shadow(faceShadow(rest)),
+		style.Hover(
+			style.Background(hover.To),
+			style.BorderColor(hover.Border),
+			style.TextColor(hover.Text),
+			style.Shadow(faceShadow(hover)),
+		),
+		style.Pressed(
+			style.Background(pressed.To),
+			style.BorderColor(pressed.Border),
+			style.TextColor(pressed.Text),
+			style.Shadow(faceShadow(pressed)),
+			style.Translate(0, 1),
+		),
+	}
 	if wrap {
-		b.MinWidth(0)
+		attrs = append(attrs, style.MinWidth(0))
 	}
-	if b.Pressed() {
-		b.Translate(0, 1)
-	}
+	return attrs
+}
+
+func paintRnpButton(label, kind string, wrap bool) ui.Element {
+	rest := rnpButtonFace(kind, false, false)
+	b := ui.ButtonBase().Style(rnpButtonAttrs(kind, 6, 14, wrap)...)
 	b.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if r.W < 4 || r.H < 4 {
 			return
 		}
-		p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: 1}, face.Highlight, 0)
-		p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + r.H - 2, W: r.W - 2, H: 1}, face.Fold, 0)
+		p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: 1}, rest.Highlight, 0)
+		p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + r.H - 2, W: r.W - 2, H: 1}, rest.Fold, 0)
 	})
 	if label != "" {
 		b.Children(func() {
-			text := ui.Text(c, label)
+			text := ui.Text(label)
 			if wrap {
-				text.FillWidth().MinWidth(0)
+				text.Style(style.Width(style.Fill), style.MinWidth(0))
 			} else {
-				text.SingleLine()
+				text.Style(style.SingleLine(true))
 			}
 		})
 	}
@@ -200,20 +237,20 @@ func rnpButtonFace(kind string, hovered, pressed bool) rnpFace {
 
 func secondaryFace(hovered, pressed bool) rnpFace {
 	face := rnpFace{
-		From: ui.Hex("#ffffff"), To: ui.Hex("#f3f6fb"),
-		Border: ui.Hex("#d5dde8"), Text: ui.Hex("#1e293b"),
-		Shadow: ui.RGBA(15, 23, 42, 0.10), ShadowY: 1, ShadowBlur: 3,
-		Highlight: ui.RGBA(255, 255, 255, 0.85), Fold: ui.RGBA(15, 23, 42, 0.08),
+		From: style.Hex("#ffffff"), To: style.Hex("#f3f6fb"),
+		Border: style.Hex("#d5dde8"), Text: style.Hex("#1e293b"),
+		Shadow: style.RGBA(15, 23, 42, 0.10), ShadowY: 1, ShadowBlur: 3,
+		Highlight: style.RGBA(255, 255, 255, 0.85), Fold: style.RGBA(15, 23, 42, 0.08),
 	}
 	if pressed {
-		face.From, face.To = ui.Hex("#e8eef6"), ui.Hex("#dde5f0")
-		face.Shadow = ui.RGBA(15, 23, 42, 0.08)
+		face.From, face.To = style.Hex("#e8eef6"), style.Hex("#dde5f0")
+		face.Shadow = style.RGBA(15, 23, 42, 0.08)
 		face.ShadowY, face.ShadowBlur = 1, 2
 		return face
 	}
 	if hovered {
-		face.From, face.To = ui.Hex("#ffffff"), ui.Hex("#f8fafc")
-		face.Shadow = ui.RGBA(15, 23, 42, 0.16)
+		face.From, face.To = style.Hex("#ffffff"), style.Hex("#f8fafc")
+		face.Shadow = style.RGBA(15, 23, 42, 0.16)
 		face.ShadowY, face.ShadowBlur = 2, 6
 	}
 	return face
@@ -221,19 +258,19 @@ func secondaryFace(hovered, pressed bool) rnpFace {
 
 func primaryFace(hovered, pressed bool) rnpFace {
 	face := rnpFace{
-		From: ui.Hex("#3b82f6"), To: ui.Hex("#1d4ed8"),
-		Border: ui.Hex("#1e3a8a"), Text: ui.Hex("#ffffff"),
-		Shadow: ui.RGBA(37, 99, 235, 0.28), ShadowY: 2, ShadowBlur: 6,
-		Highlight: ui.RGBA(255, 255, 255, 0.35), Fold: ui.RGBA(15, 23, 42, 0.22),
+		From: style.Hex("#3b82f6"), To: style.Hex("#1d4ed8"),
+		Border: style.Hex("#1e3a8a"), Text: style.Hex("#ffffff"),
+		Shadow: style.RGBA(37, 99, 235, 0.28), ShadowY: 2, ShadowBlur: 6,
+		Highlight: style.RGBA(255, 255, 255, 0.35), Fold: style.RGBA(15, 23, 42, 0.22),
 	}
 	if pressed {
-		face.From, face.To = ui.Hex("#1d4ed8"), ui.Hex("#1e3a8a")
+		face.From, face.To = style.Hex("#1d4ed8"), style.Hex("#1e3a8a")
 		face.ShadowY, face.ShadowBlur = 1, 3
 		return face
 	}
 	if hovered {
-		face.From, face.To = ui.Hex("#60a5fa"), ui.Hex("#2563eb")
-		face.Shadow = ui.RGBA(37, 99, 235, 0.36)
+		face.From, face.To = style.Hex("#60a5fa"), style.Hex("#2563eb")
+		face.Shadow = style.RGBA(37, 99, 235, 0.36)
 		face.ShadowY, face.ShadowBlur = 3, 10
 	}
 	return face
@@ -241,19 +278,19 @@ func primaryFace(hovered, pressed bool) rnpFace {
 
 func dangerFace(hovered, pressed bool) rnpFace {
 	face := rnpFace{
-		From: ui.Hex("#fff8f8"), To: ui.Hex("#ffe8ea"),
-		Border: ui.Hex("#fecdd3"), Text: ui.Hex("#9f1239"),
-		Shadow: ui.RGBA(159, 18, 57, 0.12), ShadowY: 1, ShadowBlur: 3,
-		Highlight: ui.RGBA(255, 255, 255, 0.80), Fold: ui.RGBA(159, 18, 57, 0.12),
+		From: style.Hex("#fff8f8"), To: style.Hex("#ffe8ea"),
+		Border: style.Hex("#fecdd3"), Text: style.Hex("#9f1239"),
+		Shadow: style.RGBA(159, 18, 57, 0.12), ShadowY: 1, ShadowBlur: 3,
+		Highlight: style.RGBA(255, 255, 255, 0.80), Fold: style.RGBA(159, 18, 57, 0.12),
 	}
 	if pressed {
-		face.From, face.To = ui.Hex("#ffe4e6"), ui.Hex("#fecdd3")
+		face.From, face.To = style.Hex("#ffe4e6"), style.Hex("#fecdd3")
 		face.ShadowY, face.ShadowBlur = 1, 2
 		return face
 	}
 	if hovered {
-		face.From, face.To = ui.Hex("#ffffff"), ui.Hex("#fff1f2")
-		face.Shadow = ui.RGBA(159, 18, 57, 0.18)
+		face.From, face.To = style.Hex("#ffffff"), style.Hex("#fff1f2")
+		face.Shadow = style.RGBA(159, 18, 57, 0.18)
 		face.ShadowY, face.ShadowBlur = 2, 6
 	}
 	return face
@@ -262,80 +299,70 @@ func dangerFace(hovered, pressed bool) rnpFace {
 func menuGlass() glass.Glass {
 	return glass.Glass{
 		Style:   glass.Regular,
-		Tint:    ui.RGBA(255, 255, 255, 0.72),
+		Tint:    style.RGBA(255, 255, 255, 0.72),
 		Clarity: 0.25,
 	}
 }
 
-func glassMenuPanel(panel ui.Element) {
-	panel.Material(menuGlass()).
-		Radius(10).
-		Border(1, ui.RGBA(15, 23, 42, 0.12)).
-		NoShadow().
-		Shadow(0, 10, 28, 0, ui.RGBA(15, 23, 42, 0.20))
-}
-
-func glassMenuItem(item ui.Element) {
-	item.Radius(6)
-}
-
 func menuPopoverOptions() ui.PopoverMenuButtonOptions {
-	return ui.PopoverMenuButtonOptions{Panel: glassMenuPanel, Item: glassMenuItem}
+	return ui.PopoverMenuButtonOptions{
+		Panel: style.Of(
+			style.Radius(10),
+			style.BorderWidth(1),
+			style.BorderColor(style.RGBA(15, 23, 42, 0.12)),
+			style.Background(style.RGBA(255, 255, 255, 0.92)),
+			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: style.RGBA(15, 23, 42, 0.20)}),
+		),
+		Item: style.Radius(6),
+	}
 }
 
-func (s *uiState) viewIntegratedMenuBar(c *ui.Context) {
+func (s *uiState) viewIntegratedMenuBar() {
+	c := ui.Current()
 	if !useIntegratedMenuBar(runtime.GOOS) {
 		return
 	}
-	bar := c.TitleBar()
-	h := float32(40)
-	if bar.Height > h {
-		h = bar.Height
-	}
-	ui.Row(c).Shrink(0).Height(h).Padding(0, bar.Right, 0, bar.Left).Gap(2).AlignItems(ui.Center).
-		Background(ui.RGBA(255, 255, 255, 0.62)).
-		BorderWidth(0, 0, 1, 0).BorderColor(ui.Hex("#d8dfe9")).
-		Children(func() {
-			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Padding(0, 10).DragWindow().Children(func() {
-				ui.Text(c, s.tr("title.app")).Bold().SingleLine()
+	ui.Dynamic(func() {
+		bar := c.TitleBar().Get()
+		h := float32(40)
+		if bar.Height > h {
+			h = bar.Height
+		}
+		ui.Row().Style(style.NoShrink(true), style.Height(h), style.Padding(0, bar.Right, 0, bar.Left), style.Gap(2), style.Align(style.Center), style.Background(style.RGBA(255, 255, 255, 0.62)), style.BorderColor(style.Hex("#d8dfe9")), style.BorderWidth(0, 0, 1, 0)).
+			Children(func() {
+				ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Padding(0, 10)).DragWindow().Children(func() {
+					ui.Text(s.tr("title.app")).Style(style.FontWeight(style.Bold), style.SingleLine(true))
+				})
+				s.menuBarButton(s.tr("menu.file"), s.menuFile)
+				s.menuBarButton(s.tr("menu.workspace"), s.menuWorkspace)
+				s.menuBarButton(s.tr("menu.language"), s.menuLanguage)
+				s.menuBarButton(s.tr("menu.help"), s.menuHelp)
+				ui.Box().Style(style.Grow(1), style.Height(h)).DragWindow()
 			})
-			s.menuBarButton(c, s.tr("menu.file"), s.menuFile)
-			s.menuBarButton(c, s.tr("menu.workspace"), s.menuWorkspace)
-			s.menuBarButton(c, s.tr("menu.language"), s.menuLanguage)
-			s.menuBarButton(c, s.tr("menu.help"), s.menuHelp)
-			ui.Box(c).Grow(1).Height(h).DragWindow()
-		})
+	})
 }
 
-func (s *uiState) menuBarButton(c *ui.Context, label string, build func(*ui.Menu)) {
-	b := ui.PopoverMenuButton(c, label, build, menuPopoverOptions())
-	bg := ui.RGBA(255, 255, 255, 0.35)
-	if b.Pressed() {
-		bg = ui.RGBA(226, 232, 240, 0.92)
-	} else if b.Hovered() {
-		bg = ui.RGBA(255, 255, 255, 0.88)
-	}
-	b.Background(bg).Padding(4, 10).Radius(6).Cursor(ui.CursorPointer).
-		Border(1, ui.RGBA(15, 23, 42, 0.08))
+func (s *uiState) menuBarButton(label string, build func(*ui.Menu)) {
+	b := ui.PopoverMenuButton(label, build, menuPopoverOptions())
+	b.Style(
+		style.Background(style.RGBA(255, 255, 255, 0.35)),
+		style.Padding(4, 10),
+		style.Radius(6),
+		style.Cursor(style.CursorPointer),
+		style.BorderWidth(1),
+		style.BorderColor(style.RGBA(15, 23, 42, 0.08)),
+		style.Hover(style.Background(style.RGBA(255, 255, 255, 0.88))),
+		style.Pressed(style.Background(style.RGBA(226, 232, 240, 0.92))),
+	)
 }
 
 func (s *uiState) menuFile(m *ui.Menu) {
-	if m.Item(s.tr("btn.choose_folder")).Chosen() {
-		s.chooseWorkspace()
-	}
-	if m.Item(s.tr("btn.open_session")).Chosen() {
-		s.run("action.open_session", s.openSession)
-	}
-	if m.Item(s.tr("btn.load_keyring")).Chosen() {
-		s.run("action.load_keyring", s.loadKeyring)
-	}
-	if m.Item(s.tr("btn.save_keyring")).Chosen() {
-		s.run("action.save_keyring", s.saveKeyring)
-	}
+	m.Item(s.tr("btn.choose_folder")).OnClick(s.chooseWorkspace)
+	m.Item(s.tr("btn.open_session")).OnClick(func() { s.run("action.open_session", s.openSession) })
+	m.Item(s.tr("btn.load_keyring")).OnClick(func() { s.run("action.load_keyring", s.loadKeyring) })
+	m.Item(s.tr("btn.save_keyring")).OnClick(func() { s.run("action.save_keyring", s.saveKeyring) })
 	m.Separator()
-	if m.Item(s.tr("menu.file.quit")).Chosen() {
-		s.requestQuit()
-	}
+	m.Item(s.tr("menu.file.quit")).OnClick(s.requestQuit)
 }
 
 func (s *uiState) menuWorkspace(m *ui.Menu) {
@@ -351,45 +378,33 @@ func (s *uiState) menuWorkspace(m *ui.Menu) {
 	}
 	for _, item := range items {
 		tab := item.tab
-		if m.Item(s.tr(item.key)).Radio(s.tab == tab).Chosen() {
-			s.selectTab(tab)
-		}
+		m.Item(s.tr(item.key)).Radio(s.tab == tab).OnClick(func() { s.selectTab(tab) })
 	}
 }
 
 func (s *uiState) menuLanguage(m *ui.Menu) {
-	if m.Item("English").Radio(s.lang() == LangEN).Chosen() {
-		s.setLang(LangEN)
-	}
-	if m.Item("中文").Radio(s.lang() == LangZH).Chosen() {
-		s.setLang(LangZH)
-	}
-	if m.Item("日本語").Radio(s.lang() == LangJA).Chosen() {
-		s.setLang(LangJA)
-	}
+	m.Item("English").Radio(s.lang() == LangEN).OnClick(func() { s.setLang(LangEN) })
+	m.Item("中文").Radio(s.lang() == LangZH).OnClick(func() { s.setLang(LangZH) })
+	m.Item("日本語").Radio(s.lang() == LangJA).OnClick(func() { s.setLang(LangJA) })
 }
 
 func (s *uiState) menuHelp(m *ui.Menu) {
-	if m.Item(s.tr("menu.help.user_guide")).Chosen() {
-		s.openUserGuide("")
-	}
-	if m.Item(s.tr("menu.help.about")).Chosen() {
-		s.openAboutWindow()
-	}
+	m.Item(s.tr("menu.help.user_guide")).OnClick(func() { s.openUserGuide("") })
+	m.Item(s.tr("menu.help.about")).OnClick(s.openAboutWindow)
 }
 
 // toastGlass is the frosted card for a success, error or info toast.
 // Text stays dark so it reads on the light tint.
-func toastGlass(kind string) (glass.Glass, ui.Color, ui.Color) {
+func toastGlass(kind string) (glass.Glass, style.Color, style.Color) {
 	switch kind {
 	case "error":
-		return glass.Glass{Style: glass.Regular, Tint: ui.RGBA(220, 38, 38, 0.22), Clarity: 0.40},
-			ui.Hex("#7f1d1d"), ui.RGBA(220, 38, 38, 0.45)
+		return glass.Glass{Style: glass.Regular, Tint: style.RGBA(220, 38, 38, 0.22), Clarity: 0.40},
+			style.Hex("#7f1d1d"), style.RGBA(220, 38, 38, 0.45)
 	case "info":
-		return glass.Glass{Style: glass.Regular, Tint: ui.RGBA(37, 99, 235, 0.20), Clarity: 0.40},
-			ui.Hex("#1e3a8a"), ui.RGBA(37, 99, 235, 0.40)
+		return glass.Glass{Style: glass.Regular, Tint: style.RGBA(37, 99, 235, 0.20), Clarity: 0.40},
+			style.Hex("#1e3a8a"), style.RGBA(37, 99, 235, 0.40)
 	default:
-		return glass.Glass{Style: glass.Regular, Tint: ui.RGBA(22, 163, 74, 0.20), Clarity: 0.40},
-			ui.Hex("#14532d"), ui.RGBA(22, 163, 74, 0.40)
+		return glass.Glass{Style: glass.Regular, Tint: style.RGBA(22, 163, 74, 0.20), Clarity: 0.40},
+			style.Hex("#14532d"), style.RGBA(22, 163, 74, 0.40)
 	}
 }

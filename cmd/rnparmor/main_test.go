@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -2155,7 +2156,7 @@ func TestFluentGlassChrome(t *testing.T) {
 	}
 
 	base := rnpLightTheme(ui.Preferences{})
-	if base.Dark || base.Background != ui.Hex("#edf1f7") {
+	if base.Dark || base.Background != style.Hex("#edf1f7") {
 		t.Fatal("light canvas")
 	}
 	hi := rnpLightTheme(ui.Preferences{HighContrast: true})
@@ -2178,14 +2179,14 @@ func TestFluentGlassChrome(t *testing.T) {
 	}
 	pri := rnpButtonFace(rnpBtnPrimary, false, false)
 	priPress := rnpButtonFace(rnpBtnPrimary, false, true)
-	if colorSum(pri.From) <= colorSum(pri.To) || pri.Text != ui.Hex("#ffffff") || colorSum(priPress.To) >= colorSum(pri.To) {
+	if colorSum(pri.From) <= colorSum(pri.To) || pri.Text != style.Hex("#ffffff") || colorSum(priPress.To) >= colorSum(pri.To) {
 		t.Fatal("primary face")
 	}
-	if pri.Shadow != ui.RGBA(37, 99, 235, 0.28) || rest.Shadow != ui.RGBA(15, 23, 42, 0.10) {
+	if pri.Shadow != style.RGBA(37, 99, 235, 0.28) || rest.Shadow != style.RGBA(15, 23, 42, 0.10) {
 		t.Fatal("shadow")
 	}
 	danger := rnpButtonFace(rnpBtnDanger, false, false)
-	if danger.Text == ui.Hex("#ffffff") || danger.Border.A == 0 || colorSum(danger.From) <= colorSum(danger.To) {
+	if danger.Text == style.Hex("#ffffff") || danger.Border.A == 0 || colorSum(danger.From) <= colorSum(danger.To) {
 		t.Fatal("danger face")
 	}
 	if got := rnpButtonFace("other", false, false); got.From != rest.From {
@@ -2193,18 +2194,18 @@ func TestFluentGlassChrome(t *testing.T) {
 	}
 
 	g := menuGlass()
-	if g.Style != glass.Regular || g.Clarity != 0.25 || g.Tint != ui.RGBA(255, 255, 255, 0.72) {
+	if g.Style != glass.Regular || g.Clarity != 0.25 || g.Tint != style.RGBA(255, 255, 255, 0.72) {
 		t.Fatal("menu glass")
 	}
 	for _, kind := range []string{"success", "error", "info"} {
 		pane, fg, border := toastGlass(kind)
-		if pane.Tint.A == 0 || pane.Clarity == 0 || fg == ui.Hex("#ffffff") || border.A == 0 {
+		if pane.Tint.A == 0 || pane.Clarity == 0 || fg == style.Hex("#ffffff") || border.A == 0 {
 			t.Fatalf("toast %s", kind)
 		}
 	}
 }
 
-func colorSum(c ui.Color) int { return int(c.R) + int(c.G) + int(c.B) }
+func colorSum(c style.Color) int { return int(c.R) + int(c.G) + int(c.B) }
 
 func TestPassphraseEyeEverywhere(t *testing.T) {
 	s := &uiState{langIdx: LangIndex(LangEN)}

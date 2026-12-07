@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -249,26 +250,37 @@ func (s *uiState) passMismatchVisible() bool {
 	return s.newKeyPass2 != "" || s.newKeyChecked
 }
 
-func (s *uiState) passphraseRow(c *ui.Context, value *string, shown *bool, placeholder string) {
-	s.passphraseField(c, value, shown, placeholder, nil, "")
+func (s *uiState) passphraseRow(value *string, shown *bool, placeholder string) {
+	s.passphraseField(value, shown, placeholder, nil, "")
 }
 
-func (s *uiState) passphraseField(c *ui.Context, value *string, shown *bool, placeholder string, focus *string, focusValue string) {
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		input := ui.TextInput(c, value).Grow(1).Placeholder(placeholder)
-		if shown == nil || !*shown {
-			input.Password()
-		}
+func (s *uiState) passphraseField(value *string, shown *bool, placeholder string, focus *string, focusValue string) {
+	sig := s.bindStr(value)
+	var showSig *ui.Signal[bool]
+	if shown != nil {
+		showSig = s.bindBool(shown)
+	}
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		input := ui.TextInput(sig).Placeholder(placeholder)
+		input.Password(func() bool {
+			if showSig == nil {
+				return true
+			}
+			return !showSig.Get()
+		})
+		input.Style(style.Grow(1))
 		if focus != nil {
-			input.FocusBind(focus, focusValue)
+			s.armFocus(input.Element, s.bindStr(focus), focusValue, nil)
 		}
-		rnpPassEye(c, shown, s.tr("tip.show_passphrase"), s.tr("tip.hide_passphrase"))
+		if showSig != nil {
+			rnpPassEye(showSig, s.tr("tip.show_passphrase"), s.tr("tip.hide_passphrase"))
+		}
 	})
 }
 
-func (s *uiState) viewNewKey(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
+func (s *uiState) viewNewKey() {
+	prepareSurface()
+
 	if strings.TrimSpace(s.newKeyPreset) == "" {
 		s.newKeyPreset = presetForRequest(s.keyReq)
 	}
@@ -295,77 +307,88 @@ func (s *uiState) viewNewKey(c *ui.Context) {
 		}
 	}
 	s.syncNewKeyPassError()
-	passDesc := "desc.pass_protected"
-	if s.newKeyPass == "" && s.newKeyPass2 == "" {
-		passDesc = "desc.pass_unprotected"
-	}
 
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Children(func() {
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).Padding(16).Gap(8).Children(func() {
-					ui.Text(c, s.tr("title.new_key")).FontSize(18).Bold()
-					ui.Form(c, func() {
-						ui.Field(c, s.tr("label.name"), func() {
-							ui.TextInput(c, &s.newKeyName).Placeholder(s.tr("placeholder.name"))
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Padding(16), style.Gap(8)).Children(func() {
+					ui.Text(s.tr("title.new_key")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+					ui.Form(func() {
+						ui.Field(s.tr("label.name"), func() {
+							ui.TextInput(s.bindStr(&s.newKeyName)).Placeholder(s.tr("placeholder.name"))
 						})
-						ui.Field(c, s.tr("label.email"), func() {
-							ui.TextInput(c, &s.newKeyEmail).Placeholder(s.tr("placeholder.email"))
+						ui.Field(s.tr("label.email"), func() {
+							ui.TextInput(s.bindStr(&s.newKeyEmail)).Placeholder(s.tr("placeholder.email"))
 						})
-						ui.Field(c, s.tr("label.passphrase"), func() {
-							s.passphraseRow(c, &s.newKeyPass, &s.newKeyShowPass, s.tr("placeholder.new_pass"))
+						passSig := s.bindStr(&s.newKeyPass)
+						pass2Sig := s.bindStr(&s.newKeyPass2)
+						ui.Field(s.tr("label.passphrase"), func() {
+							s.passphraseRow(&s.newKeyPass, &s.newKeyShowPass, s.tr("placeholder.new_pass"))
 						})
-						confirm := ui.Field(c, s.tr("label.confirm_pass"), func() {
-							s.passphraseRow(c, &s.newKeyPass2, &s.newKeyShowPass2, s.tr("placeholder.confirm_pass"))
+						ui.Field(s.tr("label.confirm_pass"), func() {
+							s.passphraseRow(&s.newKeyPass2, &s.newKeyShowPass2, s.tr("placeholder.confirm_pass"))
+						}).Description(func() string {
+							if passSig.Get() == "" && pass2Sig.Get() == "" {
+								return s.tr("desc.pass_unprotected")
+							}
+							return s.tr("desc.pass_protected")
+						}).Error(func() string {
+							p1, p2 := passSig.Get(), pass2Sig.Get()
+							if p1 == p2 || (p2 == "" && !s.newKeyChecked) {
+								return ""
+							}
+							return s.tr("err.pass_mismatch")
 						})
-						if s.passMismatchVisible() {
-							confirm.Error(s.tr("err.pass_mismatch"))
-						} else {
-							confirm.Description(s.tr(passDesc))
-						}
-						ui.Field(c, s.tr("label.expiration"), func() {
-							ui.Select(c, &curExp, choices)
+						ui.Field(s.tr("label.expiration"), func() {
+							expSig := ui.NewSignal(curExp)
+							ui.Select(expSig, choices).OnChange(func() {
+								for i, label := range choices {
+									if expSig.Peek() == label {
+										s.newKeyExpiry = i
+									}
+								}
+							})
 						})
-						ui.Field(c, s.tr("label.alg_preset"), func() {
-							ui.Select(c, &curPreset, labels).Tooltip(s.tr("tip.preset.roles"))
-							if id := presetIDForLabel(curPreset, labels, ids); id != "" && id != s.newKeyPreset {
+						presetSig := ui.NewSignal(curPreset)
+						ui.Field(s.tr("label.alg_preset"), func() {
+							ui.Select(presetSig, labels).Tooltip(s.tr("tip.preset.roles")).OnChange(func() {
+								id := presetIDForLabel(presetSig.Peek(), labels, ids)
+								if id == "" || id == s.newKeyPreset {
+									return
+								}
 								s.newKeyPreset = id
 								if id == presetCustom {
 									s.newKeyAdvanced = true
 								} else {
 									s.keyReq = applyKeyPreset(id, s.keyReq)
 								}
-							}
-						}).Description(s.tr(presetDescKey(s.newKeyPreset)))
+								s.bumpUI()
+							})
+						}).Description(func() string { return s.tr(presetDescKey(s.newKeyPreset)) })
 					})
-					for i, label := range choices {
-						if curExp == label {
-							s.newKeyExpiry = i
-						}
-					}
-					ui.Collapsible(c, s.tr("label.advanced"), &s.newKeyAdvanced, func() {
-						ui.Field(c, s.tr("label.primary"), func() {
-							s.primaryAlgControls(c)
+					ui.Collapsible(s.tr("label.advanced"), s.bindBool(&s.newKeyAdvanced), func() {
+						ui.Field(s.tr("label.primary"), func() {
+							s.primaryAlgControls()
 						}).Description(s.tr(primaryAlgTipKey(s.keyReq.PrimaryAlg)))
-						ui.Field(c, s.tr("label.enc_subkey"), func() {
-							s.subkeyAlgControls(c)
+						ui.Field(s.tr("label.enc_subkey"), func() {
+							s.subkeyAlgControls()
 						}).Description(s.tr(subkeyAlgTipKey(s.keyReq.SubkeyAlg)))
-						ui.Field(c, s.tr("label.crypto"), func() {
-							s.cryptoControls(c)
+						ui.Field(s.tr("label.crypto"), func() {
+							s.cryptoControls()
 						}).Description(s.tr("tip.crypto.desc"))
 					})
-					if s.newKeyErr != "" {
-						ui.Column(c).Padding(8, 10).Radius(8).Border(1, t.Danger).Background(ui.Hex("#fef2f2")).Children(func() {
-							ui.Text(c, s.newKeyErr).TextColor(t.Danger)
+					ui.Show(func() bool { return s.newKeyErr != "" }, func() {
+						ui.Column().Style(style.Padding(8, 10), style.Radius(8), style.BorderWidth(1), style.BorderColor(style.Palette.Danger), style.Background(style.Hex("#fef2f2"))).Children(func() {
+							ui.Text(func() string { return s.newKeyErr }).Style(style.TextColor(style.Palette.Danger))
 						})
-					}
-					ui.Row(c).Gap(8).Children(func() {
-						if rnpPrimaryButton(c, s.tr("btn.generate")).Clicked() {
+					})
+					ui.Row().Style(style.Gap(8)).Children(func() {
+						rnpPrimaryButton(s.tr("btn.generate")).OnClick(func() {
 							s.submitNewKey()
-						}
-						if rnpButton(c, s.tr("btn.close")).Clicked() {
+						})
+						rnpButton(s.tr("btn.close")).OnClick(func() {
 							s.closeNewKeyWindow()
-						}
+						})
 					})
 				})
 			})
@@ -373,42 +396,47 @@ func (s *uiState) viewNewKey(c *ui.Context) {
 	})
 }
 
-func (s *uiState) primaryAlgControls(c *ui.Context) {
+func (s *uiState) primaryAlgControls() {
 	algs := []string{"EDDSA", "RSA", "ECDSA", "DSA"}
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Select(c, &s.keyReq.PrimaryAlg, algs).Width(140).Tooltip(s.tr("tip.primary.role"))
-		s.keyReq = syncPrimaryAlgParams(s.keyReq)
-		switch s.keyReq.PrimaryAlg {
-		case "RSA":
-			bitsSelect(c, &s.keyReq.PrimaryBits, []int{2048, 3072, 4096})
-		case "DSA":
-			bitsSelect(c, &s.keyReq.PrimaryBits, []int{2048, 3072})
-		case "ECDSA":
-			ui.Select(c, &s.keyReq.PrimaryCurve, []string{"NIST P-256", "NIST P-384", "NIST P-521"}).Width(160)
-		default:
-			fixed := "Ed25519"
-			ui.TextInput(c, &fixed).ReadOnly(true).Width(140)
-		}
+	alg := s.bindStr(&s.keyReq.PrimaryAlg)
+	ui.Row().Style(style.Gap(8)).Children(func() {
+		ui.Select(alg, algs).Style(style.Width(140)).Tooltip(s.tr("tip.primary.role"))
+		ui.DynamicOn(alg.Get, func(name string) {
+			s.keyReq = syncPrimaryAlgParams(s.keyReq)
+			switch name {
+			case "RSA":
+				bitsSelect(&s.keyReq.PrimaryBits, []int{2048, 3072, 4096})
+			case "DSA":
+				bitsSelect(&s.keyReq.PrimaryBits, []int{2048, 3072})
+			case "ECDSA":
+				ui.Select(s.bindStr(&s.keyReq.PrimaryCurve), []string{"NIST P-256", "NIST P-384", "NIST P-521"}).Style(style.Width(160))
+			default:
+				ui.TextInput(ui.NewSignal("Ed25519")).ReadOnly(true).Style(style.Width(140))
+			}
+		})
 	})
 }
 
-func (s *uiState) subkeyAlgControls(c *ui.Context) {
+func (s *uiState) subkeyAlgControls() {
 	algs := []string{"ECDH", "RSA", "ELGAMAL"}
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Select(c, &s.keyReq.SubkeyAlg, algs).Width(140).Tooltip(s.tr("tip.subkey.role"))
-		s.keyReq = syncSubkeyAlgParams(s.keyReq)
-		switch s.keyReq.SubkeyAlg {
-		case "RSA":
-			bitsSelect(c, &s.keyReq.SubkeyBits, []int{2048, 3072, 4096})
-		case "ELGAMAL":
-			bitsSelect(c, &s.keyReq.SubkeyBits, []int{2048, 3072, 4096})
-		default:
-			ui.Select(c, &s.keyReq.SubkeyCurve, []string{"Curve25519", "NIST P-256", "NIST P-384", "NIST P-521"}).Width(160)
-		}
+	alg := s.bindStr(&s.keyReq.SubkeyAlg)
+	ui.Row().Style(style.Gap(8)).Children(func() {
+		ui.Select(alg, algs).Style(style.Width(140)).Tooltip(s.tr("tip.subkey.role"))
+		ui.DynamicOn(alg.Get, func(name string) {
+			s.keyReq = syncSubkeyAlgParams(s.keyReq)
+			switch name {
+			case "RSA":
+				bitsSelect(&s.keyReq.SubkeyBits, []int{2048, 3072, 4096})
+			case "ELGAMAL":
+				bitsSelect(&s.keyReq.SubkeyBits, []int{2048, 3072, 4096})
+			default:
+				ui.Select(s.bindStr(&s.keyReq.SubkeyCurve), []string{"Curve25519", "NIST P-256", "NIST P-384", "NIST P-521"}).Style(style.Width(160))
+			}
+		})
 	})
 }
 
-func (s *uiState) cryptoControls(c *ui.Context) {
+func (s *uiState) cryptoControls() {
 	hashes := []string{"SHA256", "SHA384", "SHA512", "SHA3-256"}
 	ciphers := []string{"AES256", "AES192", "AES128", "Camellia256"}
 	if !oneOf(s.keyReq.HashAlg, hashes...) {
@@ -417,13 +445,13 @@ func (s *uiState) cryptoControls(c *ui.Context) {
 	if !oneOf(s.keyReq.SymmCipher, ciphers...) {
 		s.keyReq.SymmCipher = "AES256"
 	}
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Select(c, &s.keyReq.HashAlg, hashes).Width(160).Tooltip(s.tr("tip.crypto.role"))
-		ui.Select(c, &s.keyReq.SymmCipher, ciphers).Width(160).Tooltip(s.tr("tip.crypto.role"))
+	ui.Row().Style(style.Gap(8)).Children(func() {
+		ui.Select(s.bindStr(&s.keyReq.HashAlg), hashes).Style(style.Width(160)).Tooltip(s.tr("tip.crypto.role"))
+		ui.Select(s.bindStr(&s.keyReq.SymmCipher), ciphers).Style(style.Width(160)).Tooltip(s.tr("tip.crypto.role"))
 	})
 }
 
-func bitsSelect(c *ui.Context, dst *int, allowed []int) {
+func bitsSelect(dst *int, allowed []int) {
 	if dst == nil || len(allowed) == 0 {
 		return
 	}
@@ -436,8 +464,11 @@ func bitsSelect(c *ui.Context, dst *int, allowed []int) {
 		cur = labels[0]
 		*dst = allowed[0]
 	}
-	ui.Select(c, &cur, labels).Width(120)
-	if n, err := strconv.Atoi(cur); err == nil && bitsAllowed(n, allowed...) {
-		*dst = n
-	}
+	sig := ui.NewSignal(cur)
+	ui.Select(sig, labels).Style(style.Width(120)).OnChange(func() {
+		n, err := strconv.Atoi(sig.Peek())
+		if err == nil && bitsAllowed(n, allowed...) {
+			*dst = n
+		}
+	})
 }

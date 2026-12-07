@@ -11,7 +11,7 @@ func TestKeyserverSearchLayoutBeforeSearch(t *testing.T) {
 	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
 		t.Run(string(lang), func(t *testing.T) {
 			s := &uiState{langIdx: LangIndex(lang)}
-			tt := ui.NewTester(func(c *ui.Context) { s.viewKeyserverSearch(c) }, width, height)
+			tt := ui.NewTester(func() { s.viewKeyserverSearch() }, width, height)
 
 			titleText := s.tr("title.ks_results")
 			title, ok := tt.Find(titleText)
@@ -62,7 +62,7 @@ func TestKeyserverSearchEmptyHitsBelowTitle(t *testing.T) {
 	for _, lang := range []Lang{LangEN, LangZH, LangJA} {
 		t.Run(string(lang), func(t *testing.T) {
 			s := &uiState{langIdx: LangIndex(lang), ksSearched: true}
-			tt := ui.NewTester(func(c *ui.Context) { s.viewKeyserverSearch(c) }, 640, 520)
+			tt := ui.NewTester(func() { s.viewKeyserverSearch() }, 640, 520)
 			title, ok := tt.Find(s.tr("title.ks_results"))
 			if !ok {
 				t.Fatalf("results title missing; texts=%v", tt.Texts())
@@ -87,7 +87,7 @@ func TestKeyserverSearchWindowIsModal(t *testing.T) {
 	if search.Width != 640 || search.Height != 520 {
 		t.Fatalf("search window size = %dx%d", search.Width, search.Height)
 	}
-	child := s.childWindowOptions("child", 320, 240, func(*ui.Context) {})
+	child := s.childWindowOptions("child", 320, 240, func() {})
 	if child.Modal {
 		t.Fatal("shared openChild Modal is true")
 	}

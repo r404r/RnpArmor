@@ -14,9 +14,99 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/r404r/RnpArmor/internal/mailpgp"
 )
+
+// mailDragProbe counts attachment rows that receive a drag source and
+// gestures that obtain a promise. An empty offer is the first, unconfirmed
+// gesture. A non-empty offer is a real native drag.
+type mailDragProbe struct {
+	binds  int
+	begins int
+}
+
+func (p *mailDragProbe) HoverFiles(ui.Element) ([]string, bool) { return nil, false }
+
+func (p *mailDragProbe) BindAttachmentDrag(_ *mygo.Window, row ui.Element, source mailDragSource) {
+	p.binds++
+	row.DragDataFrom(func() transfer.Data {
+		promise := source.Begin()
+		if promise == nil {
+			return transfer.Data{}
+		}
+		p.begins++
+		promise.Release()
+		return transfer.New(transfer.NewItem(transfer.Bytes("application/x-rnparmor-mail-drag", []byte("1"))))
+	})
+}
+
+func TestMailDropHoverNames(t *testing.T) {
+	state := &uiState{tab: 2, fileOp: studioOpMail}
+	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
+		t.Fatal("a hover or a rejected drop started processing")
+		return mailpgp.Result{}, nil
+	}
+	t.Cleanup(state.resetMail)
+	screen := ui.NewTester(state.view, 1120, 780)
+	zone, found := screen.Find(state.mailText("choose"))
+	if !found {
+		t.Fatal("drop zone not visible")
+	}
+	p := ui.Point{X: zone.X + zone.W/2, Y: zone.Y + zone.H/2}
+	if !screen.DragFiles(p) {
+		t.Fatal("zone did not take a file hover")
+	}
+	screen.Frame()
+	texts := screen.Texts()
+	if !slices.Contains(texts, state.mailText("drop_unknown")) || slices.Contains(texts, state.mailText("drop_ready")) || slices.Contains(texts, state.mailText("drop_invalid")) {
+		t.Fatalf("unknown hover hint: %q", texts)
+	}
+	if !screen.DragFilePaths(p, "secret-hover.eml") {
+		t.Fatal("zone did not take named hover")
+	}
+	screen.Frame()
+	texts = screen.Texts()
+	if !slices.Contains(texts, state.mailText("drop_ready")) || !slices.Contains(texts, "secret-hover.eml") {
+		t.Fatalf("known mail hover: %q", texts)
+	}
+	if !screen.DragFilePaths(p, "secret-hover.dat") {
+		t.Fatal("zone did not take a rejected name")
+	}
+	screen.Frame()
+	if !slices.Contains(screen.Texts(), state.mailText("drop_invalid")) {
+		t.Fatalf("bad suffix hover: %q", screen.Texts())
+	}
+	if !screen.DragFilePaths(p, "a.eml", "b.eml") {
+		t.Fatal("zone did not take multiple names")
+	}
+	screen.Frame()
+	if !slices.Contains(screen.Texts(), state.mailText("drop_invalid")) || slices.Contains(screen.Texts(), state.mailText("drop_ready")) {
+		t.Fatalf("multiple-file hover: %q", screen.Texts())
+	}
+	if state.mail.req.Path != "" || state.mail.problem != "" {
+		t.Fatalf("hover changed mail state: path %q problem %q", state.mail.req.Path, state.mail.problem)
+	}
+	screen.DragFilesOut()
+	screen.Frame()
+	if slices.Contains(screen.Texts(), state.mailText("drop_unknown")) || slices.Contains(screen.Texts(), state.mailText("drop_ready")) || slices.Contains(screen.Texts(), state.mailText("drop_invalid")) {
+		t.Fatal("leave kept the hover hint")
+	}
+	if !screen.DropFiles(p, "secret-hover.dat") || state.mail.problem != "file_type" {
+		t.Fatalf("drop did not recheck the path, problem %q", state.mail.problem)
+	}
+}
+
+func TestMailHoverHint(t *testing.T) {
+	if mailHoverHint(nil) != "unknown" || mailHoverHint([]string{"a.EML"}) != "ready" || mailHoverHint([]string{"a.msg"}) != "ready" {
+		t.Fatal("ready and unknown names")
+	}
+	if mailHoverHint([]string{"a.dat"}) != "invalid" || mailHoverHint([]string{"a.eml", "b.eml"}) != "invalid" || mailHoverHint([]string{}) != "invalid" {
+		t.Fatal("rejected names")
+	}
+}
 
 func TestMailWorkbenchDropAndLanguage(t *testing.T) {
 	type event struct {
@@ -55,10 +145,10 @@ func TestMailWorkbenchDropAndLanguage(t *testing.T) {
 		t.Fatal("drop zone not visible")
 	}
 	x, y := zone.X+zone.W/2, zone.Y+zone.H/2
-	if !screen.DropFiles(x, y, "wrong.ext") || state.mail.problem != "file_type" {
+	if !screen.DropFiles(ui.Point{X: x, Y: y}, "wrong.ext") || state.mail.problem != "file_type" {
 		t.Fatalf("unsupported drop did not produce the expected error")
 	}
-	if !screen.DropFiles(x, y, "example.EML") {
+	if !screen.DropFiles(ui.Point{X: x, Y: y}, "example.EML") {
 		t.Fatal("mail drop was not routed to the workbench")
 	}
 	req := awaitMailValue(t, reqs)
@@ -81,7 +171,7 @@ func TestMailWorkbenchDropAndLanguage(t *testing.T) {
 			t.Errorf("%s: attachment action or message body is missing", lang)
 		}
 	}
-	screen.Scroll(500, 650, 0, 680)
+	screen.Scroll(ui.Point{X: 500, Y: 650}, 0, 680)
 	if err := screen.Click(state.mailText("select_all")); err != nil {
 		t.Fatal(err)
 	}
@@ -342,6 +432,119 @@ func TestMailAttachmentPromiseDefersDeliveryAndWipesAfterRelease(t *testing.T) {
 	p.Release()
 	if !bytes.Equal(secret, make([]byte, len(secret))) {
 		t.Fatal("retired attachment was not wiped after release")
+	}
+}
+
+func newMailDragConfirmState(t *testing.T) (*uiState, *mailDragProbe) {
+	t.Helper()
+	probe := &mailDragProbe{}
+	state := &uiState{tab: 2, fileOp: studioOpMail}
+	state.mail.platform = probe
+	state.mail.processor = func(context.Context, mailpgp.Request, mailpgp.Callbacks) (mailpgp.Result, error) {
+		t.Fatal("a confirmation drag started mail processing")
+		return mailpgp.Result{}, nil
+	}
+	state.mail.attachments = newMailAttachmentSet([]mailpgp.Attachment{{
+		Name: "report.txt", Bytes: []byte("012345"),
+	}})
+	t.Cleanup(state.resetMail)
+	return state, probe
+}
+
+func mailDragFrom(t *testing.T, screen *ui.Tester, label string) ui.Point {
+	t.Helper()
+	box, ok := screen.Find(label)
+	if !ok {
+		screen.Scroll(ui.Point{X: 400, Y: 400}, 0, 480)
+		box, ok = screen.Find(label)
+	}
+	if !ok {
+		t.Fatalf("missing %q among %q", label, screen.Texts())
+	}
+	from := box.Center()
+	screen.PressButton(from, 0, 1)
+	to := ui.Point{X: from.X + 24, Y: from.Y}
+	screen.MoveTo(to)
+	return to
+}
+
+func endMailDrag(screen *ui.Tester, at ui.Point) {
+	screen.ReleaseButton(at, 0)
+	screen.FinishDataDrag(transfer.Result{Canceled: true})
+}
+
+func TestMailConfirmRestoresDragAndSave(t *testing.T) {
+	t.Run("continue", func(t *testing.T) {
+		state, probe := newMailDragConfirmState(t)
+		screen := ui.NewTester(state.view, 1120, 900)
+		if probe.binds != 1 {
+			t.Fatalf("first view bound %d drag sources", probe.binds)
+		}
+		at := mailDragFrom(t, screen, "report.txt")
+		if probe.begins != 0 || !state.mail.warnOpen || screen.DataDrag() == nil {
+			t.Fatalf("first gesture begins=%d warning=%v drag=%v", probe.begins, state.mail.warnOpen, screen.DataDrag() != nil)
+		}
+		endMailDrag(screen, at)
+		if err := screen.Click(state.mailText("continue")); err != nil {
+			t.Fatal(err)
+		}
+		if armed := state.mail.dragArmed.Peek(); !state.mail.warnAccepted || state.mail.warnOpen || armed != 1 || probe.binds != 2 {
+			t.Fatalf("after continue accepted=%v warning=%v armed=%d binds=%d", state.mail.warnAccepted, state.mail.warnOpen, armed, probe.binds)
+		}
+		if !slices.Contains(screen.Texts(), state.mailText("drag_again")) {
+			t.Fatalf("second-drag hint missing: %q", screen.Texts())
+		}
+		at = mailDragFrom(t, screen, "report.txt")
+		drag := screen.DataDrag()
+		if probe.begins != 1 || drag == nil || len(drag.Data.Formats()) == 0 {
+			t.Fatalf("second gesture begins=%d formats=%v", probe.begins, drag)
+		}
+		endMailDrag(screen, at)
+		if slices.Contains(screen.Texts(), state.mailText("drag_again")) {
+			t.Fatalf("second-drag hint remained after the native gesture: %q", screen.Texts())
+		}
+		if probe.binds != 2 {
+			t.Fatalf("clearing the hint rebound the drag source %d times", probe.binds)
+		}
+		if err := screen.Click(state.mailText("save")); err != nil {
+			t.Fatal(err)
+		}
+		if !state.mail.picking || state.mail.warnOpen {
+			t.Fatal("Save stayed disabled after confirmation")
+		}
+	})
+	t.Run("escape", func(t *testing.T) {
+		assertMailCancelRestoresSave(t, func(screen *ui.Tester, state *uiState) {
+			screen.Key(0, ui.KeyEscape)
+		})
+	})
+	t.Run("cancel", func(t *testing.T) {
+		assertMailCancelRestoresSave(t, func(screen *ui.Tester, state *uiState) {
+			if err := screen.Click(state.tr("btn.cancel")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+func assertMailCancelRestoresSave(t *testing.T, dismiss func(*ui.Tester, *uiState)) {
+	t.Helper()
+	state, probe := newMailDragConfirmState(t)
+	screen := ui.NewTester(state.view, 1120, 900)
+	at := mailDragFrom(t, screen, "report.txt")
+	if probe.begins != 0 || !state.mail.warnOpen {
+		t.Fatalf("first gesture begins=%d warning=%v", probe.begins, state.mail.warnOpen)
+	}
+	endMailDrag(screen, at)
+	dismiss(screen, state)
+	if armed := state.mail.dragArmed.Peek(); state.mail.warnOpen || state.mail.warnAccepted || armed != 0 || probe.binds != 2 {
+		t.Fatalf("after dismiss warning=%v accepted=%v armed=%d binds=%d", state.mail.warnOpen, state.mail.warnAccepted, armed, probe.binds)
+	}
+	if err := screen.Click(state.mailText("save")); err != nil {
+		t.Fatal(err)
+	}
+	if !state.mail.warnOpen || state.mail.picking || state.mail.warnAccepted {
+		t.Fatal("Save did not ask for confirmation again")
 	}
 }
 

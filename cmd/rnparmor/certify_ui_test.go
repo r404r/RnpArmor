@@ -233,7 +233,7 @@ func TestCertifyCopyAndValidation(t *testing.T) {
 			keySplitPct: 58,
 			workspace:   t.TempDir(),
 		}
-		tt := ui.NewTester(func(c *ui.Context) { st.view(c) }, 1120, 769)
+		tt := ui.NewTester(func() { st.view() }, 1120, 769)
 		_, ok := tt.AccessByRole(ui.RoleButton, tc.text)
 		if ok != tc.want {
 			t.Fatalf("%s present=%v texts=%v", tc.name, ok, tt.Texts())
@@ -404,7 +404,7 @@ func TestCertificationRevocationDetail(t *testing.T) {
 		keySplitPct: 58,
 		workspace:   t.TempDir(),
 	}
-	tt := ui.NewTester(func(c *ui.Context) { st.view(c) }, 1120, 769)
+	tt := ui.NewTester(func() { st.view() }, 1120, 769)
 	texts := strings.Join(tt.Texts(), "\n")
 	top, _ := fingerprintLines(fp)
 	for _, want := range []string{top, "验签得到的完整指纹", "未撤回", "认证撤回", "这条撤回覆盖了这个用户名上较早的认证。", "先后不能确定", "签名通过校验", "签名人公钥不在本地"} {
@@ -453,7 +453,7 @@ func TestCertificationBadgeOnlyMarksOwnActiveCertification(t *testing.T) {
 			langIdx: LangIndex(lang), keys: []rnp.KeySummary{target, signer},
 			selected: target.Fingerprint, keySplitPct: 58, workspace: t.TempDir(),
 		}
-		view := func(c *ui.Context) { s.view(c) }
+		view := func() { s.view() }
 		label := "✓ " + s.tr("cert.badge.own_active")
 		visible := strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
 		if strings.Count(visible, label) != 1 {
@@ -493,7 +493,7 @@ func TestCertificationBadgeRejectsPlaceholderSecretsAndExpiry(t *testing.T) {
 		langIdx: LangIndex(LangZH), keys: []rnp.KeySummary{target, signer},
 		selected: target.Fingerprint, keySplitPct: 58, workspace: t.TempDir(),
 	}
-	view := func(c *ui.Context) { s.view(c) }
+	view := func() { s.view() }
 	label := "✓ " + s.tr("cert.badge.own_active")
 	count := func() int {
 		t.Helper()
@@ -569,7 +569,7 @@ func TestCertificationGroupsUseRawUserID(t *testing.T) {
 		langIdx: LangIndex(LangZH), keys: []rnp.KeySummary{target, signer},
 		selected: target.Fingerprint, keySplitPct: 58, workspace: t.TempDir(),
 	}
-	texts := strings.Join(ui.NewTester(func(c *ui.Context) { s.view(c) }, 1120, 769).Texts(), "\n")
+	texts := strings.Join(ui.NewTester(func() { s.view() }, 1120, 769).Texts(), "\n")
 	rawLabel := s.tr("label.cert_uid_raw")
 	if strings.Count(texts, rawLabel) != 2 {
 		t.Fatalf("collision notes %d\n%s", strings.Count(texts, rawLabel), texts)

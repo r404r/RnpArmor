@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/assets/icons"
@@ -26,6 +27,24 @@ var appVersion = "dev"
 
 type uiState struct {
 	mu sync.Mutex
+	// sigs, uiRev, tabSig and langSig keep the retained view in step with
+	// the fields handlers still read. See ui_bind.go.
+	sigs    signalCache
+	uiRev   *ui.Signal[int]
+	tabSig  *ui.Signal[int]
+	langSig *ui.Signal[int]
+	// keySortSig and keyRowSig are the Keys table sort and selected row.
+	keySortSig *ui.Signal[ui.SortOrder]
+	keyRowSig  *ui.Signal[string]
+	// passRev ticks when a wipe-buffer passphrase changes, so a button
+	// can follow whether that buffer is empty without copying the secret.
+	passRev *ui.Signal[int]
+	// inView is true while mountView is building the retained view.
+	// Structural updates from that build must not bump it again.
+	inView bool
+	// studioShown is the decrypt form last built. A frame that sees a
+	// different snapshot builds the form again.
+	studioShown string
 	// uiDepth counts headless frames on the call stack. uiLater holds
 	// file-classification results that arrived during one of those frames.
 	uiDepth int
@@ -46,9 +65,14 @@ type uiState struct {
 	selected       string
 	selectedSubkey string
 	collapsedKeys  map[string]bool
-	keyJSON        string
-	features       string
-	packetOut      string
+	// foldSig rebuilds the key list after a disclosure toggle. keyFoldFocus
+	// is the fingerprint whose new disclosure button takes the keyboard
+	// once, then it is cleared so a later sort or search does not steal it.
+	foldSig      *ui.Signal[int]
+	keyFoldFocus string
+	keyJSON      string
+	features     string
+	packetOut    string
 
 	keyReq rnp.KeyGenRequest
 
@@ -81,8 +105,12 @@ type uiState struct {
 	fileSig      string
 	fileDetached bool
 
-	textOp             int
-	textSplitPct       float32
+	textOp       int
+	textSplitPct float32
+	// studioFocus names the segmented control to focus after its own
+	// change rebuilds the page. The rebuild otherwise drops the keyboard
+	// before the next arrow, Home, or End.
+	studioFocus        int
 	textEncMode        int
 	textEncModeTouched bool
 	textEncHybrid      bool
@@ -138,7 +166,7 @@ type uiState struct {
 	keySearch     string
 	keySearchFold keySearchFold
 	keySplitPct   float32
-	keyTable      ui.ListState
+	keyTable      keyTableModel
 	keySel        int
 	keySort       ui.SortOrder
 	shownSelected string
@@ -148,6 +176,12 @@ type uiState struct {
 
 	keyWindowMinHeight int
 	keyToolbarCompact  bool
+	// keysLive is the keys workspace measured this build. keysLiveOn is
+	// false on the other workspaces, whose elements are gone.
+	keysLive   keysLayout
+	keysLiveOn bool
+	prefsShown ui.Preferences
+	prefsReady bool
 
 	newKeyWin       *mygo.Window
 	newKeyName      string
@@ -570,6 +604,9 @@ func (s *uiState) setLang(l Lang) {
 		return
 	}
 	s.langIdx = idx
+	if s.langSig != nil && s.langSig.Peek() != idx {
+		s.langSig.Set(idx)
+	}
 	s.langDirty = true
 	s.savePreferences()
 	s.applyMainMenu()
@@ -611,11 +648,16 @@ func (s *uiState) setLang(l Lang) {
 }
 
 func (s *uiState) selectTab(i int) {
-	if s.tab != i {
-		s.tab = i
+	changed := s.tab != i
+	s.tab = i
+	if changed {
 		s.applyMainMenu()
 	}
-	s.invalidateAll()
+	// The tab strip stays mounted. tabSig alone swaps the page, so an
+	// arrow key still finds the focused tab after this change.
+	if s.tabSig != nil && s.tabSig.Peek() != i {
+		s.tabSig.Set(i)
+	}
 	if s.mainWin != nil && !s.mainWin.IsDestroyed() {
 		s.mainWin.Focus()
 	}
@@ -669,6 +711,8 @@ func (s *uiState) closeAboutWindow() {
 }
 
 func (s *uiState) invalidateAll() {
+	// Invalidate only repaints. bumpUI reruns views that follow structRev.
+	s.bumpUI()
 	if s.mainWin != nil && !s.mainWin.IsDestroyed() {
 		s.mainWin.Invalidate()
 	}
@@ -844,6 +888,7 @@ func (s *uiState) handleQuitCanceled() {
 
 func (s *uiState) openQuitConfirm() {
 	s.quitConfirmOpen = true
+	s.bumpUI()
 	if s.mainWin != nil && !s.mainWin.IsDestroyed() {
 		s.mainWin.Show()
 		s.mainWin.Focus()
@@ -878,7 +923,12 @@ func (s *uiState) quitConfirmMessage() string {
 	return s.tr("dlg.quit_msg")
 }
 
-func (s *uiState) view(c *ui.Context) {
+func (s *uiState) view() {
+	s.installFrameSync()
+	if c := ui.Current(); c != nil {
+		s.prefsShown = c.Preferences()
+		s.prefsReady = true
+	}
 	// Headless frames have no window queue. Count them so a classification
 	// result waits until this frame returns instead of writing beside it.
 	headless := s.mainWin == nil || s.mainWin.IsDestroyed()
@@ -888,63 +938,70 @@ func (s *uiState) view(c *ui.Context) {
 		s.mu.Unlock()
 		defer s.flushHeadlessFrame()
 	}
-	prepareSurface(c)
-	s.flushPendingToasts(c)
-	var keys keysLayout
-	var statusBar ui.Element
-	shell := ui.Column(c).Fill().Children(func() {
-		s.viewIntegratedMenuBar(c)
-		ui.Column(c).Padding(windowContentPadding).Gap(10).Grow(1).MinHeight(0).Children(func() {
-			if !useIntegratedMenuBar(runtime.GOOS) {
-				ui.Text(c, s.tr("title.app")).FontSize(24).Bold()
-			}
-			prevTab := s.tab
-			s.viewWorkspaceTabs(c)
-			if s.tab != prevTab {
-				s.applyMainMenu()
-			}
-			switch s.tab {
-			case 0, 1, 2:
-				ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-					switch s.tab {
-					case 0:
-						keys = s.viewKeys(c)
-					case 1:
-						s.viewTextStudio(c)
-					case 2:
-						s.viewFileWorkbench(c)
+	s.mountView(func() {
+		prepareSurface()
+		s.flushPendingToasts()
+		var statusBar ui.Element
+		shell := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			s.viewIntegratedMenuBar()
+			ui.Column().Style(style.Padding(windowContentPadding), style.Gap(10), style.Grow(1), style.MinHeight(0)).Children(func() {
+				if !useIntegratedMenuBar(runtime.GOOS) {
+					ui.Text(s.tr("title.app")).Style(style.FontSize(24), style.FontWeight(style.Bold))
+				}
+				prevTab := s.tab
+				s.viewWorkspaceTabs()
+				if s.tab != prevTab {
+					s.applyMainMenu()
+				}
+				// The page follows the tab signal alone. Rebuilding the
+				// strip here would drop the focused tab before KeyRight.
+				ui.DynamicOn(func() int { return s.tabSig.Get() }, func(tab int) {
+					if tab != s.tab {
+						s.tab = tab
+						s.applyMainMenu()
+					}
+					s.keysLiveOn = false
+					switch tab {
+					case 0, 1, 2:
+						ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+							switch tab {
+							case 0:
+								s.keysLive = s.viewKeys()
+								s.keysLiveOn = true
+							case 1:
+								s.viewTextStudio()
+							case 2:
+								s.viewFileWorkbench()
+							}
+						})
+					default:
+						ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+							if tab == 3 {
+								s.viewPackets()
+							} else {
+								s.viewPortable()
+							}
+						})
 					}
 				})
-			default:
-				ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-					if s.tab == 3 {
-						s.viewPackets(c)
-					} else {
-						s.viewPortable(c)
-					}
-				})
-			}
+			})
+			statusBar = s.viewStatusBar()
 		})
-		statusBar = s.viewStatusBar(c)
-	})
-	s.updateKeysLayout(c, shell, keys, statusBar, windowContentPadding)
-	s.viewToastViewport(c)
-	if s.quitConfirmOpen {
-		switch ui.AlertDialog(c, &s.quitConfirmOpen, s.tr("dlg.quit_title"), s.quitConfirmMessage(), s.tr("btn.cancel"), s.tr("btn.quit")) {
-		case 1:
-			s.confirmQuit()
+		s.updateKeysLayout(shell, s.keysLive, statusBar, windowContentPadding)
+		s.viewToastViewport()
+		ui.AlertDialog(s.bindBool(&s.quitConfirmOpen), s.tr("dlg.quit_title"), func() string { return s.quitConfirmMessage() },
+			ui.AlertButton{Label: s.tr("btn.cancel")},
+			ui.AlertButton{Label: s.tr("btn.quit"), Destructive: true, OnClick: s.confirmQuit},
+		)
+		ui.AlertDialog(s.bindBool(&s.alertOpen), func() string { return s.alertTitle }, func() string { return s.alertMsg },
+			ui.AlertButton{Label: s.tr("btn.ok")},
+		)
+		s.viewDecryptDialogs()
+		s.viewMailDialogs()
+		if headless && headlessFrameHook != nil {
+			headlessFrameHook()
 		}
-		return
-	}
-	if s.alertOpen {
-		ui.AlertDialog(c, &s.alertOpen, s.alertTitle, s.alertMsg, s.tr("btn.ok"))
-		return
-	}
-	s.viewDecryptDialogs(c)
-	s.viewMailDialogs(c)
-	if headless && headlessFrameHook != nil {
-		headlessFrameHook()
-	}
+	})
 }
 
 func (s *uiState) statusLine() string {
@@ -967,61 +1024,62 @@ func (s *uiState) statusLine() string {
 	return state + " | " + status
 }
 
-func (s *uiState) viewPackets(c *ui.Context) {
-	rnpCard(c).Padding(14).Gap(8).Children(func() {
-		ui.Form(c, func() {
-			ui.Field(c, s.tr("label.packet_input_file"), func() {
-				s.filePathEditors(c, &s.packetInput, "dlg.browse_packet", "", "")
+func (s *uiState) viewPackets() {
+	rnpCard().Style(style.Padding(14), style.Gap(8)).Children(func() {
+		ui.Form(func() {
+			ui.Field(s.tr("label.packet_input_file"), func() {
+				s.filePathEditors(&s.packetInput, "dlg.browse_packet", "", "")
 			})
-			ui.Field(c, s.tr("label.as_json"), func() { ui.Switch(c, &s.packetAsJSON).Label(s.tr("toggle.json")) })
-			ui.Field(c, s.tr("label.feature_query"), func() {
-				ui.TextInput(c, &s.featureQuery).Placeholder(s.tr("placeholder.feature_query"))
+			ui.Field(s.tr("label.as_json"), func() {
+				ui.Switch(s.bindBool(&s.packetAsJSON), s.tr("toggle.json"))
+			})
+			ui.Field(s.tr("label.feature_query"), func() {
+				ui.TextInput(s.bindStr(&s.featureQuery)).Placeholder(s.tr("placeholder.feature_query"))
 			})
 		})
-		ui.Row(c).Gap(8).Padding(8, 0, 8, 0).Children(func() {
-			if rnpPrimaryButton(c, s.tr("btn.dump_packets")).Clicked() {
+		ui.Row().Style(style.Gap(8), style.Padding(8, 0, 8, 0)).Children(func() {
+			rnpPrimaryButton(s.tr("btn.dump_packets")).OnClick(func() {
 				s.run("action.dump_packets", s.dumpPackets)
-			}
-			if rnpButton(c, s.tr("btn.query_features")).Clicked() {
+			})
+			rnpButton(s.tr("btn.query_features")).OnClick(func() {
 				s.run("action.query_features", s.queryFeatures)
-			}
+			})
 		})
-		ui.Text(c, s.tr("hint.packet_alg")).FontSize(12)
-		ui.Text(c, s.tr("label.packet_output")).Bold()
-		ui.TextArea(c, &s.packetOut).Height(220)
-		ui.Text(c, s.tr("label.features")).Bold().Padding(8, 0, 0, 0)
-		ui.TextArea(c, &s.features).Height(220)
+		ui.Text(s.tr("hint.packet_alg")).Style(style.FontSize(12))
+		ui.Text(s.tr("label.packet_output")).Style(style.FontWeight(style.Bold))
+		ui.TextArea(s.bindStr(&s.packetOut)).Style(style.Height(220))
+		ui.Text(s.tr("label.features")).Style(style.FontWeight(style.Bold), style.Padding(8, 0, 0, 0))
+		ui.TextArea(s.bindStr(&s.features)).Style(style.Height(220))
 	})
 }
 
-func (s *uiState) viewPortable(c *ui.Context) {
-	t := c.Theme()
-	rnpCard(c).Padding(14).Gap(8).Children(func() {
-		ui.Row(c).Justify(ui.End).Children(func() {
-			s.pageHelpButton(c, "portable-keyring")
+func (s *uiState) viewPortable() {
+	rnpCard().Style(style.Padding(14), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Justify(style.End)).Children(func() {
+			s.pageHelpButton("portable-keyring")
 		})
-		ui.Form(c, func() {
-			ui.Field(c, s.tr("label.workspace"), func() { s.workspaceChooser(c) })
+		ui.Form(func() {
+			ui.Field(s.tr("label.workspace"), func() { s.workspaceChooser() })
 		})
-		ui.Row(c).Gap(8).Padding(8, 0, 8, 0).Children(func() {
-			if rnpPrimaryButton(c, s.tr("btn.open_load")).Clicked() {
+		ui.Row().Style(style.Gap(8), style.Padding(8, 0, 8, 0)).Children(func() {
+			rnpPrimaryButton(s.tr("btn.open_load")).OnClick(func() {
 				s.run("action.open_load", s.openAndLoad)
-			}
-			if rnpButton(c, s.tr("btn.save")).Clicked() {
+			})
+			rnpButton(s.tr("btn.save")).OnClick(func() {
 				s.run("action.save", s.saveKeyring)
-			}
-			if rnpButton(c, s.tr("btn.reload_keys")).Clicked() {
+			})
+			rnpButton(s.tr("btn.reload_keys")).OnClick(func() {
 				s.run("action.list_keys", s.reloadKeys)
-			}
+			})
 		})
-		ui.Text(c, s.tr("note.portable_files")).TextColor(t.TextMuted)
-		ui.Text(c, s.tr("note.portable_pass")).TextColor(t.TextMuted)
+		ui.Text(s.tr("note.portable_files")).Style(style.TextColor(style.Palette.TextMuted))
+		ui.Text(s.tr("note.portable_pass")).Style(style.TextColor(style.Palette.TextMuted))
 	})
 }
 
-func (s *uiState) viewAboutWindow(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
+func (s *uiState) viewAboutWindow() {
+	prepareSurface()
+
 	absWS := s.workspace
 	if strings.TrimSpace(absWS) != "" {
 		if v, err := filepath.Abs(absWS); err == nil {
@@ -1033,41 +1091,41 @@ func (s *uiState) viewAboutWindow(c *ui.Context) {
 	pubExists := fileExists(pubPath)
 	secExists := fileExists(secPath)
 
-	rnpStack := fmt.Sprintf("MyGo (https://github.com/egoist/mygo v0.10.0) | purego v0.11.1 | Botan 3.10.0")
+	rnpStack := fmt.Sprintf("MyGo (https://github.com/egoist/mygo v1.0.0-beta.4) | purego v0.11.1 | Botan 3.10.0")
 	rnpUpstream := fmt.Sprintf("https://github.com/rnpgp/rnp (librnp %s)", s.version)
 
-	ui.Column(c).Fill().Padding(16).Children(func() {
-		rnpCard(c).Fill().Padding(16).Gap(12).Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, s.tr("title.about")).FontSize(22).Bold().Grow(1)
-				if rnpButton(c, s.tr("btn.close")).Clicked() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(12)).Children(func() {
+			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+				ui.Text(s.tr("title.about")).Style(style.FontSize(22), style.FontWeight(style.Bold), style.Grow(1))
+				rnpButton(s.tr("btn.close")).OnClick(func() {
 					s.closeAboutWindow()
-				}
+				})
 			})
-			ui.Text(c, s.tr("about.no_menu_hint")).FontSize(12).TextColor(t.TextMuted)
-			ui.Divider(c)
+			ui.Text(s.tr("about.no_menu_hint")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			ui.Divider()
 
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).Gap(10).Children(func() {
-					s.aboutField(c, s.tr("about.app_version"), appVersion)
-					s.aboutField(c, s.tr("about.author"), "r404r (https://github.com/r404r)")
-					s.aboutField(c, s.tr("about.repo_url"), "https://github.com/r404r/RnpArmor")
-					s.aboutField(c, s.tr("about.rnp_upstream"), rnpUpstream)
-					s.aboutField(c, s.tr("about.local_lib_path"), s.libPath)
-					s.aboutField(c, s.tr("about.keyring_dir"), absWS)
-					s.aboutField(c, s.tr("about.pubring_exists"), s.yesNo(pubExists))
-					s.aboutField(c, s.tr("about.secring_exists"), s.yesNo(secExists))
-					s.aboutField(c, s.tr("about.runtime"), rnpStack)
-					ui.Text(c, s.tr("about.explicit_keyring_note")).FontSize(12).TextColor(t.TextMuted)
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Gap(10)).Children(func() {
+					s.aboutField(s.tr("about.app_version"), appVersion)
+					s.aboutField(s.tr("about.author"), "r404r (https://github.com/r404r)")
+					s.aboutField(s.tr("about.repo_url"), "https://github.com/r404r/RnpArmor")
+					s.aboutField(s.tr("about.rnp_upstream"), rnpUpstream)
+					s.aboutField(s.tr("about.local_lib_path"), s.libPath)
+					s.aboutField(s.tr("about.keyring_dir"), absWS)
+					s.aboutField(s.tr("about.pubring_exists"), s.yesNo(pubExists))
+					s.aboutField(s.tr("about.secring_exists"), s.yesNo(secExists))
+					s.aboutField(s.tr("about.runtime"), rnpStack)
+					ui.Text(s.tr("about.explicit_keyring_note")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 				})
 			})
 		})
 	})
 }
 
-func (s *uiState) aboutField(c *ui.Context, label, value string) {
-	ui.Field(c, label, func() {
-		ui.TextInput(c, &value).ReadOnly(true)
+func (s *uiState) aboutField(label, value string) {
+	ui.Field(label, func() {
+		ui.TextInput(ui.NewSignal(value)).ReadOnly(true)
 	})
 }
 
@@ -1338,7 +1396,9 @@ func (s *uiState) startRun(title string, fn sessionAction, silent bool) {
 	s.statusDone = false
 	s.lastErr = ""
 	s.mu.Unlock()
-	// Busy is visible before the worker starts. Do not hold s.mu across Invalidate.
+	// Busy is visible before the worker starts. Invalidate only repaints;
+	// bumpUI reruns the views that show the status.
+	s.bumpUI()
 	invalidateWins(mainWin, aboutWin)
 
 	var done chan struct{}
@@ -1440,6 +1500,7 @@ func (s *uiState) applyUI(fn func()) {
 			s.pendingOpenMerge = false
 			s.demoOpenAbout = false
 			s.mu.Unlock()
+			s.bumpUI()
 			if about != nil && !about.IsDestroyed() {
 				about.Invalidate()
 			}

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -36,11 +37,11 @@ func (s *uiState) openUserGuide(anchor string) {
 
 // pageHelpButton is the "?" for one user-guide anchor. Only Portable Keyring
 // calls it today; later pages pass their own anchor.
-func (s *uiState) pageHelpButton(c *ui.Context, anchor string) {
-	btn := rnpButton(c, "?").Tooltip(s.tr("tip.page_help"))
-	if btn.Clicked() {
+func (s *uiState) pageHelpButton(anchor string) {
+	btn := rnpButton("?").Tooltip(s.tr("tip.page_help"))
+	btn.OnClick(func() {
 		s.openUserGuide(anchor)
-	}
+	})
 }
 
 func (s *uiState) opPassWindowOptions() mygo.WindowOptions {
@@ -70,22 +71,22 @@ func (s *uiState) askOpPassphrase(onOK func(string)) {
 	}
 }
 
-func (s *uiState) viewOpPass(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
-	ui.Column(c).Fill().Padding(16).Gap(10).Children(func() {
-		ui.Text(c, s.tr("title.op_pass")).FontSize(16).Bold()
-		s.passphraseRow(c, &s.opPass, &s.opPassShow, "")
-		if s.opPassErr != "" {
-			ui.Text(c, s.opPassErr).TextColor(t.Danger)
-		}
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if rnpPrimaryButton(c, s.tr("btn.ok")).Clicked() {
+func (s *uiState) viewOpPass() {
+	prepareSurface()
+
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(10)).Children(func() {
+		ui.Text(s.tr("title.op_pass")).Style(style.FontSize(16), style.FontWeight(style.Bold))
+		s.passphraseRow(&s.opPass, &s.opPassShow, "")
+		ui.Show(func() bool { return s.opPassErr != "" }, func() {
+			ui.Text(func() string { return s.opPassErr }).Style(style.TextColor(style.Palette.Danger))
+		})
+		ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+			rnpPrimaryButton(s.tr("btn.ok")).OnClick(func() {
 				s.acceptOpPass()
-			}
-			if rnpButton(c, s.tr("btn.cancel")).Clicked() {
+			})
+			rnpButton(s.tr("btn.cancel")).OnClick(func() {
 				s.cancelOpPass()
-			}
+			})
 		})
 	})
 }
@@ -93,6 +94,7 @@ func (s *uiState) viewOpPass(c *ui.Context) {
 func (s *uiState) acceptOpPass() {
 	if strings.TrimSpace(s.opPass) == "" {
 		s.opPassErr = s.tr("err.pass_empty")
+		s.bumpUI()
 		return
 	}
 	pass := s.opPass

@@ -36,7 +36,7 @@ type mailWorkbench struct {
 	candidate    string
 	layer        int
 	retryOpen    bool
-	scroll       ui.ScrollState
+	scroll       *ui.ScrollState
 	attachments  *mailAttachmentSet
 	checked      []bool
 	save         *mailSaveJob
@@ -45,7 +45,7 @@ type mailWorkbench struct {
 	warnAccepted bool
 	afterWarning func()
 	dragProblem  string
-	dragArmed    int // index + 1, for the first drag after the warning
+	dragArmed    *ui.Signal[int] // index + 1, for the first drag after the warning
 
 	keyPreview func(context.Context, mailpgp.KeyInspect) (mailpgp.KeyPreview, error)
 	keyApply   func(context.Context, mailpgp.KeyApply) (mailpgp.KeyApplyResult, error)
@@ -61,13 +61,20 @@ type mailWorkbench struct {
 
 type mailKeyHold struct {
 	preview   mailpgp.KeyPreview
-	scroll    ui.ScrollState
+	scroll    *ui.ScrollState
 	epoch     uint64
 	path      string
 	layer     []int
 	workspace string
 	picked    int
 	pickedSet bool
+}
+
+func (m *mailWorkbench) dragArmedSignal() *ui.Signal[int] {
+	if m.dragArmed == nil {
+		m.dragArmed = ui.NewSignal(0)
+	}
+	return m.dragArmed
 }
 
 type mailJob struct {
@@ -78,6 +85,15 @@ type mailJob struct {
 	last        mailpgp.Progress
 	promptStart time.Time
 	promptTime  time.Duration
+}
+
+// ensureScroll returns a scroll state with its signals allocated.
+// A zero ScrollState panics in TrackScroll because its place signal is nil.
+func ensureScroll(p **ui.ScrollState) *ui.ScrollState {
+	if *p == nil {
+		*p = ui.NewScrollState()
+	}
+	return *p
 }
 
 func (j *mailJob) progress(p mailpgp.Progress) {
@@ -198,6 +214,19 @@ func (s *uiState) resetMail() {
 		keyReload: m.keyReload, keyPick: m.keyPick,
 		epoch: m.epoch + 1, warnAccepted: m.warnAccepted,
 	}
+}
+
+// mailHoverHint classifies names known during a hover. Nil is unknown.
+// One .eml or .msg is ready. Anything else is a rejection. The drop
+// checks the paths of that drop again.
+func mailHoverHint(paths []string) string {
+	if paths == nil {
+		return "unknown"
+	}
+	if validMailSelection(paths) {
+		return "ready"
+	}
+	return "invalid"
 }
 
 func validMailSelection(paths []string) bool {

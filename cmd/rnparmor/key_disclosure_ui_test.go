@@ -37,7 +37,7 @@ func TestKeyDisclosureSearchRestoresSelection(t *testing.T) {
 		t.Helper()
 		for _, item := range tt.AccessAll() {
 			if item.Search {
-				tt.ClickAt(item.Bounds.X+45, item.Bounds.Y+item.Bounds.H/2)
+				tt.ClickAt(ui.Point{X: item.Bounds.X + 45, Y: item.Bounds.Y + item.Bounds.H/2})
 				tt.Key(ui.Cmd, ui.KeyA)
 				if query == "" {
 					tt.Key(0, ui.KeyBackspace)
@@ -107,7 +107,7 @@ func TestKeyDisclosureKeepsKeyboardFocusSeparateFromTable(t *testing.T) {
 		t.Fatal("Enter did not close the focused group")
 	}
 	x, top := keyTableImageOrigin(t, tt, s)
-	tt.ClickAt(float32(x+155), float32(top+34+17)) // Coast is the second row with Aurora folded.
+	tt.ClickAt(ui.Point{X: float32(x + 155), Y: float32(top + 34 + 17)}) // Coast is the second row with Aurora folded.
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
 	if s.selectedSubkey != coast.Subkeys[0].Fingerprint || control().Focused ||
@@ -131,7 +131,7 @@ func TestKeyDisclosureAccessibleCounts(t *testing.T) {
 			large := s.keys[0]
 			s.keys = []rnp.KeySummary{s.keys[1], s.keys[2], large}
 			tt := ui.NewTester(s.view, 680, 769)
-			tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+			setTesterPreferences(tt, ui.Preferences{TextScale: 1.25})
 			one := keyDisclosureAccess(t, tt, s.keys[0].PrimaryUID)
 			oneCount := fmt.Sprintf(s.tr("key_group.count_one"), 1)
 			if !one.Expanded || !strings.Contains(one.Name, oneCount) {
@@ -149,7 +149,7 @@ func TestKeyDisclosureAccessibleCounts(t *testing.T) {
 				button.Bounds.W < 44 || button.Bounds.H < 30 || !tt.HasText("99+") {
 				t.Fatalf("large disclosure has wrong count, state or target: %+v", button)
 			}
-			tt.Move(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+			tt.MoveTo(ui.Point{X: button.Bounds.X + button.Bounds.W/2, Y: button.Bounds.Y + button.Bounds.H/2})
 			tt.Advance(time.Second)
 			if !tt.HasText(total) {
 				t.Fatalf("tooltip does not reveal %q", total)

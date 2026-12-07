@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -49,61 +50,62 @@ func (s *uiState) closeKeyserverWindows() {
 	}
 }
 
-func (s *uiState) viewKeyserverPublish(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Padding(16).Gap(8).Children(func() {
-			ui.Text(c, s.tr("title.publish_key")).FontSize(18).Bold()
-			s.keyserverPicker(c)
+func (s *uiState) viewKeyserverPublish() {
+	prepareSurface()
+
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+			ui.Text(s.tr("title.publish_key")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			s.keyserverPicker()
 			if s.ksServer == ksIndexForServer(ksServerUbuntu) {
-				ui.Text(c, s.tr("hint.ks_ubuntu")).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(s.tr("hint.ks_ubuntu")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			}
-			if s.ksErr != "" {
-				ui.Text(c, s.ksErr).TextColor(t.Danger)
-			}
-			if s.ksNote != "" {
-				ui.Text(c, s.ksNote).FontSize(12).TextColor(t.TextMuted)
-			}
+			ui.Show(func() bool { return s.ksErr != "" }, func() {
+				ui.Text(func() string { return s.ksErr }).Style(style.TextColor(style.Palette.Danger))
+			})
+			ui.Show(func() bool { return s.ksNote != "" }, func() {
+				ui.Text(func() string { return s.ksNote }).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			})
 			for _, em := range s.ksEmails {
-				ui.Textf(c, "%s · %s", em.Email, s.ksStatusLabel(em.Status))
+				ui.Textf("%s · %s", em.Email, s.ksStatusLabel(em.Status))
 			}
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpPrimaryButton(c, s.tr("btn.publish_public")).Clicked() {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				rnpPrimaryButton(s.tr("btn.publish_public")).OnClick(func() {
 					s.publishSelected()
-				}
-				if rnpButton(c, s.tr("btn.close")).Clicked() {
+				})
+				rnpButton(s.tr("btn.close")).OnClick(func() {
 					s.ksToken = ""
 					if s.ksWin != nil && !s.ksWin.IsDestroyed() {
 						s.ksWin.Close()
 					}
-				}
+				})
 			})
 		})
 	})
 }
 
-func (s *uiState) viewKeyserverSearch(c *ui.Context) {
-	prepareSurface(c)
+func (s *uiState) viewKeyserverSearch() {
+	c := ui.Current()
+	prepareSurface()
 	t := c.Theme()
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Padding(16).Gap(8).Children(func() {
-			ui.Text(c, s.tr("title.search_keyserver")).FontSize(18).Bold()
-			s.keyserverPicker(c)
-			ui.TextInput(c, &s.ksQuery).Placeholder(s.tr("placeholder.ks_query")).MinHeight(72).MaxHeight(72)
-			if rnpPrimaryButton(c, s.tr("btn.ks_search")).AlignSelf(ui.Start).Clicked() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+			ui.Text(s.tr("title.search_keyserver")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			s.keyserverPicker()
+			ui.TextInput(s.bindStr(&s.ksQuery)).Placeholder(s.tr("placeholder.ks_query")).Style(style.MinHeight(72), style.MaxHeight(72))
+			rnpPrimaryButton(s.tr("btn.ks_search")).Style(style.AlignSelf(style.Start)).OnClick(func() {
 				s.searchSelectedServer()
-			}
-			if s.ksErr != "" {
-				ui.Text(c, s.ksErr).TextColor(t.Danger)
-			}
-			s.keyserverResults(c, t)
-			ui.Row(c).Justify(ui.End).Children(func() {
-				if rnpButton(c, s.tr("btn.close")).Clicked() {
+			})
+			ui.Show(func() bool { return s.ksErr != "" }, func() {
+				ui.Text(func() string { return s.ksErr }).Style(style.TextColor(style.Palette.Danger))
+			})
+			s.keyserverResults(t)
+			ui.Row().Style(style.Justify(style.End)).Children(func() {
+				rnpButton(s.tr("btn.close")).OnClick(func() {
 					if s.ksSearchWin != nil && !s.ksSearchWin.IsDestroyed() {
 						s.ksSearchWin.Close()
 					}
-				}
+				})
 			})
 		})
 	})
@@ -112,56 +114,60 @@ func (s *uiState) viewKeyserverSearch(c *ui.Context) {
 // keyserverResults is the framed, always-visible result area. Before a
 // search the frame is empty under its title. A finished search with no
 // hits, no error, and no busy flag shows the empty line inside the frame.
-func (s *uiState) keyserverResults(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Grow(1).MinHeight(120).Radius(8).Border(1, ui.Hex("#d8dfe9")).Padding(8).Gap(6).Children(func() {
-		ui.Text(c, s.tr("title.ks_results")).FontSize(13).Bold()
-		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+func (s *uiState) keyserverResults(t *ui.Theme) {
+	ui.Column().Style(style.Grow(1), style.MinHeight(120), style.Radius(8), style.BorderWidth(1), style.BorderColor(style.Hex("#d8dfe9")), style.Padding(8), style.Gap(6)).Children(func() {
+		ui.Text(s.tr("title.ks_results")).Style(style.FontSize(13), style.FontWeight(style.Bold))
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			if !s.ksSearched {
 				return
 			}
 			if len(s.ksHits) == 0 && s.ksErr == "" && !s.ksBusy {
-				ui.Text(c, s.tr("empty.ks_hits")).TextColor(t.TextMuted)
+				ui.Text(s.tr("empty.ks_hits")).Style(style.TextColor(style.Palette.TextMuted))
 				return
 			}
 			for i := range s.ksHits {
 				hit := s.ksHits[i]
 				idx := i
-				ui.Column(c).Gap(2).Padding(4, 0, 4, 0).Children(func() {
+				ui.Column().Style(style.Gap(2), style.Padding(4, 0, 4, 0)).Children(func() {
 					fp := hit.Fingerprint
 					if fp == "" {
 						fp = "—"
 					}
-					ui.Textf(c, "%s: %s", s.tr("label.fingerprint"), fp)
+					ui.Textf("%s: %s", s.tr("label.fingerprint"), fp)
 					uid := strings.Join(hit.UIDs, "; ")
 					if uid == "" {
 						uid = "—"
 					}
-					ui.Textf(c, "%s: %s", s.tr("label.ks_uid"), uid)
+					ui.Textf("%s: %s", s.tr("label.ks_uid"), uid)
 					algo := hit.Algorithm
 					if algo == "" {
 						algo = s.tr("label.ks_algo_unknown")
 					}
-					ui.Textf(c, "%s: %s", s.tr("col.algorithm"), algo)
+					ui.Textf("%s: %s", s.tr("col.algorithm"), algo)
 					label := s.tr("btn.ks_import")
 					if hit.KeyText == "" {
 						label = s.tr("btn.ks_download")
 					}
-					if rnpButton(c, label).Clicked() {
+					rnpButton(label).OnClick(func() {
 						s.chooseKeyserverHit(idx)
-					}
+					})
 				})
 			}
 		})
 	})
 }
 
-func (s *uiState) keyserverPicker(c *ui.Context) {
+func (s *uiState) keyserverPicker() {
 	labels := []string{ksServerOpenPGP, ksServerUbuntu}
 	cur := labels[ksIndexForServer(ksServerByIndex(s.ksServer))]
-	ui.Field(c, s.tr("label.ks_server"), func() {
-		ui.Select(c, &cur, labels).Grow(1)
-	})
 	s.ksServer = ksIndexForServer(cur)
+	picked := ui.NewSignal(cur)
+	ui.Field(s.tr("label.ks_server"), func() {
+		ui.Select(picked, labels).Style(style.Grow(1)).OnChange(func() {
+			s.ksServer = ksIndexForServer(picked.Peek())
+			s.bumpUI()
+		})
+	})
 }
 
 func (s *uiState) ksStatusLabel(status string) string {

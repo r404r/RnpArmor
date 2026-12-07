@@ -18,6 +18,24 @@ import (
 	"github.com/r404r/RnpArmor/internal/mailpgp"
 )
 
+func TestMailKIOPathDoesNotCrossSessions(t *testing.T) {
+	k := &mailKIO{}
+	first := &mailFilePromise{Context: t.Context()}
+	second := &mailFilePromise{Context: t.Context()}
+	k.offer = &mailKIOOffer{promise: first, accepted: true, path: mailKIORoot + "/first", token: "first"}
+	if k.path(first) == "" || k.path(second) != "" {
+		t.Fatal("path did not stay on the offer's promise")
+	}
+	live := func(p *mailFilePromise) string { return k.path(p) }
+	k.offer = &mailKIOOffer{promise: second, accepted: true, path: mailKIORoot + "/second", token: "second"}
+	if live(first) != "" {
+		t.Fatal("the first promise published the second session")
+	}
+	if k.path(second) == "" {
+		t.Fatal("the second session did not publish its own path")
+	}
+}
+
 // Run with RNPARMOR_TEST_KIO_BUS=1 inside dbus-run-session. This exercises the
 // real local bus and filesystem without a desktop, compositor, or private keys.
 func TestMailKIOBus(t *testing.T) {

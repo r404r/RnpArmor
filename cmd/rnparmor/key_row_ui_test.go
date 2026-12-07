@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -108,7 +109,7 @@ func TestSecretKeyTableRendering(t *testing.T) {
 				}
 			}
 			check()
-			tt.SetPreferences(ui.Preferences{HighContrast: true})
+			setTesterPreferences(tt, ui.Preferences{HighContrast: true})
 			x, top := keyTableImageOrigin(t, tt, s)
 			frame := tt.Image()
 			text := rgbaKeyColor(rnpLightTheme(ui.Preferences{HighContrast: true}).Text)
@@ -126,13 +127,13 @@ func TestSecretKeyTableInteractionsAndHorizontalScroll(t *testing.T) {
 	s := secretKeyTableFixture(LangEN)
 	tt := ui.NewTester(s.view, 1360, 780)
 	x, top := keyTableImageOrigin(t, tt, s)
-	tt.ClickAt(float32(x+16), float32(top+17))
+	tt.ClickAt(ui.Point{X: float32(x + 16), Y: float32(top + 17)})
 	if !keyCollapsed(s.collapsedKeys, s.keys[0].Fingerprint) || tt.HasText(s.keys[0].Subkeys[0].KeyID) {
 		t.Fatal("disclosure did not collapse the original primary's subkeys")
 	}
-	tt.Move(float32(x+125), float32(top-10))
+	tt.MoveTo(ui.Point{X: float32(x + 125), Y: float32(top - 10)})
 	assertKeyRowPixels(t, tt.Image(), x+6, x+100, top+5, rgbaKeyColor(keyRowGroupFill))
-	tt.ClickAt(float32(x+16), float32(top+17))
+	tt.ClickAt(ui.Point{X: float32(x + 16), Y: float32(top + 17)})
 	if keyCollapsed(s.collapsedKeys, s.keys[0].Fingerprint) || !tt.HasText(s.keys[0].Subkeys[0].KeyID) {
 		t.Fatal("disclosure did not expand the original primary's subkeys")
 	}
@@ -148,7 +149,7 @@ func TestSecretKeyTableInteractionsAndHorizontalScroll(t *testing.T) {
 	if !ok {
 		t.Fatal("revoked primary disappeared during sorting")
 	}
-	tt.ClickAt(revoked.X+18, revoked.Y+revoked.H/2)
+	tt.ClickAt(ui.Point{X: revoked.X + 18, Y: revoked.Y + revoked.H/2})
 	tt.Key(0, ui.KeyDown)
 	if got := s.selectedSubkey; got != s.keys[1].Subkeys[0].Fingerprint {
 		t.Fatalf("Down did not choose the original subkey: %s", got)
@@ -168,10 +169,10 @@ func TestSecretKeyTableInteractionsAndHorizontalScroll(t *testing.T) {
 	s = secretKeyTableFixture(LangZH)
 	s.keyIDMode = keyIDModeFull
 	tt = ui.NewTester(s.view, 680, 780)
-	tt.SetPreferences(ui.Preferences{HighContrast: true})
+	setTesterPreferences(tt, ui.Preferences{HighContrast: true})
 	x, top = keyTableImageOrigin(t, tt, s)
 	before, _ := tt.Find(s.tr("col.name"))
-	tt.Scroll(float32(x+120), float32(top+40), 145, 0)
+	tt.Scroll(ui.Point{X: float32(x + 120), Y: float32(top + 40)}, 145, 0)
 	after, _ := tt.Find(s.tr("col.name"))
 	if after.X >= before.X {
 		t.Fatal("horizontal scrolling did not move the table columns")
@@ -282,13 +283,13 @@ func TestSharedKeyTableHighContrastScroll(t *testing.T) {
 			s.selected = s.keys[4].Fingerprint
 		}
 		tt := ui.NewTester(s.view, 680, 780)
-		tt.SetPreferences(ui.Preferences{HighContrast: true})
+		setTesterPreferences(tt, ui.Preferences{HighContrast: true})
 		x, top := keyTableImageOrigin(t, tt, s)
 		before, ok := tt.Find(s.tr("col.name"))
 		if !ok {
 			t.Fatal("missing name column")
 		}
-		tt.Scroll(float32(x+120), float32(top+40), 145, 0)
+		tt.Scroll(ui.Point{X: float32(x + 120), Y: float32(top + 40)}, 145, 0)
 		after, _ := tt.Find(s.tr("col.name"))
 		if after.X >= before.X {
 			t.Fatalf("filter %d did not scroll horizontally", filter)
@@ -320,7 +321,7 @@ func TestSharedKeyTableKeepsNamesInsideRowsAtLargeText(t *testing.T) {
 				s.keyTable.Columns.Widths = map[string]float32{"name": tc.customWidth}
 			}
 			tt := ui.NewTester(s.view, 680, 769)
-			tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+			setTesterPreferences(tt, ui.Preferences{TextScale: 1.25})
 			_, top := keyTableImageOrigin(t, tt, s)
 			nameHeader, foundName := tt.Find(s.tr("col.name"))
 			idHeader, foundID := tt.Find(s.tr("col.key_id"))
@@ -360,7 +361,7 @@ func TestSecretKeyTableDefaultSplitShowsEntireSelection(t *testing.T) {
 						if tc.filter == keyFilterPublic {
 							s.selected = s.keys[4].Fingerprint
 						}
-						tt := ui.NewTester(s.view, width, 769)
+						tt := ui.NewTester(s.view, float32(width), 769)
 						status, ok := tt.Find(s.tr("col.status"))
 						if !ok {
 							t.Fatal("missing status column")
@@ -432,7 +433,7 @@ func TestKeyTableNameUsesLeftoverWidth(t *testing.T) {
 				s.keyIDMode = mode
 				s.keySplitPct = 72
 				tt := ui.NewTester(s.view, 1380, 780)
-				tt.SetPreferences(ui.Preferences{TextScale: scale})
+				setTesterPreferences(tt, ui.Preferences{TextScale: scale})
 				nameW, listRight, splitX := keyTableEdge(t, tt, s)
 				gap := splitX - listRight
 				if gap < 4 || gap > 12 {
@@ -461,15 +462,15 @@ func TestKeyTableFollowsSplitAfterNameResize(t *testing.T) {
 					}
 					s.keyTable.Columns.Widths = map[string]float32{"name": 212}
 					tt := ui.NewTester(s.view, 1380, 780)
-					tt.SetPreferences(ui.Preferences{TextScale: scale})
+					setTesterPreferences(tt, ui.Preferences{TextScale: scale})
 					split, ok := keyTableSplitter(tt)
 					if !ok {
 						t.Fatal("missing splitter")
 					}
 					y := split.Y + split.H/2
-					tt.Press(split.X, y)
-					tt.Move(split.X+120, y)
-					tt.Release(split.X+120, y)
+					tt.Press(ui.Point{X: split.X, Y: y}, 0)
+					tt.MoveTo(ui.Point{X: split.X + 120, Y: y})
+					tt.Release(ui.Point{X: split.X + 120, Y: y})
 					nameW, statusRight, splitX := keyTableEdge(t, tt, s)
 					if moved := splitX - split.X; moved < 100 {
 						t.Errorf("%s mode %d filter %d scale %.2f split moved only %.1f", lang, mode, filter, scale, moved)
@@ -566,8 +567,9 @@ func TestKeyTableHeadingFitRecordsThatColumn(t *testing.T) {
 		}
 		edge := header.X + header.W - 2
 		y := header.Y + header.H/2
-		tt.ClickAt(edge, y)
-		tt.ClickAt(edge, y)
+		// MyGo 1.0 counts a double click from the event's click count.
+		// Two ClickAt calls are two single clicks and do not fit the column.
+		tt.ClickCount(ui.Point{X: edge, Y: y}, 2)
 		return s.keyTable.Columns.Widths, tt
 	}
 	t.Run("name", func(t *testing.T) {
@@ -582,7 +584,7 @@ func TestKeyTableHeadingFitRecordsThatColumn(t *testing.T) {
 		// MyGo records the measured width, which depends on the system font.
 		// At a width with no room to grow, the displayed column still uses
 		// its configured minimum if that measurement is smaller.
-		tt.SetSize(820, 780)
+		tt.Resize(float32(820), float32(780))
 		header := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, Tr(LangEN, "col.name"))
 		if want := max(name, 120); math.Abs(float64(header.W-want)) > 1 {
 			t.Fatalf("name column displays %.1f, want %.1f after fitting", header.W, want)
@@ -610,9 +612,9 @@ func TestKeyTableNameResizeDragSetsWidth(t *testing.T) {
 	before := name.W
 	edge := name.X + name.W - 2
 	y := name.Y + name.H/2
-	tt.Press(edge, y)
-	tt.Move(edge+42, y)
-	tt.Release(edge+42, y)
+	tt.Press(ui.Point{X: edge, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: edge + 42, Y: y})
+	tt.Release(ui.Point{X: edge + 42, Y: y})
 	got := s.keyTable.Columns.Widths["name"]
 	if math.Abs(float64(got-(before+42))) > 1 {
 		t.Fatalf("stored name width = %.1f, want %.1f", got, before+42)
@@ -626,9 +628,9 @@ func TestKeyTableNameResizeDragSetsWidth(t *testing.T) {
 func dragHeaderEdge(tt *ui.Tester, header ui.Rect, dx float32) {
 	edge := header.X + header.W - 2
 	y := header.Y + header.H/2
-	tt.Press(edge, y)
-	tt.Move(edge+dx, y)
-	tt.Release(edge+dx, y)
+	tt.Press(ui.Point{X: edge, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: edge + dx, Y: y})
+	tt.Release(ui.Point{X: edge + dx, Y: y})
 }
 
 func TestKeyTableFitsAfterShrinkingWindowAtRightSplitLimit(t *testing.T) {
@@ -638,21 +640,21 @@ func TestKeyTableFitsAfterShrinkingWindowAtRightSplitLimit(t *testing.T) {
 			tt := ui.NewTester(s.view, 1380, 780)
 			split := requireKeyScrollBounds(t, tt, ui.RoleSplitter, "")
 			y := split.Y + split.H/2
-			tt.Press(split.X, y)
-			tt.Move(1370, y)
-			tt.Release(1370, y)
+			tt.Press(ui.Point{X: split.X, Y: y}, 0)
+			tt.MoveTo(ui.Point{X: 1370, Y: y})
+			tt.Release(ui.Point{X: 1370, Y: y})
 			if s.keySplitPct < 95 {
 				t.Fatalf("split did not reach its right limit: %.1f%%", s.keySplitPct)
 			}
 			for _, width := range []int{1120, 820} {
-				tt.SetSize(width, 780)
+				tt.Resize(float32(width), float32(780))
 				nameW, right, splitX := keyTableEdge(t, tt, s)
 				if gap := splitX - right; gap < 6 || gap > 8 {
 					t.Errorf("%d DIP: space between the last column and split = %.1f, want the card inset", width, gap)
 				}
 				kind := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
 				table := requireKeyScrollBounds(t, tt, ui.RoleTable, "")
-				tt.Scroll(table.X+100, table.Y+70, 1000, 0)
+				tt.Scroll(ui.Point{X: table.X + 100, Y: table.Y + 70}, 1000, 0)
 				after := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
 				if after != kind {
 					t.Errorf("%d DIP: a %.1f DIP name column forces horizontal scrolling: before %+v, after %+v", width, nameW, kind, after)
@@ -681,7 +683,14 @@ func keyTableEdge(t *testing.T, tt *ui.Tester, s *uiState) (nameW, listRight, sp
 func keyTableSplitter(tt *ui.Tester) (ui.Rect, bool) {
 	for _, el := range tt.AccessAll() {
 		if el.Role == ui.RoleSplitter {
-			return el.Bounds, true
+			b := el.Bounds
+			// The 1.0 splitter reports its drag handle, centered on the
+			// 1 DIP line and wider than that line. Measure the line.
+			if b.W > 1 {
+				b.X += (b.W - 1) / 2
+				b.W = 1
+			}
+			return b, true
 		}
 	}
 	return ui.Rect{}, false
@@ -705,7 +714,7 @@ func assertKeyRowPixels(t *testing.T, img *image.RGBA, left, right, y int, want 
 	}
 }
 
-func rgbaKeyColor(c ui.Color) color.RGBA { return color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A} }
+func rgbaKeyColor(c style.Color) color.RGBA { return color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A} }
 
 func secretKeyTableFixture(lang Lang) *uiState {
 	key := func(name, alg, digits string, sub, secret bool) rnp.KeySummary {
@@ -744,6 +753,33 @@ func secretKeyTableFixture(lang Lang) *uiState {
 		langIdx: LangIndex(lang), keyFilter: keyFilterMine, keySplitPct: 58,
 		selected: revoked.Fingerprint, workspace: "/demo/RnpArmor", version: "0.18.1", statusKey: "status.ready",
 		keys: []rnp.KeySummary{studio, revoked, lone, old, public, harbor},
+	}
+}
+
+func TestKeyTableWidthCommitsOnRelease(t *testing.T) {
+	s := secretKeyTableFixture(LangEN)
+	s.keyFilter, s.keySplitPct = keyFilterAll, 71
+	s.selected = s.keys[0].Fingerprint
+	tt := ui.NewTester(s.view, 1470, 820)
+	header := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.name"))
+	before := s.keyTable.Columns.Widths["name"]
+	edge := header.X + header.W - 2
+	y := header.Y + header.H/2
+	const dx float32 = -100
+	tt.Press(ui.Point{X: edge, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: edge + dx, Y: y})
+	tt.Frame()
+	live := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.name"))
+	if math.Abs(float64(live.W-(header.W+dx))) > 1 {
+		t.Fatalf("live name width %.1f, want %.1f", live.W, header.W+dx)
+	}
+	if got := s.keyTable.Columns.Widths["name"]; got != before {
+		t.Fatalf("width committed during the drag: %.1f, was %.1f", got, before)
+	}
+	tt.Release(ui.Point{X: edge + dx, Y: y})
+	tt.Frame()
+	if got := s.keyTable.Columns.Widths["name"]; math.Abs(float64(got-live.W)) > 1 {
+		t.Fatalf("release stored %.1f, live width was %.1f", got, live.W)
 	}
 }
 

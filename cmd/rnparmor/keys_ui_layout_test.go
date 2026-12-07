@@ -63,7 +63,7 @@ func TestKeyDetailActionButtonsStayInsideCard(t *testing.T) {
 				keySplitPct: 58,
 				workspace:   t.TempDir(),
 			}
-			tt := ui.NewTester(func(c *ui.Context) { s.view(c) }, tc.width, tc.height)
+			tt := ui.NewTester(func() { s.view() }, float32(tc.width), float32(tc.height))
 			// The keys page sits in a column padded 14 DIPs on each side.
 			right := float32(tc.width) - 14
 			for _, label := range tc.labels {

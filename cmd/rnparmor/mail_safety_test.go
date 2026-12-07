@@ -31,7 +31,7 @@ func TestMailPassphraseFieldUsesMaskedOwnedBytes(t *testing.T) {
 	state := &uiState{}
 	prompt := &mailPassphrase{done: make(chan struct{})}
 	state.mail.prompt = prompt
-	screen := ui.NewTester(func(c *ui.Context) { state.viewMailPassphraseField(c, prompt) }, 500, 90)
+	screen := ui.NewTester(func() { state.viewMailPassphraseField(prompt) }, 500, 90)
 
 	screen.Type(string(first))
 	old := state.mail.pass.bytes

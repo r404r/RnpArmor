@@ -318,7 +318,7 @@ func TestCertifySavesWhenExportIdentityFails(t *testing.T) {
 	if !found {
 		t.Fatal("certification was not saved when export identity failed")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { s.viewCertifyDone(c) }, 680, 720)
+	tt := ui.NewTester(func() { s.viewCertifyDone() }, 680, 720)
 	if !strings.Contains(strings.Join(tt.Texts(), "\n"), s.tr("hint.cert_saved_no_export")) {
 		t.Fatalf("completion page texts %v", tt.Texts())
 	}
@@ -341,7 +341,7 @@ func TestMergeConfirmFollowsTheCurrentPreview(t *testing.T) {
 			SignerPacket:  strings.Repeat("cd", 8),
 		}},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { s.viewMergeCerts(c) }, 680, 720)
+	tt := ui.NewTester(func() { s.viewMergeCerts() }, 680, 720)
 	texts := strings.Join(tt.Texts(), "\n")
 	if !strings.Contains(texts, "Unchecked") || !strings.Contains(texts, "does not change trust") {
 		t.Fatalf("missing signer was not marked unchecked: %s", texts)
@@ -352,7 +352,7 @@ func TestMergeConfirmFollowsTheCurrentPreview(t *testing.T) {
 	if !s.adoptWorkspace(t.TempDir()) {
 		t.Fatal("workspace switch rejected")
 	}
-	tt = ui.NewTester(func(c *ui.Context) { s.viewMergeCerts(c) }, 680, 720)
+	tt = ui.NewTester(func() { s.viewMergeCerts() }, 680, 720)
 	if _, ok := tt.AccessByRole(ui.RoleButton, s.tr("btn.merge_certs_confirm")); ok {
 		t.Fatal("confirm stayed after the workspace change cleared the preview")
 	}

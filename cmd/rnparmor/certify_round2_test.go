@@ -135,8 +135,14 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	s.keys = []rnp.KeySummary{target, signer}
 	s.keys[0].Certifications = []rnp.UserIDCertification{active}
 	s.keys[1].ValidTillUnix = ^uint64(0)
-	view := func(c *ui.Context) { s.view(c) }
-	texts := strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	view := func() { s.view() }
+	// Certification deadlines are wall-clock instants. The 1.0 tester
+	// clock starts in 1970 unless Now says otherwise, which would keep a
+	// 2023 signature looking unexpired.
+	open := func() *ui.Tester {
+		return ui.NewTesterWith(view, 1120, 769, ui.TesterOptions{Now: time.Now()})
+	}
+	texts := strings.Join(open().Texts(), "\n")
 	if strings.Contains(texts, label) {
 		t.Fatal("in-place expiry kept the badge")
 	}
@@ -152,7 +158,7 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	live.ExpireSeconds = 0
 	live.SignatureExpired = true
 	s.keys[0].Certifications = []rnp.UserIDCertification{live}
-	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	texts = strings.Join(open().Texts(), "\n")
 	if strings.Contains(texts, label) || !strings.Contains(texts, "签名通过校验") || !strings.Contains(texts, "这条认证已到期") || !strings.Contains(texts, top) {
 		t.Fatalf("expired signature was a failed check or stayed green: %s", texts)
 	}
@@ -162,7 +168,7 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	failed.VerifiedFingerprint = ""
 	failed.SignerFingerprint = "aabbccddeeff0011"
 	s.keys[0].Certifications = []rnp.UserIDCertification{failed}
-	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	texts = strings.Join(open().Texts(), "\n")
 	if strings.Contains(texts, label) || strings.Contains(texts, top) || !strings.Contains(texts, "签名未通过校验") {
 		t.Fatalf("unconfirmed fingerprint stayed visible: %s", texts)
 	}
@@ -173,7 +179,7 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	future.Valid = true
 	future.VerifiedFingerprint = signer.Fingerprint
 	s.keys[0].Certifications = []rnp.UserIDCertification{future}
-	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	texts = strings.Join(open().Texts(), "\n")
 	if strings.Contains(texts, label) || !strings.Contains(texts, "签名通过校验") || !strings.Contains(texts, "这条认证尚未到生效时间。") || strings.Contains(texts, "签名未通过校验") || strings.Contains(texts, "这条认证已到期") || !strings.Contains(texts, top) {
 		t.Fatalf("future certification was a failed check or looked expired: %s", texts)
 	}
@@ -181,7 +187,7 @@ func TestBadgeRedrawAndRefreshPause(t *testing.T) {
 	unknown.SignatureFuture = false
 	unknown.SignatureTimeUnknown = true
 	s.keys[0].Certifications = []rnp.UserIDCertification{unknown}
-	texts = strings.Join(ui.NewTester(view, 1120, 769).Texts(), "\n")
+	texts = strings.Join(open().Texts(), "\n")
 	if strings.Contains(texts, label) || !strings.Contains(texts, "签名通过校验") || !strings.Contains(texts, "没能读出签名时间，不能当成当前有效。") || strings.Contains(texts, "签名未通过校验") || strings.Contains(texts, "这条认证已到期") || !strings.Contains(texts, top) {
 		t.Fatalf("unreadable signature time was a failed check or looked expired: %s", texts)
 	}
@@ -206,7 +212,10 @@ func TestBadgeDeadlineRequiresVisibleKeyDetail(t *testing.T) {
 		name, search string
 		wantFrames   int
 	}{
-		{name: "visible detail", wantFrames: 1},
+		// MyGo 1.0 keeps the root view mounted, so expiry repaints inside it
+		// and does not call the view function again. The badge text below
+		// is the check that the deadline still fired once.
+		{name: "visible detail", wantFrames: 0},
 		{name: "filtered detail", search: "no matching keys"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,10 +224,10 @@ func TestBadgeDeadlineRequiresVisibleKeyDetail(t *testing.T) {
 				langIdx: LangIndex(LangEN), keySplitPct: 58,
 			}
 			frames := 0
-			tester := ui.NewTesterWith(func(c *ui.Context) {
+			tester := ui.NewTesterWith(func() {
 				frames++
-				s.view(c)
-			}, 1120, 769, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+				s.view()
+			}, 1120, 769, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}, Now: time.Now()})
 			badge := "✓ " + s.tr("cert.badge.own_active")
 			if !tester.HasText(badge) {
 				t.Fatal("the visible certification did not show a badge")

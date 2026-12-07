@@ -4,7 +4,9 @@ English | [简体中文](README.zh-CN.md)
 
 <p><img src="assets/icons/rnparmor-256.png" alt="RnpArmor icon" width="88" height="88" /></p>
 
-RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Windows 10/11 portable & installer builds (`rnparmor.exe` + `rnp.dll`), macOS Apple Silicon (`arm64`) `.app`/`.dmg` bundles, and Linux (`amd64`) portable builds/tests.
+RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Windows 10/11 portable & installer builds (`rnparmor.exe` + `rnp.dll`), macOS Apple Silicon (`arm64`) `.app`/`.dmg` bundles, and Linux portable builds/tests.
+
+The desktop UI uses MyGo `v1.0.0-beta.4`. Linux needs GTK 4.14 or later. MyGo uses Vulkan when available and can render on the CPU. The [build preparation script](scripts/prepare-mygo.sh) verifies the pinned MyGo module and applies patches to a build-local copy. Cryptography uses `librnp v0.18.1` and Botan `3.10.0`.
 
 > Open **Help → User Guide** to read the guide in your default browser. The guide covers installation, checksum verification, all five workspaces, and troubleshooting. [English guide](docs/USER_GUIDE.md)
 >
@@ -12,7 +14,7 @@ RnpArmor is a MyGo-native OpenPGP GUI powered by `librnp v0.18.1`, delivering Wi
 
 After a user ID certification is saved, a page you can close exports that target's whole public key without replacing an existing file. The holder uses **Review received certifications** to preview the file and merge it into the matching key already in the workspace. That merge is the only place these preview rules apply, and it does not upload the key. See the [User Guide](docs/USER_GUIDE.md).
 
-In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The result separates decryption from signature verification, displays decoded mail headers, and identifies fields that were included in the signed data. When the signing public key is missing, preview a key carried by the message or open a local public key file. Confirm a matching key to save it in the current workspace and verify the message again. Attachment drag-out has been tested on Linux with Thunar on X11 and Dolphin on Wayland. Native tests for Explorer, Finder, and classic Outlook remain pending. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
+In **File Workbench → OpenPGP Mail**, open or drop one `.eml` or `.msg` file to decrypt and verify it offline with the current workspace keyring. The result separates decryption from signature verification, displays decoded mail headers, and identifies fields that were included in the signed data. When the signing public key is missing, preview a key carried by the message or open a local public key file. Confirm a matching key to save it in the current workspace and verify the message again. Linux desktop testing covered attachment drag-out to Thunar on X11 and Dolphin on Wayland. Native verification in Explorer, Finder, and classic Outlook is pending. [Mail guide](docs/USER_GUIDE.md#openpgp-mail) · [Native delivery notes](docs/openpgp-mail-native-delivery.md)
 
 ## Screenshots
 
@@ -279,7 +281,9 @@ Language preset fallback order:
 
 ```bash
 bash scripts/build-librnp.sh
+bash scripts/prepare-mygo.sh
 export RNPARMOR_LIBRNP="$PWD/out/lib/librnp.so"
+export GOFLAGS="-mod=readonly -modfile=$PWD/out/go.mod"
 go test ./...
 CGO_ENABLED=1 go test -race -gcflags=all=-d=checkptr=0 ./...
 CGO_ENABLED=0 go build -o rnparmor ./cmd/rnparmor
@@ -409,6 +413,7 @@ Workflow: `.github/workflows/linux-screenshot.yml`
 
 ## Repository Status Notes
 
+- `v0.1.15` upgrades the desktop UI to MyGo `v1.0.0-beta.4`. Linux uses GTK 4.14 or later and supports dragging mail attachments into Thunar on X11 and Dolphin on Wayland. The decrypt form refreshes when the input makes another decryption method available. [PR #60](https://github.com/r404r/RnpArmor/pull/60)
 - `v0.1.14` keeps the **Name / Email** width you set in the Keys table for the current session. Drag the right edge of the column header to narrow it to 120 logical pixels. Before the first manual adjustment, the column uses the available space, and the table continues to fill the pane. [PR #59](https://github.com/r404r/RnpArmor/pull/59)
 - `v0.1.13` shows the algorithm, curve, and bit count for primary keys and subkeys in the Keys list and details. The details show the primary curve and the curve of librnp's default encryption subkey when both are available. Long labels wrap to keep the status and selection outline visible at the default split. [PR #58](https://github.com/r404r/RnpArmor/pull/58)
 - `v0.1.12` keeps the Keys list against the divider as the pane grows and gives the extra width to **Name / Email**. Shrinking the window after moving the divider to its right limit keeps the selection outline visible when the columns fit. Independent Linux window testing covered all three languages and horizontal scrolling in narrow panes. [PR #57](https://github.com/r404r/RnpArmor/pull/57)

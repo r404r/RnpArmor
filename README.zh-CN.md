@@ -4,7 +4,9 @@
 
 <p><img src="assets/icons/rnparmor-256.png" alt="RnpArmor 图标" width="88" height="88" /></p>
 
-RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux（`amd64`）便携构建与测试链路。
+RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux 便携构建与测试链路。
+
+桌面界面使用 MyGo `v1.0.0-beta.4`。Linux 需要 GTK 4.14 或更新版本。MyGo 可通过 Vulkan 或 CPU 渲染。[构建准备脚本](scripts/prepare-mygo.sh)校验固定版本的 MyGo 模块，并给构建目录中的副本打补丁。密码学依赖为 `librnp v0.18.1` 和 Botan `3.10.0`。
 
 > 选择**帮助 → 用户指南**，即可在默认浏览器中查看安装、校验、五大工作区的使用步骤和故障排查。 [简体中文指南](docs/USER_GUIDE.zh-CN.md)
 >
@@ -12,7 +14,7 @@ RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工�
 
 用户名认证写入之后，可以关闭的完成页会导出这把目标钥匙的整把公钥，并且不会覆盖已有文件。持有人用**查看并合并收到的认证**预览文件，并合并到工作区里已经存在的对应主钥。这些预览规则只用于这一次查看，这一步也不会上传。见[用户指南](docs/USER_GUIDE.zh-CN.md)。
 
-在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 中实测附件拖出。资源管理器、Finder 和经典 Outlook 的原生验收仍待完成。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
+在**文件加解密与签名 → OpenPGP 邮件**中选择或拖入一个 `.eml` 或 `.msg`，使用当前工作区钥匙圈离线解密和验签。结果区分别显示解密与验签状态，解码显示邮件头，并标出包含在签名数据中的字段。缺少签名者公钥时，可预览随信公钥或打开本地公钥文件。确认匹配的公钥后，程序将其写入当前工作区并重新验签。Linux 实窗已验证在 X11 的 Thunar 和 Wayland 的 Dolphin 中拖出附件。资源管理器、Finder 和经典 Outlook 尚待原生验收。 [邮件指南](docs/USER_GUIDE.zh-CN.md#openpgp-mail) · [原生交付说明](docs/openpgp-mail-native-delivery.md)
 
 ## 界面截图
 
@@ -270,7 +272,9 @@ i18n=ok
 
 ```bash
 bash scripts/build-librnp.sh
+bash scripts/prepare-mygo.sh
 export RNPARMOR_LIBRNP="$PWD/out/lib/librnp.so"
+export GOFLAGS="-mod=readonly -modfile=$PWD/out/go.mod"
 go test ./...
 CGO_ENABLED=1 go test -race -gcflags=all=-d=checkptr=0 ./...
 CGO_ENABLED=0 go build -o rnparmor ./cmd/rnparmor
@@ -400,6 +404,7 @@ Windows 依赖准备支持两条路径：
 
 ## 仓库状态说明
 
+- `v0.1.15` 将桌面界面升级到 MyGo `v1.0.0-beta.4`。Linux 使用 GTK 4.14 或更新版本，可把邮件附件拖到 X11 的 Thunar 和 Wayland 的 Dolphin。输入变化带来新的解密方式时，解密表单会及时刷新。 [PR #60](https://github.com/r404r/RnpArmor/pull/60)
 - `v0.1.14` 修复密钥表格的**名称 / 邮箱**列缩窄后回弹的问题。拖动表头右缘可将列缩窄到 120 个逻辑像素，手调宽度在本次运行期间保持。手调前该列自动使用其余列剩下的宽度，表格始终铺满列表区域。 [PR #59](https://github.com/r404r/RnpArmor/pull/59)
 - `v0.1.13` 在密钥列表和详情中显示主密钥及子密钥的算法、曲线与位数。两把密钥都有曲线时，详情展示主密钥和 librnp 默认加密子密钥的曲线组合。较长文字会换行，默认分栏仍可完整显示状态和选中框。 [PR #58](https://github.com/r404r/RnpArmor/pull/58)
 - `v0.1.12` 让密钥列表随分隔条扩展，新增宽度优先分配给**名称 / 邮箱**。分隔条拉到最右后缩小窗口，只要列宽放得下，选中框仍完整可见。Linux 独立实窗验收覆盖中、日、英三语及窄栏横向滚动。 [PR #57](https://github.com/r404r/RnpArmor/pull/57)

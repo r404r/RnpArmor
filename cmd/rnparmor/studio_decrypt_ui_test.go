@@ -77,8 +77,8 @@ func plantFileDecrypt(s *uiState, path string, insp rnp.Inspection) {
 }
 
 func renderDecrypt(s *uiState, w, h int) *ui.Tester {
-	tt := ui.NewTester(s.view, w, h)
-	tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+	tt := ui.NewTester(s.view, float32(w), float32(h))
+	setTesterPreferences(tt, ui.Preferences{TextScale: 1.25})
 	return tt
 }
 
@@ -270,16 +270,23 @@ func TestDecryptPasswordSwitchClearsUnused(t *testing.T) {
 	plantTextDecrypt(s, "SYNTHETIC-MIXED", rnp.Inspection{
 		Class: rnp.ClassEncrypted, SKESK: 1, NamedKeyIDs: []string{alpha.Subkeys[0].KeyID},
 	})
+	tt.Frame()
+	if s.textDec.method != decMethodPrivate || !tt.HasText(s.tr("mode.decrypt_private")) {
+		t.Fatal("switching to mixed input did not show the private-key option with empty passphrases")
+	}
+
 	var raw [8]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		t.Fatal(err)
 	}
-	s.textDecryptPass.replace(string(raw[:]))
-	s.textDec.unlockPass.replace(string(raw[:]))
-	tt.Frame()
-	if s.textDec.method != decMethodPrivate {
-		t.Fatal("mixed input did not stay on the private key")
+	fixture := hex.EncodeToString(raw[:])
+	clear(raw[:])
+	s.textDecryptPass.replace(fixture)
+	s.textDec.unlockPass.replace(fixture)
+	if s.textDecryptPass.blank() || s.textDec.unlockPass.blank() {
+		t.Fatal("the two passphrase fields must be filled before switching methods")
 	}
+	tt.Frame()
 	if err := tt.Click(s.tr("mode.decrypt_message")); err != nil {
 		t.Fatal(err)
 	}

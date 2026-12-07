@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -131,11 +132,11 @@ func (s *uiState) certSignerChoices(target string) (ids, labels []string) {
 	return ids, labels
 }
 
-func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
-	t := c.Theme()
-	ui.Text(c, s.tr("label.certifications")).Bold()
+func (s *uiState) viewCertifications(k rnp.KeySummary) {
+	c := ui.Current()
+	ui.Text(s.tr("label.certifications")).Style(style.FontWeight(style.Bold))
 	if len(k.Certifications) == 0 {
-		ui.Text(c, s.tr("empty.certifications")).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(s.tr("empty.certifications")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		return
 	}
 	order := append([]string(nil), k.UserIDs...)
@@ -145,7 +146,9 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 		now = time.Now()
 	}
 	if delay, ok := s.badgeFrameDelay(k, now); ok {
-		c.After(delay)
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+		stop := c.After(delay, func() { s.bumpUI() })
+		ui.OnCleanup(stop)
 	}
 	for _, uid := range order {
 		seen[uid] = true
@@ -158,18 +161,19 @@ func (s *uiState) viewCertifications(c *ui.Context, k rnp.KeySummary) {
 		order = append(order, raw)
 		seen[raw] = true
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, uid := range order {
-		ui.Text(c, s.certUIDLabel(uid, order))
+		ui.Text(s.certUIDLabel(uid, order))
 		any := false
 		for _, cert := range k.Certifications {
 			if cert.RawUserID() != uid {
 				continue
 			}
 			any = true
-			s.viewOneCert(c, cert, s.ownActiveCertification(k, cert, now), now)
+			s.viewOneCert(cert, s.ownActiveCertification(k, cert, now), now)
 		}
 		if !any {
-			ui.Text(c, s.tr("empty.cert_for_uid")).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(s.tr("empty.cert_for_uid")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		}
 	}
 }
@@ -236,8 +240,7 @@ func (s *uiState) certEffectLine(cert rnp.UserIDCertification, now time.Time) st
 	return s.tr("cert.effect.until") + " " + when
 }
 
-func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification, ownActive bool, now time.Time) {
-	t := c.Theme()
+func (s *uiState) viewOneCert(cert rnp.UserIDCertification, ownActive bool, now time.Time) {
 	kind := s.tr(certLevelLabelKey(cert.Level))
 	if cert.SigKind == rnp.CertSigRevocation {
 		kind = s.tr("cert.kind.revocation")
@@ -255,18 +258,19 @@ func (s *uiState) viewOneCert(c *ui.Context, cert rnp.UserIDCertification, ownAc
 	default:
 		state = s.tr("cert.invalid")
 	}
-	ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(t.TextMuted)
-	ui.Text(c, displayCertFingerprint(cert.VerifiedFingerprint)).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(s.tr("label.cert_verified_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	ui.Text(displayCertFingerprint(cert.VerifiedFingerprint)).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !fpEqualText(cert.VerifiedFingerprint, cert.SignerFingerprint) {
-		ui.Text(c, displayCertFingerprint(cert.SignerFingerprint)).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(displayCertFingerprint(cert.SignerFingerprint)).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	}
-	ui.Textf(c, "%s · %s · %s", kind, when, state).FontSize(12).TextColor(t.TextMuted)
-	ui.Text(c, s.certEffectLine(cert, now)).FontSize(12).TextColor(t.TextMuted)
+	ui.Textf("%s · %s · %s", kind, when, state).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	ui.Text(s.certEffectLine(cert, now)).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	if cert.Standing != "" {
-		ui.Text(c, s.tr(certStandingKey(cert.Standing))).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(s.tr(certStandingKey(cert.Standing))).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	}
 	if ownActive {
-		renderOwnCertificationBadge(c, s.tr("cert.badge.own_active"))
+		renderOwnCertificationBadge(s.tr("cert.badge.own_active"))
 	}
 }
 
@@ -309,9 +313,9 @@ func certStandingKey(standing string) string {
 	}
 }
 
-func (s *uiState) viewCertify(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
+func (s *uiState) viewCertify() {
+	prepareSurface()
+
 	if len(s.certPick) != len(s.certUIDs) {
 		next := make([]bool, len(s.certUIDs))
 		for i := range next {
@@ -329,20 +333,21 @@ func (s *uiState) viewCertify(c *ui.Context) {
 	if s.certLevel < 0 || s.certLevel >= len(ids) {
 		s.certLevel = 0
 	}
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Children(func() {
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).Padding(16).Gap(8).Children(func() {
-					ui.Text(c, s.tr("title.certify_uids")).FontSize(18).Bold()
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Padding(16), style.Gap(8)).Children(func() {
+					ui.Text(s.tr("title.certify_uids")).Style(style.FontSize(18), style.FontWeight(style.Bold))
 					if s.certStep == 2 {
-						s.viewCertifyDone(c)
+						s.viewCertifyDone()
 					} else if s.certStep == 0 {
-						s.viewCertifyPick(c, ids)
+						s.viewCertifyPick(ids)
 					} else {
-						s.viewCertifyConfirm(c, ids)
+						s.viewCertifyConfirm(ids)
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if s.certErr != "" {
-						ui.Text(c, s.certErr).TextColor(t.Danger)
+						ui.Text(s.certErr).Style(style.TextColor(style.Palette.Danger))
 					}
 				})
 			})
@@ -350,18 +355,22 @@ func (s *uiState) viewCertify(c *ui.Context) {
 	})
 }
 
-func (s *uiState) viewCertifyPick(c *ui.Context, levelIDs []string) {
+func (s *uiState) viewCertifyPick(levelIDs []string) {
 	signerIDs, signerLabels := s.certSignerChoices(s.certTarget)
-	ui.Text(c, s.tr("label.cert_uids")).Bold()
+	ui.Text(s.tr("label.cert_uids")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(s.certUIDs) == 0 {
-		ui.Text(c, s.tr("empty.cert_for_uid")).FontSize(12).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("empty.cert_for_uid")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i := range s.certUIDs {
-		ui.Checkbox(c, &s.certPick[i], s.certUIDLabel(s.certUIDs[i], s.certUIDs))
+		// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.certPick[i] in a *ui.Signal and pass it
+		ui.Checkbox(s.bindBool(&s.certPick[i]), s.certUIDLabel(s.certUIDs[i], s.certUIDs))
 	}
-	ui.Text(c, s.tr("label.cert_signer")).Bold()
+	ui.Text(s.tr("label.cert_signer")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(signerIDs) == 0 {
-		ui.Text(c, s.tr("err.cert_no_signer")).FontSize(12).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("err.cert_no_signer")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		s.certSigner = ""
 	} else {
 		idx := 0
@@ -371,86 +380,100 @@ func (s *uiState) viewCertifyPick(c *ui.Context, levelIDs []string) {
 			}
 		}
 		s.certSigner = signerIDs[idx]
-		cur := signerLabels[idx]
-		ui.Select(c, &cur, signerLabels)
-		for i, label := range signerLabels {
-			if cur == label {
-				s.certSigner = signerIDs[i]
+		picked := ui.NewSignal(signerLabels[idx])
+		ui.Select(picked, signerLabels).OnChange(func() {
+			label := picked.Peek()
+			for i, item := range signerLabels {
+				if item == label {
+					s.certSigner = signerIDs[i]
+					s.bumpUI()
+					break
+				}
 			}
-		}
+		})
 	}
-	ui.Text(c, s.tr("label.cert_level")).Bold()
+	ui.Text(s.tr("label.cert_level")).Style(style.FontWeight(style.Bold))
 	levelLabels := make([]string, len(levelIDs))
 	for i, id := range levelIDs {
 		levelLabels[i] = s.tr(certLevelLabelKey(id))
 	}
-	curLevel := levelLabels[s.certLevel]
-	ui.Select(c, &curLevel, levelLabels)
-	for i, label := range levelLabels {
-		if curLevel == label {
-			s.certLevel = i
+	pickedLevel := ui.NewSignal(levelLabels[s.certLevel])
+	ui.Select(pickedLevel, levelLabels).OnChange(func() {
+		label := pickedLevel.Peek()
+		for i, item := range levelLabels {
+			if item == label {
+				s.certLevel = i
+				break
+			}
 		}
-	}
-	ui.Text(c, s.tr("hint.cert_not_trust")).FontSize(12).TextColor(c.Theme().TextMuted)
+	})
+	ui.Text(s.tr("hint.cert_not_trust")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.certSigner != "" {
 		protected := s.signerProtected(s.certSigner)
-		ui.Text(c, s.tr("label.session_pass")).Bold()
-		s.passphraseRow(c, &s.certPass, &s.certShowPass, certPassPlaceholder(s, protected))
+		ui.Text(s.tr("label.session_pass")).Style(style.FontWeight(style.Bold))
+		s.passphraseRow(&s.certPass, &s.certShowPass, certPassPlaceholder(s, protected))
 	}
-	ui.Row(c).Gap(8).Wrap().Children(func() {
-		if rnpPrimaryButton(c, s.tr("btn.cert_review")).Clicked() {
+	ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+		rnpPrimaryButton(s.tr("btn.cert_review")).OnClick(func() {
 			s.reviewCertify()
-		}
-		if rnpButton(c, s.tr("btn.close")).Clicked() {
+		})
+		rnpButton(s.tr("btn.close")).OnClick(func() {
 			s.closeCertifyWindow()
-		}
+		})
 	})
 }
 
-func (s *uiState) viewCertifyConfirm(c *ui.Context, levelIDs []string) {
+func (s *uiState) viewCertifyConfirm(levelIDs []string) {
 	selected, _ := validateCertifyDraft(s.certUIDs, s.certPick, s.certSigner, false, "x", false, false)
 	level := s.tr(certLevelLabelKey(levelIDs[s.certLevel]))
-	ui.Row(c).Gap(16).Children(func() {
-		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Text(c, s.tr("label.cert_signer_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-			s.viewFingerprintBlock(c, s.certSigner)
+	ui.Row().Style(style.Gap(16)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+			ui.Text(s.tr("label.cert_signer_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			s.viewFingerprintBlock(s.certSigner)
 		})
-		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Text(c, s.tr("label.cert_target_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-			s.viewFingerprintBlock(c, s.certTarget)
+		ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+			ui.Text(s.tr("label.cert_target_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			s.viewFingerprintBlock(s.certTarget)
 		})
 	})
-	ui.Text(c, s.tr("label.cert_selected_uids")).Bold()
+	ui.Text(s.tr("label.cert_selected_uids")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, uid := range selected {
-		ui.Text(c, s.certUIDLabel(uid, s.certUIDs))
+		ui.Text(s.certUIDLabel(uid, s.certUIDs))
 	}
-	ui.Textf(c, "%s: %s", s.tr("label.cert_level"), level)
-	ui.Text(c, s.tr("hint.cert_not_trust")).FontSize(12).TextColor(c.Theme().TextMuted)
-	ui.Checkbox(c, &s.certChecked, s.tr("check.cert_compared"))
-	ui.Row(c).Gap(8).Wrap().Children(func() {
-		if rnpPrimaryButton(c, s.tr("btn.cert_sign")).Clicked() {
+	ui.Textf("%s: %s", s.tr("label.cert_level"), level)
+	ui.Text(s.tr("hint.cert_not_trust")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.certChecked in a *ui.Signal and pass it
+	ui.Checkbox(s.bindBool(&s.certChecked), s.tr("check.cert_compared"))
+	ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+		rnpPrimaryButton(s.tr("btn.cert_sign")).OnClick(func() {
 			s.submitCertify()
-		}
-		if rnpButton(c, s.tr("btn.cert_back")).Clicked() {
+		})
+		// TODO(mygo 1.0): this handler changes s.certStep, s.certChecked, s.certErr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		rnpButton(s.tr("btn.cert_back")).OnClick(func() {
 			s.certStep = 0
 			s.certChecked = false
 			s.certErr = ""
-		}
-		if rnpButton(c, s.tr("btn.close")).Clicked() {
+			s.bumpUI()
+		})
+		rnpButton(s.tr("btn.close")).OnClick(func() {
 			s.closeCertifyWindow()
-		}
+		})
 	})
 }
 
-func (s *uiState) viewFingerprintBlock(c *ui.Context, fp string) {
+func (s *uiState) viewFingerprintBlock(fp string) {
 	top, bottom := fingerprintLines(fp)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if top == "" {
-		ui.Text(c, "—")
+		ui.Text("—")
 		return
 	}
-	ui.Text(c, top)
+	ui.Text(top)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bottom != "" {
-		ui.Text(c, bottom)
+		ui.Text(bottom)
 	}
 }
 

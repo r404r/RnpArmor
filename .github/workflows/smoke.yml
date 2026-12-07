@@ -30,9 +30,11 @@ jobs:
             ${{ runner.os }}-deps-v3-
             ${{ runner.os }}-deps-
       - name: packages
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake python3 zlib1g-dev libbz2-dev pkg-config patchelf
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake python3 zlib1g-dev libbz2-dev pkg-config patchelf libgtk-4-1
       - name: build pinned librnp
         run: bash scripts/build-librnp.sh
+      - name: prepare pinned mygo
+        run: bash scripts/prepare-mygo.sh
       - name: test
         env:
           RNPARMOR_LIBRNP: ${{ github.workspace }}/out/lib/librnp.so
@@ -41,10 +43,12 @@ jobs:
           # because indexing librnp's C buffers fails that check; the
           # race detector itself stays on.
           CGO_ENABLED: "1"
+          GOFLAGS: -mod=readonly -modfile=${{ github.workspace }}/out/go.mod
         run: go test -race -gcflags=all=-d=checkptr=0 ./...
       - name: build window without cgo
         env:
           CGO_ENABLED: "0"
+          GOFLAGS: -mod=readonly -modfile=${{ github.workspace }}/out/go.mod
         run: go build -o /tmp/rnparmor ./cmd/rnparmor
 
   windows-portable:

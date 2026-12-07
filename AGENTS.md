@@ -18,7 +18,7 @@
 - **清理要求**：测试或预览结束后必须立即停止本地服务进程，并清理仓库外或临时产物，保持 `git status` 干净。
 
 ## 3. 技术栈与打包目标
-- **GUI 框架**：基于 `github.com/egoist/mygo` (`v0.10.0`) 构建原生图形界面。
+- **GUI 框架**：基于 `github.com/egoist/mygo` (`v1.0.0-beta.4`) 构建原生图形界面。Linux 桌面需要 GTK 4.14 或更新；有 Vulkan GPU 驱动时由 MyGo 用 Vulkan 绘制，否则走 CPU。
 - **底层密码学库**：基于 `rnpgp/rnp` (`librnp v0.18.1`) + `Botan 3.10.0` + `json-c 0.19`，通过 `purego` (`CGO_ENABLED=0`) 动态加载同目录绝对路径并校验 `SHA256SUMS`。
 - **Windows Portable 目标**：构建 Windows x64 单目录解压即用（portable）版本（`rnparmor.exe` + 静态链接依赖的 `rnp.dll` + `SHA256SUMS` + `licenses/`），不依赖额外 VC 运行库或外部 PATH。
 

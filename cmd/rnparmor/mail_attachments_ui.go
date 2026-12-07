@@ -4,57 +4,62 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (s *uiState) viewMailAttachments(c *ui.Context) {
+func (s *uiState) viewMailAttachments() {
 	m := &s.mail
-	t := c.Theme()
+
 	items := m.attachments.items
 	canSave := m.save == nil && !m.picking && !m.warnOpen
-	rnpCard(c).Padding(14).Gap(7).Children(func() {
-		ui.Text(c, s.mailText("attachments")).FontSize(16).Bold()
+	armed := m.dragArmedSignal()
+	rnpCard().Style(style.Padding(14), style.Gap(7)).Children(func() {
+		ui.Text(s.mailText("attachments")).Style(style.FontSize(16), style.FontWeight(style.Bold))
 		if m.platform != nil {
-			ui.Text(c, s.mailText("drag_hint")).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(s.mailText("drag_hint")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		}
-		if m.dragProblem != "" {
-			ui.Text(c, s.mailText(m.dragProblem)).TextColor(t.Danger)
-		}
+		ui.Show(func() bool { return m.dragProblem != "" }, func() {
+			ui.Text(func() string { return s.mailText(m.dragProblem) }).Style(style.TextColor(style.Palette.Danger))
+		})
 		if len(items) > 1 {
-			s.viewMailAttachmentActions(c, canSave)
+			s.viewMailAttachmentActions(canSave)
 		}
 		for i, item := range items {
-			row := ui.Row(c).Key(i).Gap(8).AlignItems(ui.Center).Border(1, t.Border).Radius(6).Padding(7)
+			i, item := i, item
+			row := ui.Row().Key(i).Style(style.Gap(8), style.Align(style.Center), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6), style.Padding(7))
 			if m.platform != nil && canSave {
 				m.platform.BindAttachmentDrag(s.mainWin, row, s.makeMailDragSource(i, item))
 			}
 			row.Children(func() {
 				if len(items) > 1 {
-					ui.Checkbox(c, &m.checked[i], "").Label(fmt.Sprintf(s.mailText("select_attachment"), item.Name))
+					ui.Checkbox(s.bindBool(&m.checked[i]), fmt.Sprintf(s.mailText("select_attachment"), item.Name))
 				}
-				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-					ui.Text(c, item.Name).Bold()
+				ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.Text(item.Name).Style(style.FontWeight(style.Bold))
 					kind := item.MediaType
 					if kind == "" {
 						kind = s.mailText("unknown")
 					}
-					ui.Text(c, mailByteSize(len(item.Bytes))+" · "+kind).FontSize(12).TextColor(t.TextMuted)
-					if m.dragArmed == i+1 {
-						ui.Text(c, s.mailText("drag_again")).FontSize(12)
+					ui.Text(mailByteSize(len(item.Bytes))+" · "+kind).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					ui.Show(func() bool { return armed.Get() == i+1 }, func() {
+						ui.Text(s.mailText("drag_again")).Style(style.FontSize(12))
+					})
+				})
+				rnpButton(s.mailText("save")).Disabled(!canSave).Label(fmt.Sprintf(s.mailText("save_attachment"), item.Name)).OnClick(func() {
+					if canSave {
+						s.chooseMailSaveDirectory([]int{i})
 					}
 				})
-				if rnpButton(c, s.mailText("save")).Disabled(!canSave).Label(fmt.Sprintf(s.mailText("save_attachment"), item.Name)).Clicked() && canSave {
-					s.chooseMailSaveDirectory([]int{i})
-				}
 			})
 		}
-		s.viewMailSaveStatus(c)
+		s.viewMailSaveStatus()
 	})
 }
 
-func (s *uiState) viewMailAttachmentActions(c *ui.Context, canSave bool) {
+func (s *uiState) viewMailAttachmentActions(canSave bool) {
 	m := &s.mail
-	ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 		selected := make([]int, 0, len(m.checked))
 		all := make([]int, len(m.checked))
 		for i, checked := range m.checked {
@@ -64,39 +69,43 @@ func (s *uiState) viewMailAttachmentActions(c *ui.Context, canSave bool) {
 			}
 		}
 		allSelected := len(selected) == len(all)
-		toggle := allSelected
-		if ui.Checkbox(c, &toggle, s.mailText("select_all")).Changed() {
-			selected = selected[:0]
+		toggle := ui.NewSignal(allSelected)
+		ui.Checkbox(toggle, s.mailText("select_all")).OnChange(func() {
+			v := toggle.Peek()
 			for i := range m.checked {
-				m.checked[i] = toggle
-				if toggle {
-					selected = append(selected, i)
-				}
+				m.checked[i] = v
 			}
-		}
-		if rnpButton(c, s.mailText("save_selected")).Disabled(!canSave || len(selected) == 0).Clicked() && canSave && len(selected) > 0 {
-			s.chooseMailSaveDirectory(selected)
-		}
-		if rnpButton(c, s.mailText("save_all")).Disabled(!canSave).Clicked() && canSave {
-			s.chooseMailSaveDirectory(all)
-		}
+			s.bumpUI()
+		})
+		rnpButton(s.mailText("save_selected")).Disabled(!canSave || len(selected) == 0).OnClick(func() {
+			if canSave && len(selected) > 0 {
+				s.chooseMailSaveDirectory(selected)
+			}
+		})
+		rnpButton(s.mailText("save_all")).Disabled(!canSave).OnClick(func() {
+			if canSave {
+				s.chooseMailSaveDirectory(all)
+			}
+		})
 	})
 }
 
-func (s *uiState) viewMailSaveStatus(c *ui.Context) {
+func (s *uiState) viewMailSaveStatus() {
+	c := ui.Current()
 	m := &s.mail
-	t := c.Theme()
+
 	if job := m.save; job != nil {
-		c.After(200 * time.Millisecond)
+		stop := c.After(200*time.Millisecond, func() { s.bumpUI() })
+		ui.OnCleanup(stop)
 		done := job.completed()
 		label := fmt.Sprintf(s.mailText("save_progress"), done, job.total)
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, label).Grow(1)
-			if rnpButton(c, s.tr("btn.cancel")).Clicked() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(label).Style(style.Grow(1))
+			rnpButton(s.tr("btn.cancel")).OnClick(func() {
 				job.cancel()
-			}
+			})
 		})
-		ui.Progress(c, float64(done)/float64(job.total)).Label(label).FillWidth()
+		ui.ProgressBar(float64(done) / float64(job.total)).Label(label).Style(style.Width(style.Fill))
 		return
 	}
 	report := m.saveReport
@@ -111,20 +120,22 @@ func (s *uiState) viewMailSaveStatus(c *ui.Context) {
 			failed++
 		}
 	}
-	ui.Text(c, fmt.Sprintf(s.mailText("save_summary"), saved, failed)).Bold()
+	ui.Textf(s.mailText("save_summary"), saved, failed).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if report.canceled {
-		ui.Text(c, fmt.Sprintf(s.mailText("save_canceled"), max(0, report.total-len(report.entries)))).Bold()
+		ui.Textf(s.mailText("save_canceled"), max(0, report.total-len(report.entries))).Style(style.FontWeight(style.Bold))
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, entry := range report.entries {
 		if entry.problem == "" {
-			ui.Text(c, "✓ "+entry.name).Selectable()
+			ui.Text("✓ " + entry.name).Selectable()
 			continue
 		}
 		text := s.mailText(entry.problem)
 		if entry.name != "" {
 			text = entry.name + " · " + text
 		}
-		ui.Text(c, "✕ "+text).TextColor(t.Danger).Selectable()
+		ui.Text("✕ " + text).Style(style.TextColor(style.Palette.Danger)).Selectable()
 	}
 }
 

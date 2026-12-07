@@ -12,7 +12,7 @@ func TestKeysToolbarAdaptsToAvailableHeight(t *testing.T) {
 		t.Run(string(lang), func(t *testing.T) {
 			s := scrollingKeysFixture(lang)
 			tt := ui.NewTester(s.view, 680, 570)
-			tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+			setTesterPreferences(tt, ui.Preferences{TextScale: 1.25})
 			assertKeyToolbar(t, tt, s, false)
 		})
 	}
@@ -20,27 +20,27 @@ func TestKeysToolbarAdaptsToAvailableHeight(t *testing.T) {
 	s := scrollingKeysFixture(LangJA)
 	const width = 680
 	low, high := 420, 1300
-	tt := ui.NewTester(s.view, width, high)
-	tt.SetPreferences(ui.Preferences{TextScale: 2, HighContrast: true})
+	tt := ui.NewTester(s.view, width, float32(high))
+	setTesterPreferences(tt, ui.Preferences{TextScale: 2, HighContrast: true})
 	assertKeyToolbar(t, tt, s, false)
 
 	// The installed fonts determine how many rows the full toolbar wraps to.
 	// Find the first height with the full toolbar, then use the tallest
 	// compact height to check that the controls and a full table row fit.
-	tt.SetSize(width, low)
+	tt.Resize(float32(width), float32(low))
 	if !s.keyToolbarCompact {
 		t.Fatalf("expected the toolbar to be compact at %d DIPs", low)
 	}
 	for high-low > 1 {
 		mid := (low + high) / 2
-		tt.SetSize(width, mid)
+		tt.Resize(float32(width), float32(mid))
 		if s.keyToolbarCompact {
 			low = mid
 		} else {
 			high = mid
 		}
 	}
-	tt.SetSize(width, low)
+	tt.Resize(float32(width), float32(low))
 	assertKeyToolbar(t, tt, s, true)
 	newKey := requireKeyScrollBounds(t, tt, ui.RoleButton, s.tr("btn.new_key"))
 	more := requireKeyScrollBounds(t, tt, ui.RoleMenuButton, s.tr("btn.more_key_actions"))
@@ -70,7 +70,7 @@ func TestKeysToolbarAdaptsToAvailableHeight(t *testing.T) {
 
 	// Resize both ways at that boundary without changing any preferences.
 	for _, height := range []int{low, high, low, high + 1, high} {
-		tt.SetSize(width, height)
+		tt.Resize(float32(width), float32(height))
 		assertKeyToolbar(t, tt, s, height < high)
 		for range 3 {
 			tt.Frame()
@@ -83,6 +83,9 @@ func TestKeysToolbarAdaptsToAvailableHeight(t *testing.T) {
 
 func assertKeyToolbar(t *testing.T, tt *ui.Tester, s *uiState, compact bool) {
 	t.Helper()
+	// MyGo 1.0 runs one frame per Resize. The compact switch is posted
+	// from that frame and applied on the next one.
+	tt.Frame()
 	if s.keyToolbarCompact != compact {
 		t.Fatalf("compact = %v, want %v", s.keyToolbarCompact, compact)
 	}
@@ -132,9 +135,9 @@ func TestKeyToolbarMenuRunsEachCommandByKeyboard(t *testing.T) {
 		actions[i].run = func() { chosen = append(chosen, label) }
 	}
 	more := s.tr("btn.more_key_actions")
-	tt := ui.NewTester(func(c *ui.Context) {
-		prepareSurface(c)
-		s.menuBarButton(c, more, func(m *ui.Menu) { keyToolbarMenu(m, actions) })
+	tt := ui.NewTester(func() {
+		prepareSurface()
+		s.menuBarButton(more, func(m *ui.Menu) { keyToolbarMenu(m, actions) })
 	}, 680, 500)
 	tt.Key(0, ui.KeyTab)
 	if !tt.Focused(more) {

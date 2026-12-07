@@ -8,7 +8,7 @@ RnpArmor 本身采用 Apache License, Version 2.0（详见仓库根目录 `LICEN
 | sexpp | 提交 `c641a2f36520bab783657a58650d9fda548b9dec`（rnp 该提交的 gitlink；版本号 0.9.0） | MIT（Ribose 与原始 MIT 声明都在同一文件） | `third_party/licenses/sexpp-LICENSE.md` |
 | Botan | 3.10.0，tarball SHA-256 `fde194236f6d5434f136ea0a0627f6cc9d26af8b96e9f1e1c7d8c82cd90f4f24` | BSD-2-Clause | `third_party/licenses/botan-license.txt` |
 | json-c | 0.19，tag `json-c-0.19-20260627`，tarball SHA-256 `37ad0249902e301bd9052bf712e511fcc6acff4ecaad4b5900aad9ce564e26de` | MIT。rnp v0.18.1 仍链接它；更晚的 rnp `main` 才把 JSON 放进库内，那不是这个 tag | `third_party/licenses/json-c-COPYING` |
-| MyGo | `v0.10.0`，提交 `ebde9399baf2734b3361856a53f4036859973d1d` | MIT，Copyright (c) 2026 MyGo contributors | `third_party/licenses/mygo-MIT.txt` |
+| MyGo | `v1.0.0-beta.4`，提交 `12323e4996822ab48ca39cf56a5913c7936841aa` | MIT，Copyright (c) 2026 MyGo contributors | `third_party/licenses/mygo-MIT.txt` |
 | purego | `v0.11.1`，提交 `15800b5b0a4f3febc099cf663d75ab558a6db8f2` | Apache-2.0 | `third_party/licenses/purego-Apache-2.0.txt` |
 | mscfb | `v1.0.4` | Apache-2.0 | `third_party/licenses/mscfb-LICENSE.txt` |
 | msoleps | `v1.0.1`（mscfb 的依赖）。上游仓库没有单独的 LICENSE 文件，许可声明在源文件头 | Apache-2.0 | `third_party/licenses/msoleps-Apache-2.0.txt` |

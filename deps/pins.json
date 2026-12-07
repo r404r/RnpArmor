@@ -3,15 +3,14 @@
     "version": "1.27.4",
     "source": "https://go.dev/dl/go1.27.4.linux-amd64.tar.gz",
     "sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
-    "note": "MyGo v0.10.0 的 go.mod 写 go 1.27.3。工具链用当时 go.dev/dl JSON 列出的稳定版 1.27.4，SHA-256 来自同一 JSON。"
+    "note": "MyGo v1.0.0-beta.4 的 go.mod 写 go 1.27.3。工具链用 go.dev/dl JSON 列出的稳定版 1.27.4，SHA-256 来自同一 JSON。"
   },
   "mygo": {
     "module": "github.com/egoist/mygo",
-    "version": "v0.10.0",
-    "commit": "ebde9399baf2734b3361856a53f4036859973d1d",
-    "ffi_tree": "e557e834c3a698e5cf18959cc430750851ddba5d",
-    "ffi_tree_also_at": "e88574c82acca009a971c822048eb4d11d5c049a",
-    "license": "MIT"
+    "version": "v1.0.0-beta.4",
+    "commit": "12323e4996822ab48ca39cf56a5913c7936841aa",
+    "license": "MIT",
+    "note": "标签 v1.0.0-beta.4 经 git ls-remote 指向该提交。Linux 桌面需要 GTK 4.14 或更新。有 GPU 的 Vulkan 驱动时用 Vulkan 绘制，否则走 CPU。v0.10.0 的文件拖放悬停补丁不适用于这一版；放下时仍收到 MyGo 交付的路径。v0.10.0 单独记录的 ffi 树提交不再列入。"
   },
   "purego": {
     "module": "github.com/ebitengine/purego",

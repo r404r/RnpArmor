@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -44,6 +45,22 @@ func (s *uiState) effectiveKeyFolds(primaries []rnp.KeySummary) map[string]bool 
 	return collapsed
 }
 
+func (s *uiState) ensureFoldSignal() *ui.Signal[int] {
+	if s.foldSig == nil {
+		s.foldSig = ui.NewSignal(0)
+	}
+	return s.foldSig
+}
+
+// noteKeyFold rebuilds the key list and returns the keyboard to the
+// disclosure that just toggled. The list key reads foldSig, so this does
+// not rebuild the tabs.
+func (s *uiState) noteKeyFold(fp string) {
+	s.keyFoldFocus = fp
+	sig := s.ensureFoldSignal()
+	sig.Set(sig.Peek() + 1)
+}
+
 func (s *uiState) setKeyGroupCollapsed(fp string, collapsed bool) {
 	if strings.TrimSpace(fp) == "" {
 		return
@@ -53,19 +70,23 @@ func (s *uiState) setKeyGroupCollapsed(fp string, collapsed bool) {
 			s.keySearchFold.overrides = make(map[string]bool)
 		}
 		s.keySearchFold.overrides[fp] = collapsed
+		s.noteKeyFold(fp)
 		return
 	}
 	if !collapsed {
 		delete(s.collapsedKeys, fp)
+		s.noteKeyFold(fp)
 		return
 	}
 	if s.collapsedKeys == nil {
 		s.collapsedKeys = make(map[string]bool)
 	}
 	s.collapsedKeys[fp] = true
+	s.noteKeyFold(fp)
 }
 
-func (s *uiState) viewKeyDisclosure(c *ui.Context, primary rnp.KeySummary, expanded bool) {
+func (s *uiState) viewKeyDisclosure(primary rnp.KeySummary, expanded bool) {
+	c := ui.Current()
 	count := len(primary.Subkeys)
 	visibleCount := strconv.Itoa(count)
 	if count > 99 {
@@ -87,30 +108,52 @@ func (s *uiState) viewKeyDisclosure(c *ui.Context, primary rnp.KeySummary, expan
 	label := fmt.Sprintf(s.tr(action), countLabel, name)
 	preferences := c.Preferences()
 	width := float32(44) + max(0, preferences.TextScale-1)*36
-	// Keep the focus ring inside the button and clear of the row outline.
-	focusInset := float32(-3)
+	// The rebuilt control takes the keyboard. A tip opens at once for that
+	// focus, and its shadow tints the group fill under the control. Hover
+	// still shows the count on every later mount.
+	tip := countLabel
+	if s.keyFoldFocus == primary.Fingerprint {
+		tip = ""
+	}
+	// Keep the focus ring inside the button, clear of the row outline
+	// and of the group-fill sample along the control's top edge.
+	focusInset := float32(-6)
 	if preferences.HighContrast {
-		focusInset = -6
+		focusInset = -8
 	}
-	button := ui.ButtonBase(c).Key("subkeys:"+primary.Fingerprint).Label(label).
-		Tooltip(countLabel).Description(s.tr(state)).Expanded(expanded).
-		Size(width, 30).Radius(5).Gap(3).Center().Cursor(ui.CursorPointer).
-		FocusRingColor(c.Theme().Text).FocusRingOffset(focusInset)
-	if button.Hovered() {
-		button.Border(1, c.Theme().Border)
-	}
+	button := ui.ButtonBase().Key("subkeys:"+primary.Fingerprint).Label(label).
+		Tooltip(tip).Description(s.tr(state)).Expanded(expanded).
+		Style(
+			style.Width(width), style.Height(30),
+			style.Radius(5), style.Gap(3), style.Align(style.Center), style.Justify(style.Center),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.BorderWidth(1), style.BorderColor(style.Palette.Border)),
+		).
+		FocusRingColor(style.Palette.Text).FocusRingOffset(focusInset)
 	button.Children(func() {
-		ui.Text(c, mark).SingleLine().FontSize(13)
-		ui.Text(c, visibleCount).SingleLine().FontWeight(600)
+		ui.Text(mark).Style(style.SingleLine(true), style.FontSize(13))
+		ui.Text(visibleCount).Style(style.SingleLine(true), style.FontWeight(600))
 	})
 
-	// MyGo routes shortcuts to the innermost focused control. Claim these
-	// keys here so the Table only handles them while it owns the focus.
-	enter := button.Shortcut(0, ui.KeyEnter)
-	for _, key := range [...]ui.Key{ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown} {
-		button.Shortcut(0, key)
-	}
-	if button.Clicked() || enter {
-		s.setKeyGroupCollapsed(primary.Fingerprint, expanded)
+	// Claim these keys while the disclosure button is focused so the
+	// table does not move the selection out from under it.
+	toggle := func() { s.setKeyGroupCollapsed(primary.Fingerprint, expanded) }
+	button.OnKey(func(ev ui.KeyEvent) bool {
+		switch ev.Key {
+		case ui.KeyEnter:
+			toggle()
+			return true
+		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
+			return true
+		default:
+			// Space falls through so ButtonBase activates OnClick once.
+			return false
+		}
+	})
+	button.OnClick(toggle)
+	// The toggle rebuilds this button. Focus the replacement once.
+	if s.keyFoldFocus == primary.Fingerprint {
+		button.AutoFocus()
+		s.keyFoldFocus = ""
 	}
 }

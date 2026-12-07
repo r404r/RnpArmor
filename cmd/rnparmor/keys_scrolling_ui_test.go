@@ -23,7 +23,7 @@ func scrollingKeysFixture(lang Lang) *uiState {
 	return s
 }
 
-func requireKeyScrollBounds(t *testing.T, tt *ui.Tester, role ui.Role, name string) ui.Rect {
+func requireKeyScrollBounds(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) ui.Rect {
 	t.Helper()
 	item, ok := tt.AccessByRole(role, name)
 	if !ok || item.Offscreen || item.Bounds.W <= 0 || item.Bounds.H <= 0 {
@@ -37,13 +37,13 @@ func TestKeysPaneScrolling(t *testing.T) {
 		t.Run(string(lang), func(t *testing.T) {
 			s := scrollingKeysFixture(lang)
 			tt := ui.NewTester(s.view, 680, 680)
-			tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+			setTesterPreferences(tt, ui.Preferences{TextScale: 1.25})
 			toolbar := requireKeyScrollBounds(t, tt, ui.RoleButton, s.tr("btn.new_key"))
 			table := requireKeyScrollBounds(t, tt, ui.RoleTable, "")
 			header := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
 			status := requireKeyScrollBounds(t, tt, ui.RoleStatus, "")
 
-			tt.SetSize(680, 560)
+			tt.Resize(float32(680), float32(560))
 			short := requireKeyScrollBounds(t, tt, ui.RoleTable, "")
 			shortStatus := requireKeyScrollBounds(t, tt, ui.RoleStatus, "")
 			if short.Y != table.Y || table.H-short.H != status.Y-shortStatus.Y {
@@ -57,16 +57,16 @@ func TestKeysPaneScrolling(t *testing.T) {
 			detailLabel := groupFingerprint(s.keys[1].Fingerprint)
 			detail := requireKeyScrollBounds(t, tt, ui.RoleText, detailLabel)
 			rightX, rightY := detail.X+12, leftY
-			tt.Scroll(leftX, leftY, 0, 10000)
-			tt.Scroll(leftX, leftY, 0, 10000)
+			tt.Scroll(ui.Point{X: leftX, Y: leftY}, 0, 10000)
+			tt.Scroll(ui.Point{X: leftX, Y: leftY}, 0, 10000)
 			if !s.keyTable.AtEnd() {
 				t.Fatal("left pane did not reach its end")
 			}
 			if got := requireKeyScrollBounds(t, tt, ui.RoleText, detailLabel); got != detail {
 				t.Fatalf("scrolling the list moved its detail: %+v -> %+v", detail, got)
 			}
-			tt.Scroll(rightX, rightY, 0, 10000)
-			tt.Scroll(rightX, rightY, 0, 10000)
+			tt.Scroll(ui.Point{X: rightX, Y: rightY}, 0, 10000)
+			tt.Scroll(ui.Point{X: rightX, Y: rightY}, 0, 10000)
 			if !s.keyTable.AtEnd() {
 				t.Fatal("scrolling detail moved the list from its end")
 			}
@@ -80,7 +80,7 @@ func TestKeysPaneScrolling(t *testing.T) {
 			if got := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type")); got != header {
 				t.Fatalf("scrolling moved the column header: %+v -> %+v", header, got)
 			}
-			tt.Scroll(leftX, leftY, 0, -10000)
+			tt.Scroll(ui.Point{X: leftX, Y: leftY}, 0, -10000)
 			if first, _ := s.keyTable.Visible(); first != 0 {
 				t.Fatal("left pane did not return to its start")
 			}
@@ -94,7 +94,7 @@ func TestKeysPaneScrolling(t *testing.T) {
 func TestKeysPaneEmptyStatesAndKeyboard(t *testing.T) {
 	s := scrollingKeysFixture(LangEN)
 	tt := ui.NewTester(s.view, 680, 560)
-	tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+	setTesterPreferences(tt, ui.Preferences{TextScale: 1.25})
 	requireKeyScrollBounds(t, tt, ui.RoleButton, s.tr("btn.new_key"))
 	var reachedToolbar, reachedTable bool
 	for range 45 {
@@ -122,8 +122,8 @@ func TestKeysPaneEmptyStatesAndKeyboard(t *testing.T) {
 	tt.Frame()
 	noResults := requireKeyScrollBounds(t, tt, ui.RoleText, s.tr("empty.search"))
 	noSelection := requireKeyScrollBounds(t, tt, ui.RoleText, s.tr("empty.select"))
-	tt.Scroll(noResults.X+10, noResults.Y+25, 0, 10000)
-	tt.Scroll(noSelection.X+10, noSelection.Y+25, 0, 10000)
+	tt.Scroll(ui.Point{X: noResults.X + 10, Y: noResults.Y + 25}, 0, 10000)
+	tt.Scroll(ui.Point{X: noSelection.X + 10, Y: noSelection.Y + 25}, 0, 10000)
 	if got := requireKeyScrollBounds(t, tt, ui.RoleText, s.tr("empty.search")); got != noResults {
 		t.Fatal("empty list scrolled")
 	}
@@ -139,7 +139,7 @@ func TestPacketAndPortableKeepWorkspaceScrolling(t *testing.T) {
 	s := &uiState{tab: 3, features: "Synthetic feature output"}
 	tt := ui.NewTester(s.view, 680, 310)
 	status := requireKeyScrollBounds(t, tt, ui.RoleStatus, "")
-	tt.Scroll(620, status.Y-30, 0, 10000)
+	tt.Scroll(ui.Point{X: 620, Y: status.Y - 30}, 0, 10000)
 	var reachedOutput bool
 	for _, item := range tt.AccessAll() {
 		if item.Role == ui.RoleTextField && item.Value == s.features {
@@ -151,9 +151,9 @@ func TestPacketAndPortableKeepWorkspaceScrolling(t *testing.T) {
 	}
 
 	s.tab = 4
-	tt.SetSize(680, 220)
+	tt.Resize(float32(680), float32(220))
 	status = requireKeyScrollBounds(t, tt, ui.RoleStatus, "")
-	tt.Scroll(620, status.Y-20, 0, 10000)
+	tt.Scroll(ui.Point{X: 620, Y: status.Y - 20}, 0, 10000)
 	note := requireKeyScrollBounds(t, tt, ui.RoleText, s.tr("note.portable_pass"))
 	if note.Y+note.H > status.Y {
 		t.Fatalf("last Portable note is clipped: %+v", note)
@@ -167,8 +167,8 @@ func TestKeysPanesDoNotScrollWhenContentFits(t *testing.T) {
 	tt := ui.NewTester(s.view, 1120, 1000)
 	key := requireKeyScrollBounds(t, tt, ui.RoleText, s.keys[0].KeyID)
 	raw := requireKeyScrollBounds(t, tt, ui.RoleDisclosure, s.tr("label.raw_json"))
-	tt.Scroll(key.X+10, key.Y+10, 0, 10000)
-	tt.Scroll(raw.X+10, raw.Y-15, 0, 10000)
+	tt.Scroll(ui.Point{X: key.X + 10, Y: key.Y + 10}, 0, 10000)
+	tt.Scroll(ui.Point{X: raw.X + 10, Y: raw.Y - 15}, 0, 10000)
 	if requireKeyScrollBounds(t, tt, ui.RoleText, s.keys[0].KeyID) != key ||
 		requireKeyScrollBounds(t, tt, ui.RoleDisclosure, s.tr("label.raw_json")) != raw {
 		t.Fatal("content that fits the panes should stay put")

@@ -333,7 +333,7 @@ func TestIdentityCheckUI(t *testing.T) {
 		keySplitPct: 58,
 		workspace:   dir,
 	}
-	tt := ui.NewTester(func(c *ui.Context) { st.view(c) }, 1120, 769)
+	tt := ui.NewTester(func() { st.view() }, 1120, 769)
 	texts := strings.Join(tt.Texts(), "\n")
 	if !strings.Contains(texts, "本目录已核对") || !strings.Contains(texts, gone) || !strings.Contains(texts, "旧记录不算当前已核对") {
 		t.Fatalf("detail texts %s", texts)
@@ -353,7 +353,7 @@ func TestIdentityCheckUI(t *testing.T) {
 		keySplitPct: 58,
 		workspace:   dir,
 	}
-	secView := ui.NewTester(func(c *ui.Context) { secState.view(c) }, 1120, 769)
+	secView := ui.NewTester(func() { secState.view() }, 1120, 769)
 	if _, ok := secView.AccessByRole(ui.RoleButton, "记录已核对"); ok {
 		t.Fatal("own key offered a local check")
 	}
@@ -366,7 +366,7 @@ func TestIdentityCheckUI(t *testing.T) {
 	sub.IsSub = true
 	sub.HasSecret = false
 	subState := &uiState{langIdx: LangIndex(LangEN), keys: []rnp.KeySummary{sub}, selected: sub.Fingerprint, keySplitPct: 58, workspace: dir}
-	subView := ui.NewTester(func(c *ui.Context) { subState.view(c) }, 1120, 769)
+	subView := ui.NewTester(func() { subState.view() }, 1120, 769)
 	if _, ok := subView.AccessByRole(ui.RoleButton, "Record as checked"); ok {
 		t.Fatal("subkey offered a local check")
 	}
@@ -376,7 +376,7 @@ func TestIdentityCheckUI(t *testing.T) {
 	thirdKey.Fingerprint = third
 	thirdKey.UserIDs = []string{uid}
 	onlyThird := &uiState{langIdx: LangIndex(LangZH), keys: []rnp.KeySummary{thirdKey}, selected: third, keySplitPct: 58, workspace: dir}
-	viewB := ui.NewTester(func(c *ui.Context) { onlyThird.view(c) }, 1120, 769)
+	viewB := ui.NewTester(func() { onlyThird.view() }, 1120, 769)
 	joined := strings.Join(viewB.Texts(), "\n")
 	if strings.Contains(joined, "本目录已核对") {
 		t.Fatal("same user ID on another fingerprint looked checked")
@@ -389,7 +389,7 @@ func TestIdentityCheckUI(t *testing.T) {
 	badKey := sampleDetailKey(false)
 	badKey.UserIDs = []string{uid}
 	bad := &uiState{langIdx: LangIndex(LangZH), keys: []rnp.KeySummary{badKey}, selected: badKey.Fingerprint, keySplitPct: 58, workspace: broken}
-	badView := ui.NewTester(func(c *ui.Context) { bad.view(c) }, 1120, 769)
+	badView := ui.NewTester(func() { bad.view() }, 1120, 769)
 	badText := strings.Join(badView.Texts(), "\n")
 	if !strings.Contains(badText, "核对记录文件已损坏") || strings.Contains(badText, "本目录已核对") {
 		t.Fatalf("corrupt detail %s", badText)
@@ -414,7 +414,7 @@ func TestIdentityCheckUI(t *testing.T) {
 		idPick:      []bool{true},
 		idChecked:   false,
 	}
-	confirmView := ui.NewTester(func(c *ui.Context) { win.viewIdentity(c) }, 640, 640)
+	confirmView := ui.NewTester(func() { win.viewIdentity() }, 640, 640)
 	top, bottom := fingerprintLines(fp)
 	confirmText := strings.Join(confirmView.Texts(), "\n")
 	if !strings.Contains(confirmText, top) || !strings.Contains(confirmText, bottom) {
