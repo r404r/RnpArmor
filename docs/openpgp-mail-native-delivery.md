@@ -8,7 +8,11 @@ Attachment saving and native delivery use a read lease over the existing in-memo
 - **macOS AppKit** uses the app's native window and pointer event to start an `NSDraggingSession` with an `NSFilePromiseProvider`. Filename negotiation reads metadata alone. The provider keeps its delegate alive until after the session so Finder can request the file on the provider's operation queue. Delivery uses the coordinated URL supplied to the write callback. A canceled, closed, or expired offer releases the attachment. Only the write callback can claim it, once. Finder behavior requires a macOS run. [Apple file-promise write callback](https://developer.apple.com/documentation/appkit/nsfilepromiseproviderdelegate/filepromiseprovider(_:writepromiseto:completionhandler:))
 - **Linux GTK/X11** uses a fresh native selection response for each X Direct Save request. Preflight cannot write. After the native drop signal, the adapter copies in the background to the negotiated path while the GTK loop remains available for cancel and close. It responds with success once the file has been written and closed. A collision produces a visible failure and leaves the existing file untouched. A file manager that cancels after a negative preflight can still use the Save workflow. [X Direct Save protocol](https://www.freedesktop.org/specifications/xds/)
 
+The current package build uses MyGo v1.0.0-beta.4, which already loads GTK 4. This GTK 3 drag-out bridge is not opened in that process, because loading `libgtk-3.so.0` aborts the window. X11 Direct Save and Wayland KIO wait for a GTK 4 port. MyGo's own drop path still delivers files.
+
 ## Incoming file path metadata
+
+The package scripts build pinned MyGo `v1.0.0-beta.4` and do not apply `third_party/patches/mygo-v0.10.0-*.patch`. Those patches do not apply to this MyGo. Hover does not receive local paths. The drop still receives the paths MyGo delivers. The paragraphs below describe the v0.10.0 patches and are not the current build. The Linux drag-out bridge above is also not loaded.
 
 The stock MyGo v0.10.0 build reports whether a file is hovering. The workbench shows that it will check the file on release. The application always checks the paths delivered by the actual drop before opening a message. On GTK, the application also requests the URI list for the active hover.
 

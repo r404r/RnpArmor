@@ -36,7 +36,7 @@ type mailWorkbench struct {
 	candidate    string
 	layer        int
 	retryOpen    bool
-	scroll       ui.ScrollState
+	scroll       *ui.ScrollState
 	attachments  *mailAttachmentSet
 	checked      []bool
 	save         *mailSaveJob
@@ -61,7 +61,7 @@ type mailWorkbench struct {
 
 type mailKeyHold struct {
 	preview   mailpgp.KeyPreview
-	scroll    ui.ScrollState
+	scroll    *ui.ScrollState
 	epoch     uint64
 	path      string
 	layer     []int
@@ -78,6 +78,15 @@ type mailJob struct {
 	last        mailpgp.Progress
 	promptStart time.Time
 	promptTime  time.Duration
+}
+
+// ensureScroll returns a scroll state with its signals allocated.
+// A zero ScrollState panics in TrackScroll because its place signal is nil.
+func ensureScroll(p **ui.ScrollState) *ui.ScrollState {
+	if *p == nil {
+		*p = ui.NewScrollState()
+	}
+	return *p
 }
 
 func (j *mailJob) progress(p mailpgp.Progress) {

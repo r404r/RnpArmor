@@ -20,7 +20,7 @@ func TestMailKeyPreviewNarrowLanguages(t *testing.T) {
 			state := newMailKeyState(t)
 			state.langIdx = LangIndex(lang)
 			state.mail.keyHold = sampleMailKeyHold(state)
-			tt := ui.NewTester(state.view, width, 1200)
+			tt := ui.NewTester(state.view, float32(width), 1200)
 			tt.Frame()
 			for _, key := range []string{
 				"view_attached_keys", "import_key_file", "key_preview_title", "key_hint_not_trust",
@@ -34,8 +34,8 @@ func TestMailKeyPreviewNarrowLanguages(t *testing.T) {
 			if !tt.HasText(state.tr("btn.cancel")) {
 				t.Errorf("%s %d missing cancel", lang, width)
 			}
-			if state.mail.scroll.MaxX != 0 {
-				t.Errorf("%s %d mail view scrolls sideways (%v)", lang, width, state.mail.scroll.MaxX)
+			if state.mail.scroll.MaxX() != 0 {
+				t.Errorf("%s %d mail view scrolls sideways (%v)", lang, width, state.mail.scroll.MaxX())
 			}
 			box, ok := tt.Find(state.mailText("key_confirm"))
 			if !ok || box.W < 20 || box.H < 10 || box.X < 0 || box.Y < 0 || box.X+box.W > float32(width)+1 || box.Y+box.H > 1201 {
@@ -72,8 +72,8 @@ func TestMailKeyPreviewKeepsWrappedContentAndActionsReachable(t *testing.T) {
 					for i := 0; i < 3; i++ {
 						hold.preview.Candidates = append(hold.preview.Candidates, *first)
 					}
-					tt := ui.NewTester(state.view, width, height)
-					tt.SetPreferences(ui.Preferences{TextScale: 1.15, HighContrast: zoom > 1})
+					tt := ui.NewTester(state.view, float32(width), height)
+					setTesterPreferences(tt, ui.Preferences{TextScale: 1.15, HighContrast: zoom > 1})
 					tt.SetZoom(zoom)
 					find := func(label string) ui.Rect {
 						t.Helper()
@@ -92,14 +92,21 @@ func TestMailKeyPreviewKeepsWrappedContentAndActionsReachable(t *testing.T) {
 					checkBody := func(label string) {
 						t.Helper()
 						r := find(label)
-						if r.X < titleAt.X-1 || r.X+r.W > titleAt.X+titleAt.W || r.Y+r.H > cancelAt.Y {
-							t.Fatalf("%q does not fit above the modal footer: %+v (footer %+v)", label, r, cancelAt)
+						// 1.0 Find is the full layout box. 0.10 intersected
+						// it with the scroll clip, which is the part a
+						// person sees above the pinned footer.
+						vis := r
+						if vis.Y < cancelAt.Y && vis.Y+vis.H > cancelAt.Y {
+							vis.H = cancelAt.Y - vis.Y
+						}
+						if vis.H < 1 || vis.X < titleAt.X-1 || vis.X+vis.W > titleAt.X+titleAt.W || vis.Y+vis.H > cancelAt.Y {
+							t.Fatalf("%q does not fit above the modal footer: %+v title %+v (footer %+v)", label, r, titleAt, cancelAt)
 						}
 					}
 					checkBody(state.mailText("key_hint_not_trust"))
 					checkBody(state.mailText("key_clue") + ": " + first.Clues[0].Text)
-					if hold.scroll.MaxX != 0 || hold.scroll.MaxY <= 0 {
-						t.Fatalf("invalid scroll limits: %v, %v", hold.scroll.MaxX, hold.scroll.MaxY)
+					if hold.scroll.MaxX() != 0 || hold.scroll.MaxY() <= 0 {
+						t.Fatalf("invalid scroll limits: %v, %v", hold.scroll.MaxX(), hold.scroll.MaxY())
 					}
 					for i := 0; i < 5 && !tt.Focused(title); i++ {
 						tt.Key(0, ui.KeyTab)
@@ -108,11 +115,11 @@ func TestMailKeyPreviewKeepsWrappedContentAndActionsReachable(t *testing.T) {
 						t.Fatal("candidate list is not reachable by keyboard")
 					}
 					tt.Key(0, ui.KeyPageDown)
-					if hold.scroll.Y <= 0 {
+					if hold.scroll.Y() <= 0 {
 						t.Fatal("Page Down did not scroll the candidate list")
 					}
 					tt.Key(0, ui.KeyEnd)
-					if hold.scroll.Y != hold.scroll.MaxY || find(cancel) != cancelAt || find(confirm) != confirmAt {
+					if hold.scroll.Y() != hold.scroll.MaxY() || find(cancel) != cancelAt || find(confirm) != confirmAt {
 						t.Fatal("keyboard could not reach the end with both actions pinned")
 					}
 					checkBody(state.mailText("key_packet_id") + ": " + hold.preview.Trials[0].PacketID)
@@ -125,7 +132,7 @@ func TestMailKeyPreviewKeepsWrappedContentAndActionsReachable(t *testing.T) {
 						}
 					}
 					tt.Key(0, ui.KeyHome)
-					if hold.scroll.Y != 0 {
+					if hold.scroll.Y() != 0 {
 						t.Fatal("Home did not return to the beginning")
 					}
 					for i := 0; i < 5 && !tt.Focused(confirm); i++ {

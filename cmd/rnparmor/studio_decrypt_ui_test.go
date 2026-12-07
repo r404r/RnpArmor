@@ -77,8 +77,8 @@ func plantFileDecrypt(s *uiState, path string, insp rnp.Inspection) {
 }
 
 func renderDecrypt(s *uiState, w, h int) *ui.Tester {
-	tt := ui.NewTester(s.view, w, h)
-	tt.SetPreferences(ui.Preferences{TextScale: 1.25})
+	tt := ui.NewTester(s.view, float32(w), float32(h))
+	setTesterPreferences(tt, ui.Preferences{TextScale: 1.25})
 	return tt
 }
 

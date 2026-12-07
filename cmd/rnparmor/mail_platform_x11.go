@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -18,6 +20,15 @@ import (
 )
 
 const mailXDSFormat = "XdndDirectSave0"
+
+// gtkMajorLoaded reports whether this process already mapped libgtk-N.
+func gtkMajorLoaded(major int) bool {
+	b, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		return false
+	}
+	return bytes.Contains(b, []byte("libgtk-"+strconv.Itoa(major)+".so"))
+}
 
 // MyGo owns the GTK drag gesture. This bridge supplies X Direct Save
 // on X11 and the KIO directory promise on Wayland.
@@ -74,6 +85,13 @@ type mailGTKDrag struct {
 
 func newMailPlatform(w *mygo.Window) mailPlatform {
 	if w == nil || w.NativeHandle() == 0 {
+		return nil
+	}
+	// MyGo 1.0 already loaded GTK 4. Opening libgtk-3.so.0 here registers
+	// GdkDisplayManager a second time and aborts the process. The bridges
+	// below call GTK 3 entry points, so they stay off until a GTK 4 port.
+	// MyGo still reports drop paths on its own.
+	if gtkMajorLoaded(4) {
 		return nil
 	}
 	x := &mailGTK{window: w.NativeHandle()}

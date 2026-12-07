@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -361,9 +362,9 @@ func (s *uiState) resetRevokePassUI() {
 	s.revokeErr = ""
 }
 
-func (s *uiState) viewAddSubkey(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
+func (s *uiState) viewAddSubkey() {
+	prepareSurface()
+
 	ids := subkeyUsageIDs()
 	labels := make([]string, len(ids))
 	for i, id := range ids {
@@ -382,45 +383,57 @@ func (s *uiState) viewAddSubkey(c *ui.Context) {
 	primaryProtected := s.primaryProtected()
 	passPh := subkeyPassPlaceholder(s, primaryProtected)
 
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Children(func() {
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).Padding(16).Gap(8).Children(func() {
-					ui.Text(c, s.tr("title.add_subkey")).FontSize(18).Bold()
-					ui.Form(c, func() {
-						ui.Field(c, s.tr("label.subkey_usage"), func() {
-							ui.Select(c, &curUsage, labels).Tooltip(s.tr(subkeyUsageDescKey(s.subUsage)))
-							if id := presetIDForLabel(curUsage, labels, ids); id != "" && id != s.subUsage {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Padding(16), style.Gap(8)).Children(func() {
+					ui.Text(s.tr("title.add_subkey")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+					ui.Form(func() {
+						ui.Field(s.tr("label.subkey_usage"), func() {
+							usage := ui.NewSignal(curUsage)
+							ui.Select(usage, labels).Tooltip(s.tr(subkeyUsageDescKey(s.subUsage))).OnChange(func() {
+								id := presetIDForLabel(usage.Peek(), labels, ids)
+								if id == "" || id == s.subUsage {
+									return
+								}
 								s.subUsage = id
 								s.subAlg, s.subCurve, s.subBits = syncAddedSubkey(s.subUsage, "", "", 0)
-							}
+								s.bumpUI()
+							})
 						}).Description(s.tr(subkeyUsageDescKey(s.subUsage)))
-						ui.Field(c, s.tr("label.subkey_alg"), func() {
-							s.addSubkeyAlgControls(c)
+						ui.Field(s.tr("label.subkey_alg"), func() {
+							s.addSubkeyAlgControls()
 						}).Description(s.tr(addSubkeyAlgTipKey(s.subAlg)))
-						ui.Field(c, s.tr("label.expiration"), func() {
-							ui.Select(c, &curExp, choices).Tooltip(s.tr("tip.addsub.expiry"))
+						ui.Field(s.tr("label.expiration"), func() {
+							exp := ui.NewSignal(curExp)
+							ui.Select(exp, choices).Tooltip(s.tr("tip.addsub.expiry")).OnChange(func() {
+								label := exp.Peek()
+								for i, item := range choices {
+									if item == label {
+										s.subExpiry = i
+										break
+									}
+								}
+							})
 						}).Description(s.tr("tip.addsub.expiry"))
-						ui.Field(c, s.tr("label.session_pass"), func() {
-							s.passphraseRow(c, &s.subPass, &s.subShowPass, passPh)
+						ui.Field(s.tr("label.session_pass"), func() {
+							s.passphraseRow(&s.subPass, &s.subShowPass, passPh)
 						})
 					})
-					for i, label := range choices {
-						if curExp == label {
-							s.subExpiry = i
-						}
-					}
-					ui.Collapsible(c, s.tr("label.advanced"), &s.subAdvanced, func() {
-						s.addSubkeyCryptoControls(c)
+					ui.Collapsible(s.tr("label.advanced"), s.bindBool(&s.subAdvanced), func() {
+						s.addSubkeyCryptoControls()
 					})
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if s.subErr != "" {
-						ui.Text(c, s.subErr).TextColor(t.Danger)
+						ui.Text(s.subErr).Style(style.TextColor(style.Palette.Danger))
 					}
-					ui.Row(c).Gap(8).Children(func() {
-						if rnpPrimaryButton(c, s.tr("btn.add_subkey_do")).Clicked() {
+					ui.Row().Style(style.Gap(8)).Children(func() {
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … }) (left as it is: the if has an init, an else, or leaves the function)
+						rnpPrimaryButton(s.tr("btn.add_subkey_do")).OnClick(func() {
 							req, errKey := validateAddSubkey(s.subUsage, s.subAlg, s.subCurve, s.subHash, s.subCipher, s.subBits, s.subExpiry, s.subPass, primaryProtected)
 							if errKey != "" {
 								s.subErr = s.tr(errKey)
+								s.bumpUI()
 								return
 							}
 							s.pendingOpPass = s.subPass
@@ -429,10 +442,10 @@ func (s *uiState) viewAddSubkey(c *ui.Context) {
 							s.subShowPass = false
 							s.subReq = req
 							s.run("action.add_subkey", s.addSubkey)
-						}
-						if rnpButton(c, s.tr("btn.close")).Clicked() {
+						})
+						rnpButton(s.tr("btn.close")).OnClick(func() {
 							s.closeAddSubWindow()
-						}
+						})
 					})
 				})
 			})
@@ -440,28 +453,31 @@ func (s *uiState) viewAddSubkey(c *ui.Context) {
 	})
 }
 
-func (s *uiState) addSubkeyAlgControls(c *ui.Context) {
+func (s *uiState) addSubkeyAlgControls() {
 	algs := legalSubkeyAlgs(s.subUsage)
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Select(c, &s.subAlg, algs).Width(140).Tooltip(s.tr(addSubkeyAlgTipKey(s.subAlg)))
+	ui.Row().Style(style.Gap(8)).Children(func() {
 		s.subAlg, s.subCurve, s.subBits = syncAddedSubkey(s.subUsage, s.subAlg, s.subCurve, s.subBits)
+		ui.Select(s.bindStr(&s.subAlg), algs).Style(style.Width(140)).Tooltip(s.tr(addSubkeyAlgTipKey(s.subAlg))).OnChange(func() {
+			s.subAlg, s.subCurve, s.subBits = syncAddedSubkey(s.subUsage, s.subAlg, s.subCurve, s.subBits)
+			s.bumpUI()
+		})
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch s.subAlg {
 		case "RSA":
-			bitsSelect(c, &s.subBits, []int{2048, 3072, 4096})
+			bitsSelect(&s.subBits, []int{2048, 3072, 4096})
 		case "ELGAMAL":
-			bitsSelect(c, &s.subBits, []int{2048, 3072, 4096})
+			bitsSelect(&s.subBits, []int{2048, 3072, 4096})
 		case "ECDSA":
-			ui.Select(c, &s.subCurve, []string{"NIST P-256", "NIST P-384", "NIST P-521"}).Width(160)
+			ui.Select(s.bindStr(&s.subCurve), []string{"NIST P-256", "NIST P-384", "NIST P-521"}).Style(style.Width(160))
 		case "ECDH":
-			ui.Select(c, &s.subCurve, []string{"Curve25519", "NIST P-256", "NIST P-384", "NIST P-521"}).Width(160)
+			ui.Select(s.bindStr(&s.subCurve), []string{"Curve25519", "NIST P-256", "NIST P-384", "NIST P-521"}).Style(style.Width(160))
 		default:
-			fixed := "Ed25519"
-			ui.TextInput(c, &fixed).ReadOnly(true).Width(140)
+			ui.TextInput(ui.NewSignal("Ed25519")).ReadOnly(true).Style(style.Width(140))
 		}
 	})
 }
 
-func (s *uiState) addSubkeyCryptoControls(c *ui.Context) {
+func (s *uiState) addSubkeyCryptoControls() {
 	hashes := []string{"SHA256", "SHA384", "SHA512"}
 	ciphers := []string{"AES256", "AES192", "AES128", "Camellia256"}
 	if !oneOf(s.subHash, hashes...) {
@@ -470,10 +486,11 @@ func (s *uiState) addSubkeyCryptoControls(c *ui.Context) {
 	if !oneOf(s.subCipher, ciphers...) {
 		s.subCipher = "AES256"
 	}
-	ui.Field(c, s.tr("label.crypto"), func() {
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Select(c, &s.subHash, hashes).Width(160).Tooltip(s.tr("tip.crypto.role"))
-			ui.Select(c, &s.subCipher, ciphers).Width(160).Tooltip(s.tr("tip.crypto.role"))
+	ui.Field(s.tr("label.crypto"), func() {
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep s.subHash in a *ui.Signal and pass it
+			ui.Select(s.bindStr(&s.subHash), hashes).Style(style.Width(160)).Tooltip(s.tr("tip.crypto.role"))
+			ui.Select(s.bindStr(&s.subCipher), ciphers).Style(style.Width(160)).Tooltip(s.tr("tip.crypto.role"))
 		})
 	}).Description(s.tr("tip.crypto.desc"))
 }
@@ -482,9 +499,9 @@ func subkeyExpiryChoices(s *uiState) []string {
 	return []string{s.tr("exp.never_sub"), s.tr("exp.plus1"), s.tr("exp.plus2"), s.tr("exp.plus5")}
 }
 
-func (s *uiState) viewSubkeyExpiry(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
+func (s *uiState) viewSubkeyExpiry() {
+	prepareSurface()
+
 	choices := subkeyExpiryChoices(s)
 	if s.expiryChoice < 0 || s.expiryChoice >= len(choices) {
 		s.expiryChoice = 0
@@ -492,32 +509,40 @@ func (s *uiState) viewSubkeyExpiry(c *ui.Context) {
 	cur := choices[s.expiryChoice]
 	primaryProtected := s.primaryProtected()
 	passPh := subkeyPassPlaceholder(s, primaryProtected)
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Padding(16).Gap(8).Children(func() {
-			ui.Text(c, s.tr("title.subkey_expiry")).FontSize(18).Bold()
-			ui.Text(c, s.tr("hint.expiry_subkey")).TextColor(t.TextMuted)
-			ui.Field(c, s.tr("label.expiration"), func() {
-				ui.Select(c, &cur, choices).Tooltip(s.tr("tip.addsub.expiry"))
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+			ui.Text(s.tr("title.subkey_expiry")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			ui.Text(s.tr("hint.expiry_subkey")).Style(style.TextColor(style.Palette.TextMuted))
+			ui.Field(s.tr("label.expiration"), func() {
+				picked := ui.NewSignal(cur)
+				ui.Select(picked, choices).Tooltip(s.tr("tip.addsub.expiry")).OnChange(func() {
+					label := picked.Peek()
+					for i, item := range choices {
+						if item == label {
+							s.expiryChoice = i
+							break
+						}
+					}
+				})
 			}).Description(s.tr("tip.addsub.expiry"))
-			for i, label := range choices {
-				if cur == label {
-					s.expiryChoice = i
-				}
-			}
-			ui.Field(c, s.tr("label.session_pass"), func() {
-				s.passphraseRow(c, &s.expiryPass, &s.expiryShowPass, passPh)
+			ui.Field(s.tr("label.session_pass"), func() {
+				s.passphraseRow(&s.expiryPass, &s.expiryShowPass, passPh)
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.expiryErr != "" {
-				ui.Text(c, s.expiryErr).TextColor(t.Danger)
+				ui.Text(s.expiryErr).Style(style.TextColor(style.Palette.Danger))
 			}
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpPrimaryButton(c, s.tr("btn.apply_expiry")).Clicked() {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … }) (left as it is: the if has an init, an else, or leaves the function)
+				rnpPrimaryButton(s.tr("btn.apply_expiry")).OnClick(func() {
 					if primaryProtected && s.expiryPass == "" {
 						s.expiryErr = s.tr("err.pass_empty")
+						s.bumpUI()
 						return
 					}
 					if strings.TrimSpace(s.expiryTarget) == "" {
 						s.expiryErr = s.tr("err.no_key_selected")
+						s.bumpUI()
 						return
 					}
 					s.pendingOpPass = s.expiryPass
@@ -536,10 +561,10 @@ func (s *uiState) viewSubkeyExpiry(c *ui.Context) {
 					s.targetFP = s.expiryTarget
 					s.expirySeconds = expirationFromNow(s.expiryCreated, time.Now().UTC(), years)
 					s.run("action.set_key_expiry", s.setKeyExpiry)
-				}
-				if rnpButton(c, s.tr("btn.close")).Clicked() {
+				})
+				rnpButton(s.tr("btn.close")).OnClick(func() {
 					s.closeExpiryWindow()
-				}
+				})
 			})
 		})
 	})
@@ -562,9 +587,9 @@ func revokeCodeLabelKey(id string) string {
 	}
 }
 
-func (s *uiState) viewRevokeSubkey(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
+func (s *uiState) viewRevokeSubkey() {
+	prepareSurface()
+
 	ids := revokeCodeIDs()
 	labels := make([]string, len(ids))
 	for i, id := range ids {
@@ -575,32 +600,35 @@ func (s *uiState) viewRevokeSubkey(c *ui.Context) {
 	}
 	cur := s.tr(revokeCodeLabelKey(s.revokeCode))
 	passPh := subkeyPassPlaceholder(s, s.primaryProtected())
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Padding(16).Gap(8).Children(func() {
-			ui.Text(c, s.tr("title.subkey_revoke")).FontSize(18).Bold()
-			ui.Text(c, s.tr("hint.revoke_subkey")).TextColor(t.Danger)
-			ui.Field(c, s.tr("label.revoke_code"), func() {
-				ui.Select(c, &cur, labels)
-				if id := presetIDForLabel(cur, labels, ids); id != "" {
-					s.revokeCode = id
-				}
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+			ui.Text(s.tr("title.subkey_revoke")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			ui.Text(s.tr("hint.revoke_subkey")).Style(style.TextColor(style.Palette.Danger))
+			ui.Field(s.tr("label.revoke_code"), func() {
+				picked := ui.NewSignal(cur)
+				ui.Select(picked, labels).OnChange(func() {
+					if id := presetIDForLabel(picked.Peek(), labels, ids); id != "" {
+						s.revokeCode = id
+					}
+				})
 			})
-			ui.Field(c, s.tr("label.revoke_reason"), func() {
-				ui.TextInput(c, &s.revokeReason).Placeholder(s.tr("label.revoke_reason"))
+			ui.Field(s.tr("label.revoke_reason"), func() {
+				ui.TextInput(s.bindStr(&s.revokeReason)).Placeholder(s.tr("label.revoke_reason"))
 			})
-			ui.Field(c, s.tr("label.session_pass"), func() {
-				s.passphraseRow(c, &s.revokePass, &s.revokeShowPass, passPh)
+			ui.Field(s.tr("label.session_pass"), func() {
+				s.passphraseRow(&s.revokePass, &s.revokeShowPass, passPh)
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.revokeErr != "" {
-				ui.Text(c, s.revokeErr).TextColor(t.Danger)
+				ui.Text(s.revokeErr).Style(style.TextColor(style.Palette.Danger))
 			}
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpDangerButton(c, s.tr("btn.subkey_revoke_do")).Clicked() {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				rnpDangerButton(s.tr("btn.subkey_revoke_do")).OnClick(func() {
 					s.confirmRevokeSubkey()
-				}
-				if rnpButton(c, s.tr("btn.close")).Clicked() {
+				})
+				rnpButton(s.tr("btn.close")).OnClick(func() {
 					s.closeRevokeWindow()
-				}
+				})
 			})
 		})
 	})
@@ -698,56 +726,59 @@ func (s *uiState) confirmDeleteSubkey(fp string) {
 	}()
 }
 
-func (s *uiState) viewSubkeyCard(c *ui.Context, parentHasSecret bool, sub rnp.KeySummary) {
-	t := c.Theme()
+func (s *uiState) viewSubkeyCard(parentHasSecret bool, sub rnp.KeySummary) {
 	selected := s.selectedSubkey != "" && s.selectedSubkey == sub.Fingerprint
-	ui.Column(c).Gap(4).Padding(4, 0, 4, 0).Children(func() {
-		ui.Row(c).Gap(6).Children(func() {
+	ui.Column().Style(style.Gap(2), style.Padding(2, 0, 2, 0)).Children(func() {
+		ui.Row().Style(style.Gap(6)).Children(func() {
 			label := s.tr("label.subkey")
-			text := ui.Text(c, label)
+			text := ui.Text(label)
 			if selected {
-				text.Bold().TextColor(t.Accent)
+				text.Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent))
 			}
 			if sub.CanEncrypt {
-				ui.Badge(c, s.tr("badge.encrypt"))
+				ui.Badge(s.tr("badge.encrypt"))
 			}
 			if sub.CanSign {
-				ui.Badge(c, s.tr("badge.sign"))
+				ui.Badge(s.tr("badge.sign"))
 			}
 			if sub.CanAuth {
-				ui.Badge(c, s.tr("badge.auth"))
+				ui.Badge(s.tr("badge.auth"))
 			}
 			if sub.HasSecret && !sub.IsProtected {
-				ui.Badge(c, s.tr("badge.unprotected"))
+				ui.Badge(s.tr("badge.unprotected"))
 			}
-			ui.Badge(c, s.tr("badge."+keyStatusCode(sub, time.Now().UTC())))
+			ui.Badge(s.tr("badge." + keyStatusCode(sub, time.Now().UTC())))
 		})
-		ui.Textf(c, "%s   %s", s.keyAlgorithmText(sub), keyIDText(sub.Fingerprint, sub.KeyID, keyIDModeShort)).FontSize(12)
-		ui.Textf(c, "%s: %s    %s: %s",
+		ui.Textf("%s   %s", s.keyAlgorithmText(sub), keyIDText(sub.Fingerprint, sub.KeyID, keyIDModeShort)).Style(style.FontSize(12))
+		ui.Textf("%s: %s    %s: %s",
 			s.tr("label.created"), formatKeyDate(uint64(sub.CreatedUnix), s.tr("label.never")),
 			s.tr("label.expires"), formatKeyDate(sub.ExpiresUnix, s.tr("label.never")),
-		).FontSize(12).TextColor(t.TextMuted)
+		).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if selected {
 			grouped := groupFingerprint(sub.Fingerprint)
-			ui.Text(c, grouped).FontSize(12)
-			if rnpButton(c, s.tr("btn.copy_fingerprint")).Clicked() {
+			ui.Text(grouped).Style(style.FontSize(12))
+			rnpButton(s.tr("btn.copy_fingerprint")).OnClick(func() {
 				s.copyFingerprintText(grouped)
-			}
+			})
 		}
 		if parentHasSecret {
 			fp := sub.Fingerprint
 			created := sub.CreatedUnix
 			revoked := sub.IsRevoked
-			ui.Row(c).Gap(6).Children(func() {
-				if rnpButton(c, s.tr("btn.subkey_expiry")).Clicked() {
+			ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
+				rnpDensePad(rnpButton(s.tr("btn.subkey_expiry"))).OnClick(func() {
 					s.openExpiryWindow(fp, created)
+				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if !revoked {
+					rnpDensePad(rnpDangerButton(s.tr("btn.subkey_revoke"))).OnClick(func() {
+						s.openRevokeWindow(fp)
+					})
 				}
-				if !revoked && rnpDangerButton(c, s.tr("btn.subkey_revoke")).Clicked() {
-					s.openRevokeWindow(fp)
-				}
-				if rnpDangerButton(c, s.tr("btn.subkey_delete")).Clicked() {
+				rnpDensePad(rnpDangerButton(s.tr("btn.subkey_delete"))).OnClick(func() {
 					s.confirmDeleteSubkey(fp)
-				}
+				})
 			})
 		}
 	})

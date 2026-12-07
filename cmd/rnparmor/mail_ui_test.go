@@ -55,10 +55,10 @@ func TestMailWorkbenchDropAndLanguage(t *testing.T) {
 		t.Fatal("drop zone not visible")
 	}
 	x, y := zone.X+zone.W/2, zone.Y+zone.H/2
-	if !screen.DropFiles(x, y, "wrong.ext") || state.mail.problem != "file_type" {
+	if !screen.DropFiles(ui.Point{X: x, Y: y}, "wrong.ext") || state.mail.problem != "file_type" {
 		t.Fatalf("unsupported drop did not produce the expected error")
 	}
-	if !screen.DropFiles(x, y, "example.EML") {
+	if !screen.DropFiles(ui.Point{X: x, Y: y}, "example.EML") {
 		t.Fatal("mail drop was not routed to the workbench")
 	}
 	req := awaitMailValue(t, reqs)
@@ -81,7 +81,7 @@ func TestMailWorkbenchDropAndLanguage(t *testing.T) {
 			t.Errorf("%s: attachment action or message body is missing", lang)
 		}
 	}
-	screen.Scroll(500, 650, 0, 680)
+	screen.Scroll(ui.Point{X: 500, Y: 650}, 0, 680)
 	if err := screen.Click(state.mailText("select_all")); err != nil {
 		t.Fatal(err)
 	}

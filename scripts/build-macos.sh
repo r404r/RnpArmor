@@ -318,23 +318,11 @@ package_stage() {
   local app_res="$app_contents/Resources"
   local app_lic="$app_res/licenses"
   local dylib="$work/rnp-dylib/librnp.dylib"
-  local hover_work mygo_source hover_mod
   mkdir -p "$work"
-  hover_work=$(mktemp -d "$work/mygo-file-hover.XXXXXX")
-  run_cmd "download pinned MyGo" go mod download github.com/egoist/mygo
-  [[ $(go list -m -f '{{.Version}}' github.com/egoist/mygo) == v0.10.0 ]]
-  mygo_source=$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)
-  cp -R "$mygo_source" "$hover_work/source"
-  chmod -R u+w "$hover_work/source"
-  git -C "$hover_work/source" init -q
-  git -C "$hover_work/source" apply --whitespace=error-all "$root/third_party/patches/mygo-v0.10.0-file-drag-paths.patch"
-  git -C "$hover_work/source" apply --whitespace=error-all "$root/third_party/patches/mygo-v0.10.0-appkit-file-drag-paths.patch"
-  hover_mod="$hover_work/build.mod"
-  cp "$root/go.mod" "$hover_mod"
-  cp "$root/go.sum" "$hover_work/build.sum"
-  go mod edit "-modfile=$hover_mod" "-replace=github.com/egoist/mygo=$hover_work/source"
-
-  run_cmd "go build darwin arm64" env CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly "-modfile=$hover_mod" -trimpath -ldflags "-s -w -X main.appVersion=${VERSION}" -o "$out_bin" ./cmd/rnparmor
+  # MyGo v1.0.0-beta.4 does not take the v0.10.0 hover-path patches.
+  # A drop still receives the paths MyGo delivers. Hover does not.
+  [[ $(go list -m -f '{{.Version}}' github.com/egoist/mygo) == v1.0.0-beta.4 ]]
+  run_cmd "go build darwin arm64" env CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -ldflags "-s -w -X main.appVersion=${VERSION}" -o "$out_bin" ./cmd/rnparmor
 
   rm -rf "$app_root"
   mkdir -p "$app_macos" "$app_lic"
@@ -377,8 +365,7 @@ package_stage() {
   run_cmd "codesign app" codesign --force --sign - "$app_root"
   run_cmd "codesign verify" codesign --verify --deep --strict "$app_root"
 
-  run_cmd "go test with mac dylib" env RNPARMOR_LIBRNP="$app_macos/librnp.dylib" CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -timeout 20m ./internal/loadlib/ ./internal/rnp/ ./internal/mailpgp/ ./cmd/rnparmor/
-  run_cmd "test AppKit hover paths" env CGO_ENABLED=0 go test -mod=readonly "-modfile=$hover_mod" -count=1 -run '^TestFilePathFromHoverURL$' github.com/egoist/mygo/internal/darwin
+  run_cmd "go test with mac dylib" env RNPARMOR_LIBRNP="$app_macos/librnp.dylib" CGO_ENABLED=0 go test -mod=readonly -count=1 -timeout 20m ./internal/loadlib/ ./internal/rnp/ ./internal/mailpgp/ ./cmd/rnparmor/
 
   local smoke_out
   smoke_out=$("$app_macos/rnparmor" --smoke-test)

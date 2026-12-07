@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -214,11 +216,27 @@ func (s *uiState) syncTextDecrypt() {
 	if s.textDec.ready && s.textDec.inputID == key {
 		return
 	}
+	prev := s.textDec.insp.Class
 	s.invalidateDecrypt(false)
 	s.textDec.inputID = key
 	s.textDec.insp = rnp.Inspect([]byte(s.textDecryptInput))
 	s.textDec.ready = true
 	s.textDec.applyClassDefaults()
+	// Rebuilding on every keystroke drops the caret. The form's structure
+	// follows the class, and the next frame's snapshot covers the rest.
+	if !s.inView && prev != s.textDec.insp.Class {
+		s.bumpUI()
+	}
+}
+
+// studioSnap is the decrypt state the retained form shows. It omits the
+// text being typed so a keystroke does not build the form again.
+func (s *uiState) studioSnap() string {
+	p, f := &s.textDec, &s.fileDec
+	return fmt.Sprintf("%d %s %d %t %t %t %t %t %t %d %s %d %t %t %t %t %t %t %d %d %t %t %t %t",
+		p.insp.Class, p.chosenFP, p.mode, p.mismatch, p.ready, p.picker, p.unlock, p.unlockBad, p.subPick,
+		f.insp.Class, f.chosenFP, f.mode, f.mismatch, f.ready, f.picker, f.unlock, f.unlockBad, f.subPick,
+		s.textOp, s.fileOp, p.unlockPass.blank(), f.unlockPass.blank(), s.textDec.unlockSub, s.fileDec.unlockSub)
 }
 
 func (s *uiState) syncFileDecrypt() {
@@ -413,32 +431,66 @@ func decryptInputHeight(width float32) float32 {
 	return 140
 }
 
-func (s *uiState) viewTextDecrypt(c *ui.Context) {
+func (s *uiState) viewTextDecrypt() {
+	sig := s.bindStr(&s.textDecryptInput)
+	ui.Watch(func() string { return sig.Get() }, func(v, prev string) {
+		if v == prev {
+			return
+		}
+		s.syncTextDecrypt()
+	})
 	s.syncTextDecrypt()
-	s.viewDecryptForm(c, false)
+	s.viewDecryptForm(false)
 }
 
-func (s *uiState) viewFileDecrypt(c *ui.Context) {
+func (s *uiState) viewFileDecrypt() {
 	s.syncFileDecrypt()
+	s.watchDecryptPath(&s.fileSrc)
+	s.watchDecryptPath(&s.fileDst)
 	prevSrc := s.fileSrc
 	prevDst := s.fileDst
-	ui.Field(c, s.tr("label.source"), func() {
-		s.filePathEditors(c, &s.fileSrc, "dlg.browse_source", "", "")
+	ui.Field(s.tr("label.source"), func() {
+		s.filePathEditors(&s.fileSrc, "dlg.browse_source", "", "")
 	})
 	if s.fileSrc != prevSrc {
 		// Typing or pasting applies while this field is built, after the
 		// classification sync above. Retire in this same frame.
 		s.retireFileDecryptPublish()
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.fileDecryptShowsDest() {
-		ui.Field(c, s.tr("label.destination"), func() {
-			s.filePathEditors(c, &s.fileDst, "", "dlg.save_destination", s.fileSrc)
+		ui.Field(s.tr("label.destination"), func() {
+			s.filePathEditors(&s.fileDst, "", "dlg.save_destination", s.fileSrc)
 		})
 	}
 	if s.fileDst != prevDst {
 		s.retireFileDecryptPublish()
 	}
-	s.viewDecryptForm(c, true)
+	s.viewDecryptForm(true)
+}
+
+// watchDecryptPath retires a file publish when the user types or pastes a
+// path. The first apply is the value already on screen: retiring it would
+// drop a publish just by opening the form. A retained view does not run
+// again on a keystroke, so the build-time path check never sees the edit.
+func (s *uiState) watchDecryptPath(p *string) {
+	sig := s.bindStr(p)
+	first := true
+	ui.Watch(func() string { return sig.Get() }, func(v, prev string) {
+		if first {
+			first = false
+			return
+		}
+		if v == prev {
+			return
+		}
+		if *p != v {
+			*p = v
+		}
+		if s.fileOp == studioOpDecrypt && (p == &s.fileSrc || p == &s.fileDst) {
+			s.retireFileDecryptPublish()
+		}
+	})
 }
 
 // retireFileDecryptPublish drops an in-flight file publish and its receipt.
@@ -457,42 +509,45 @@ func (s *uiState) fileDecryptShowsDest() bool {
 	return s.fileDec.insp.Class != rnp.ClassDetached
 }
 
-func (s *uiState) viewDecryptForm(c *ui.Context, file bool) {
+func (s *uiState) viewDecryptForm(file bool) {
 	p := s.decryptPane(file)
 	in := p.insp
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if p.checking || !p.ready {
-		ui.Text(c, s.tr("status.decrypt_checking")).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("status.decrypt_checking")).Style(style.TextColor(style.Palette.TextMuted))
 		return
 	}
 	if strings.TrimSpace(p.readErr) != "" {
-		s.formError(c, s.safeNotice(p.readErr))
+		s.formError(s.safeNotice(p.readErr))
 		return
 	}
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch in.Class {
 	case rnp.ClassEmpty:
-		ui.Text(c, s.tr("note.decrypt_empty")).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("note.decrypt_empty")).Style(style.TextColor(style.Palette.TextMuted))
 		return
 	case rnp.ClassNotPGP:
-		ui.Badge(c, s.tr("badge.not_pgp"))
+		ui.Badge(s.tr("badge.not_pgp"))
 		return
 	case rnp.ClassPending:
-		ui.Text(c, s.tr("note.type_unknown")).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("note.type_unknown")).Style(style.TextColor(style.Palette.TextMuted))
 		return
 	case rnp.ClassOther:
-		ui.Text(c, s.tr(otherKindKey(in.Other))).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr(otherKindKey(in.Other))).Style(style.TextColor(style.Palette.TextMuted))
 		return
 	case rnp.ClassClearSigned, rnp.ClassInlineSigned:
-		s.viewSignedDecrypt(c, file)
+		s.viewSignedDecrypt(file)
 		return
 	case rnp.ClassDetached:
-		s.viewDetachedDecrypt(c, file)
+		s.viewDetachedDecrypt(file)
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if in.Class != rnp.ClassEncrypted {
-		ui.Text(c, s.tr("note.type_unknown")).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("note.type_unknown")).Style(style.TextColor(style.Palette.TextMuted))
 		return
 	}
-	s.viewEncryptedDecrypt(c, file)
+	s.viewEncryptedDecrypt(file)
 }
 
 func otherKindKey(k rnp.OtherKind) string {
@@ -510,39 +565,47 @@ func otherKindKey(k rnp.OtherKind) string {
 	}
 }
 
-func (s *uiState) viewSignedDecrypt(c *ui.Context, file bool) {
+func (s *uiState) viewSignedDecrypt(file bool) {
 	if file {
-		ui.Text(c, s.tr("note.signed_file"))
-		ui.Text(c, s.tr("note.extract_unverified")).Bold()
-		s.formError(c, s.fileFormErr)
-		if rnpPrimaryButton(c, s.tr("btn.goto_verify")).Clicked() {
+		ui.Text(s.tr("note.signed_file"))
+		ui.Text(s.tr("note.extract_unverified")).Style(style.FontWeight(style.Bold))
+		s.formError(s.fileFormErr)
+		// TODO(mygo 1.0): this handler changes s.fileOp, s.fileDetached, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		rnpPrimaryButton(s.tr("btn.goto_verify")).OnClick(func() {
 			s.fileOp = studioOpVerify
 			s.fileDetached = false
 			s.noteFileOpChanged()
-		}
-		can := strings.TrimSpace(s.fileDst) != "" && !s.busy
-		if rnpButton(c, s.tr("btn.extract_original")).Disabled(!can).Clicked() && can {
+			s.bumpUI()
+		})
+		dstSig := s.bindStr(&s.fileDst)
+		rnpButton(s.tr("btn.extract_original")).Disabled(func() bool {
+			return strings.TrimSpace(dstSig.Get()) == "" || s.busy
+		}).OnClick(func() {
+			if strings.TrimSpace(s.fileDst) == "" || s.busy {
+				return
+			}
 			s.submitDecrypt(true, decActExtract)
-		}
+		})
 		return
 	}
-	ui.Text(c, s.tr("note.signed_text"))
-	s.formError(c, s.textFormErr)
-	if rnpPrimaryButton(c, s.tr("btn.verify_text")).Clicked() {
+	ui.Text(s.tr("note.signed_text"))
+	s.formError(s.textFormErr)
+	rnpPrimaryButton(s.tr("btn.verify_text")).OnClick(func() {
 		s.submitDecrypt(false, decActVerify)
-	}
+	})
 }
 
-func (s *uiState) viewDetachedDecrypt(c *ui.Context, file bool) {
-	ui.Text(c, s.tr("note.detached"))
+func (s *uiState) viewDetachedDecrypt(file bool) {
+	ui.Text(s.tr("note.detached"))
 	if file {
-		ui.Text(c, s.tr("note.detached_file")).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("note.detached_file")).Style(style.TextColor(style.Palette.TextMuted))
 	} else {
-		ui.Text(c, s.tr("note.detached_text")).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("note.detached_text")).Style(style.TextColor(style.Palette.TextMuted))
 	}
-	if rnpPrimaryButton(c, s.tr("btn.goto_verify")).Clicked() {
+	rnpPrimaryButton(s.tr("btn.goto_verify")).OnClick(func() {
 		s.routeDetachedVerify(file)
-	}
+		s.bumpUI()
+	})
 }
 
 func (s *uiState) routeDetachedVerify(file bool) {
@@ -562,42 +625,53 @@ func (s *uiState) routeDetachedVerify(file bool) {
 	s.decryptFocus = "verify-original"
 }
 
-func (s *uiState) viewEncryptedDecrypt(c *ui.Context, file bool) {
+func (s *uiState) viewEncryptedDecrypt(file bool) {
 	p := s.decryptPane(file)
 	passwordOnly := p.insp.SKESK > 0 && len(p.insp.NamedKeyIDs) == 0 && len(p.insp.NamedFPs) == 0 && p.insp.Anonymous == 0
-	ui.Text(c, s.tr("label.decrypt_with")).Bold()
+	ui.Text(s.tr("label.decrypt_with")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if passwordOnly {
 		if p.method != decMethodMessage {
 			prev := p.method
 			p.method = decMethodMessage
 			s.noteDecryptMethod(file, prev)
 		}
-		s.viewMessagePass(c, file)
+		s.viewMessagePass(file)
 	} else {
-		prev := p.method
-		ui.RadioGroup(c, func() {
-			ui.Radio(c, &p.method, decMethodPrivate, s.tr("mode.decrypt_private"))
+		last := p.method
+		if !(p.method == decMethodMessage && p.insp.SKESK > 0) && p.method != decMethodPrivate {
+			p.method = decMethodPrivate
+			s.noteDecryptMethod(file, last)
+			last = p.method
+		}
+		method := s.bindInt(&p.method)
+		noteMethod := func() {
+			// OnChange runs before the field watch copies the signal.
+			if got := method.Peek(); p.method != got {
+				p.method = got
+			}
+			s.noteDecryptMethod(file, last)
+			last = p.method
+			s.bumpUI()
+		}
+		ui.RadioGroup(func() {
+			ui.Radio(method, decMethodPrivate, s.tr("mode.decrypt_private")).OnChange(noteMethod)
 			if p.insp.SKESK > 0 {
-				ui.Radio(c, &p.method, decMethodMessage, s.tr("mode.decrypt_message"))
+				ui.Radio(method, decMethodMessage, s.tr("mode.decrypt_message")).OnChange(noteMethod)
 			}
 		}).Label(s.tr("label.decrypt_with"))
-		s.noteDecryptMethod(file, prev)
 		if p.method == decMethodMessage && p.insp.SKESK > 0 {
-			s.viewMessagePass(c, file)
+			s.viewMessagePass(file)
 		} else {
-			if p.method != decMethodPrivate {
-				prev = p.method
-				p.method = decMethodPrivate
-				s.noteDecryptMethod(file, prev)
-			}
-			s.viewPrivateDecrypt(c, file)
+			s.viewPrivateDecrypt(file)
 		}
 	}
-	s.formError(c, map[bool]string{true: s.fileFormErr, false: s.textFormErr}[file])
+	s.formError(map[bool]string{true: s.fileFormErr, false: s.textFormErr}[file])
+	focus := s.bindStr(&s.decryptFocus)
 	if s.busy {
-		if rnpButton(c, s.tr("btn.cancel")).FocusBind(&s.decryptFocus, "decrypt-go").Clicked() {
+		s.armFocus(rnpButton(s.tr("btn.cancel")), focus, "decrypt-go", nil).OnClick(func() {
 			s.cancelDecrypt(file)
-		}
+		})
 		return
 	}
 	label := s.tr("btn.decrypt_text")
@@ -605,12 +679,15 @@ func (s *uiState) viewEncryptedDecrypt(c *ui.Context, file bool) {
 		label = s.tr("btn.decrypt_file")
 	}
 	can := s.decryptCanRun(file)
-	if rnpPrimaryButton(c, label).Disabled(!can).FocusBind(&s.decryptFocus, "decrypt-go").Clicked() && can {
+	s.armFocus(rnpPrimaryButton(label).Disabled(!can), focus, "decrypt-go", nil).OnClick(func() {
+		if !s.decryptCanRun(file) {
+			return
+		}
 		s.submitDecrypt(file, decActDecrypt)
-	}
+	})
 }
 
-func (s *uiState) viewMessagePass(c *ui.Context, file bool) {
+func (s *uiState) viewMessagePass(file bool) {
 	pass := &s.textDecryptPass
 	show := &s.showTextDecPass
 	focus := "text-msg-pass"
@@ -619,20 +696,28 @@ func (s *uiState) viewMessagePass(c *ui.Context, file bool) {
 		show = &s.showFileDecPass
 		focus = "file-msg-pass"
 	}
-	ui.Field(c, s.tr("label.decrypt_message"), func() {
-		s.viewWipePass(c, pass, s.tr("placeholder.decrypt_message"), show, &s.decryptFocus, focus)
+	ui.Field(s.tr("label.decrypt_message"), func() {
+		s.viewWipePass(pass, s.tr("placeholder.decrypt_message"), show, &s.decryptFocus, focus)
 	})
-	ui.Text(c, s.tr("hint.decrypt_message")).FontSize(12).TextColor(c.Theme().TextMuted)
+	ui.Text(s.tr("hint.decrypt_message")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 }
 
-func (s *uiState) viewPrivateDecrypt(c *ui.Context, file bool) {
+func (s *uiState) viewPrivateDecrypt(file bool) {
 	p := s.decryptPane(file)
-	prev := p.mode
-	ui.RadioGroup(c, func() {
-		ui.Radio(c, &p.mode, decModeAuto, s.tr("label.decrypt_auto"))
-		ui.Radio(c, &p.mode, decModeSpecify, s.tr("label.decrypt_specify"))
+	last := p.mode
+	mode := s.bindInt(&p.mode)
+	noteMode := func() {
+		if got := mode.Peek(); p.mode != got {
+			p.mode = got
+		}
+		s.noteDecryptMode(file, last)
+		last = p.mode
+		s.bumpUI()
+	}
+	ui.RadioGroup(func() {
+		ui.Radio(mode, decModeAuto, s.tr("label.decrypt_auto")).OnChange(noteMode)
+		ui.Radio(mode, decModeSpecify, s.tr("label.decrypt_specify")).OnChange(noteMode)
 	}).Label(s.tr("label.decrypt_with"))
-	s.noteDecryptMode(file, prev)
 	matches := s.decryptMatches(p)
 	if p.mode == decModeAuto && len(matches) == 1 && !p.mismatch && p.chosenFP != matches[0].PrimaryFP {
 		if file {
@@ -646,25 +731,27 @@ func (s *uiState) viewPrivateDecrypt(c *ui.Context, file bool) {
 		}
 		p.chosenFP = matches[0].PrimaryFP
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if p.mode == decModeSpecify && knownKeyMismatch(p, matches) {
-		ui.Text(c, s.tr("note.decrypt_mismatch")).TextColor(c.Theme().Danger)
-		s.viewDecryptKeyButton(c, file, matches)
-		s.viewDecryptKeyLine(c, file, matches)
+		ui.Text(s.tr("note.decrypt_mismatch")).Style(style.TextColor(style.Palette.Danger))
+		s.viewDecryptKeyButton(file, matches)
+		s.viewDecryptKeyLine(file, matches)
 		return
 	}
 	// A wrong key shows the reselect action before the full fingerprint,
 	// so a narrow pane does not hide the retry under the wrapped print.
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if p.mismatch {
-		ui.Text(c, s.tr("note.decrypt_mismatch")).TextColor(c.Theme().Danger)
-		s.viewDecryptKeyButton(c, file, matches)
-		s.viewDecryptKeyLine(c, file, matches)
+		ui.Text(s.tr("note.decrypt_mismatch")).Style(style.TextColor(style.Palette.Danger))
+		s.viewDecryptKeyButton(file, matches)
+		s.viewDecryptKeyLine(file, matches)
 		return
 	}
-	s.viewDecryptKeyLine(c, file, matches)
-	s.viewDecryptKeyButton(c, file, matches)
+	s.viewDecryptKeyLine(file, matches)
+	s.viewDecryptKeyButton(file, matches)
 }
 
-func (s *uiState) viewDecryptKeyButton(c *ui.Context, file bool, matches []rnp.DecryptGroup) {
+func (s *uiState) viewDecryptKeyButton(file bool, matches []rnp.DecryptGroup) {
 	p := s.decryptPane(file)
 	keyLabel := s.tr("btn.choose_key")
 	manual := p.mode == decModeSpecify || len(matches) == 0
@@ -675,40 +762,44 @@ func (s *uiState) viewDecryptKeyButton(c *ui.Context, file bool, matches []rnp.D
 	if p.chosenFP != "" {
 		keyLabel = s.tr("btn.change_key")
 	}
-	if rnpButton(c, keyLabel).FocusBind(&s.decryptFocus, "key-trigger").Clicked() {
+	// TODO(mygo 1.0): this handler changes p.picker, p.pickerAll, p.pickerSel, p.pickerQ, s.decryptFocus, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	s.armFocus(rnpButton(keyLabel), s.bindStr(&s.decryptFocus), "key-trigger", nil).OnClick(func() {
 		p.picker = true
 		p.pickerAll = manual
 		p.pickerSel = p.chosenFP
 		p.pickerQ = ""
 		s.decryptFocus = "picker-filter"
-	}
+		s.bumpUI()
+	})
 }
 
-func (s *uiState) viewDecryptKeyLine(c *ui.Context, file bool, matches []rnp.DecryptGroup) {
+func (s *uiState) viewDecryptKeyLine(file bool, matches []rnp.DecryptGroup) {
 	p := s.decryptPane(file)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if p.chosenFP == "" {
 		if p.mode == decModeAuto && len(matches) > 1 {
-			ui.Text(c, s.trf("note.decrypt_match_count", len(matches))).TextColor(c.Theme().TextMuted)
+			ui.Text(s.trf("note.decrypt_match_count", len(matches))).Style(style.TextColor(style.Palette.TextMuted))
 			return
 		}
 		anonOnly := p.insp.Anonymous > 0 && len(p.insp.NamedKeyIDs) == 0 && len(p.insp.NamedFPs) == 0
 		if anonOnly && len(matches) == 0 {
-			ui.Text(c, s.tr("note.decrypt_hidden")).TextColor(c.Theme().TextMuted)
+			ui.Text(s.tr("note.decrypt_hidden")).Style(style.TextColor(style.Palette.TextMuted))
 			return
 		}
 		if len(matches) == 0 {
-			ui.Text(c, s.tr("note.decrypt_nomatch")).TextColor(c.Theme().TextMuted)
+			ui.Text(s.tr("note.decrypt_nomatch")).Style(style.TextColor(style.Palette.TextMuted))
 			return
 		}
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if g, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); ok {
 		if strings.TrimSpace(g.Name) != "" {
-			ui.Text(c, g.Name)
+			ui.Text(g.Name)
 		}
-		ui.Text(c, g.PrimaryFP).Selectable()
+		ui.Text(g.PrimaryFP).Selectable()
 		for _, m := range g.Members {
 			if m.Revoked {
-				ui.Badge(c, s.tr("badge.revoked"))
+				ui.Badge(s.tr("badge.revoked"))
 				break
 			}
 		}
@@ -762,68 +853,86 @@ func groupIn(groups []rnp.DecryptGroup, fp string) bool {
 	return ok
 }
 
-func (s *uiState) viewDecryptDialogs(c *ui.Context) {
+func (s *uiState) viewDecryptDialogs() {
 	if s.tab == 1 && s.textOp == studioOpDecrypt {
-		s.viewDecryptPicker(c, false)
-		s.viewDecryptSubkeys(c, false)
-		s.viewDecryptUnlock(c, false)
+		s.viewDecryptPicker(false)
+		s.viewDecryptSubkeys(false)
+		s.viewDecryptUnlock(false)
 	}
 	if s.tab == 2 && s.fileOp == studioOpDecrypt {
-		s.viewDecryptPicker(c, true)
-		s.viewDecryptSubkeys(c, true)
-		s.viewDecryptUnlock(c, true)
+		s.viewDecryptPicker(true)
+		s.viewDecryptSubkeys(true)
+		s.viewDecryptUnlock(true)
 	}
 }
 
-func (s *uiState) viewDecryptPicker(c *ui.Context, file bool) {
+func (s *uiState) viewDecryptPicker(file bool) {
+	c := ui.Current()
 	p := s.decryptPane(file)
 	if !p.picker {
 		return
 	}
-	open := true
-	was := true
-	width, _ := c.Size()
-	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(520).MaxWidth(width - 48).Gap(8).Children(func() {
+	open := ui.NewSignal(true)
+	ui.Watch(func() bool { return open.Get() }, func(v, prev bool) {
+		if !prev || v {
+			return
+		}
+		p.picker = false
+		p.pickerSel = ""
+		if s.decryptFocus == "picker-filter" {
+			s.decryptFocus = "key-trigger"
+		}
+		s.bumpUI()
+	})
+	ui.Dialog(open, func(ui.Element) {
+		ui.Column().Style(style.Width(520), style.Dynamic(func() style.Attr {
+			return style.MaxWidth(c.Size().Get().Width - 48)
+		}), style.Gap(8)).Children(func() {
 			title := "dlg.choose_key"
 			hint := "dlg.choose_key_hint"
 			if !p.pickerAll {
 				title = "dlg.choose_match"
 				hint = "dlg.choose_match_hint"
 			}
-			ui.Text(c, s.tr(title)).FontSize(18).Bold()
-			ui.Text(c, s.tr(hint)).TextColor(c.Theme().TextMuted)
-			ui.SearchField(c, &p.pickerQ).Placeholder(s.tr("placeholder.key_filter")).FocusBind(&s.decryptFocus, "picker-filter")
+			ui.Text(s.tr(title)).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			ui.Text(s.tr(hint)).Style(style.TextColor(style.Palette.TextMuted))
+			q := s.bindStr(&p.pickerQ)
+			field := ui.SearchField(q).Placeholder(s.tr("placeholder.key_filter"))
+			s.armFocus(field.Element, s.bindStr(&s.decryptFocus), "picker-filter", nil)
 			list := s.decryptGroups()
 			if !p.pickerAll {
 				list = s.decryptMatches(p)
 			}
-			ui.Scroll(c).Height(220).Children(func() {
-				ui.RadioGroup(c, func() {
-					for _, g := range list {
-						label := g.PrimaryFP
-						if strings.TrimSpace(g.Name) != "" {
-							label = g.Name + " " + g.PrimaryFP
+			sel := bindField(s, &p.pickerSel)
+			ui.DynamicOn(func() string { return q.Get() }, func(string) {
+				ui.ScrollView().Style(style.Height(220)).Children(func() {
+					ui.RadioGroup(func() {
+						query := q.Peek()
+						for _, g := range list {
+							label := g.PrimaryFP
+							if strings.TrimSpace(g.Name) != "" {
+								label = g.Name + " " + g.PrimaryFP
+							}
+							if !decryptQueryHit(query, label) {
+								continue
+							}
+							ui.Radio(sel, g.PrimaryFP, label)
 						}
-						if !decryptQueryHit(p.pickerQ, label) {
-							continue
-						}
-						ui.Radio(c, &p.pickerSel, g.PrimaryFP, label)
-					}
-				}).Label(s.tr(title))
+					}).Label(s.tr(title))
+				})
 			})
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpButton(c, s.tr("btn.cancel")).Clicked() {
-					open = false
-				}
-				ok := pickerChoiceVisible(p.pickerSel, p.pickerQ, list)
-				if rnpPrimaryButton(c, s.tr("btn.confirm")).Disabled(!ok).Clicked() && ok {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				rnpButton(s.tr("btn.cancel")).OnClick(func() { open.Set(false) })
+				rnpPrimaryButton(s.tr("btn.confirm")).Disabled(func() bool {
+					return !pickerChoiceVisible(sel.Get(), q.Get(), list)
+				}).OnClick(func() {
+					if !pickerChoiceVisible(p.pickerSel, p.pickerQ, list) {
+						return
+					}
 					p.chosenFP = p.pickerSel
 					p.mode = decModeSpecify
-					if !p.pickerAll {
-						if groupIn(s.decryptMatches(p), p.chosenFP) {
-							p.mode = decModeAuto
-						}
+					if !p.pickerAll && groupIn(s.decryptMatches(p), p.chosenFP) {
+						p.mode = decModeAuto
 					}
 					p.mismatch = false
 					p.result = decryptResult{}
@@ -838,19 +947,12 @@ func (s *uiState) viewDecryptPicker(c *ui.Context, file bool) {
 					}
 					s.bumpDecrypt(p)
 					p.unlock = false
-					open = false
 					s.decryptFocus = "key-trigger"
-				}
+					open.Set(false)
+				})
 			})
 		})
 	})
-	if was && !open {
-		p.picker = false
-		p.pickerSel = ""
-		if s.decryptFocus == "picker-filter" {
-			s.decryptFocus = "key-trigger"
-		}
-	}
 }
 
 func decryptQueryHit(q, text string) bool {
@@ -890,46 +992,67 @@ func subkeyChoiceVisible(sel, q string, fps []string) bool {
 	return false
 }
 
-func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
+func (s *uiState) viewDecryptSubkeys(file bool) {
+	c := ui.Current()
 	p := s.decryptPane(file)
 	if !p.subPick {
 		return
 	}
-	open := true
-	was := true
-	width, _ := c.Size()
-	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(520).MaxWidth(width - 48).Gap(8).Children(func() {
-			ui.Text(c, s.tr("btn.choose_subkey")).FontSize(18).Bold()
-			ui.Text(c, s.tr("note.subkey_candidates")).TextColor(c.Theme().TextMuted)
+	open := ui.NewSignal(true)
+	ui.Watch(func() bool { return open.Get() }, func(v, prev bool) {
+		if !prev || v || !p.subPick {
+			return
+		}
+		p.subPick = false
+		p.subSel = ""
+		p.subQ = ""
+		p.subHold = false
+		s.decryptFocus = "key-trigger"
+		s.bumpUI()
+	})
+	ui.Dialog(open, func(ui.Element) {
+		ui.Column().Style(style.Width(520), style.Dynamic(func() style.Attr {
+			return style.MaxWidth(c.Size().Get().Width - 48)
+		}), style.Gap(8)).Children(func() {
+			ui.Text(s.tr("btn.choose_subkey")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			ui.Text(s.tr("note.subkey_candidates")).Style(style.TextColor(style.Palette.TextMuted))
 			// A search field clears itself on the first Escape and only then
 			// lets the dialog close. This chooser uses a plain field so one
 			// Escape closes it, with or without a filter, and focus returns
 			// to the key button. Other filters stay search fields.
-			ui.TextInput(c, &p.subQ).Placeholder(s.tr("placeholder.key_filter")).FocusBind(&s.decryptFocus, "sub-filter")
-			ui.Text(c, s.tr("label.needs_passphrase")).TextColor(c.Theme().TextMuted)
-			ui.Scroll(c).Height(220).Children(func() {
-				ui.RadioGroup(c, func() {
-					for _, fp := range p.subFPs {
-						if !decryptQueryHit(p.subQ, fp) {
-							continue
-						}
-						label := fp
-						if g, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); ok {
-							if m, ok := g.MemberByFP(fp); ok && m.Revoked {
-								label = s.tr("badge.revoked") + " " + fp
+			q := s.bindStr(&p.subQ)
+			field := ui.TextInput(q).Placeholder(s.tr("placeholder.key_filter"))
+			s.armFocus(field.Element, s.bindStr(&s.decryptFocus), "sub-filter", nil)
+			ui.Text(s.tr("label.needs_passphrase")).Style(style.TextColor(style.Palette.TextMuted))
+			sel := bindField(s, &p.subSel)
+			ui.DynamicOn(func() string { return q.Get() }, func(string) {
+				ui.ScrollView().Style(style.Height(220)).Children(func() {
+					ui.RadioGroup(func() {
+						query := q.Peek()
+						for _, fp := range p.subFPs {
+							if !decryptQueryHit(query, fp) {
+								continue
 							}
+							label := fp
+							if g, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); ok {
+								if m, ok := g.MemberByFP(fp); ok && m.Revoked {
+									label = s.tr("badge.revoked") + " " + fp
+								}
+							}
+							choice := fp
+							ui.Radio(sel, choice, label)
 						}
-						ui.Radio(c, &p.subSel, fp, label)
-					}
-				}).Label(s.tr("btn.choose_subkey"))
+					}).Label(s.tr("btn.choose_subkey"))
+				})
 			})
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpButton(c, s.tr("btn.cancel")).Clicked() {
-					open = false
-				}
-				ok := subkeyChoiceVisible(p.subSel, p.subQ, p.subFPs)
-				if rnpPrimaryButton(c, s.tr("btn.unlock_subkey")).Disabled(!ok).Clicked() && ok {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				rnpButton(s.tr("btn.cancel")).OnClick(func() { open.Set(false) })
+				rnpPrimaryButton(s.tr("btn.unlock_subkey")).Disabled(func() bool {
+					return !subkeyChoiceVisible(sel.Get(), q.Get(), p.subFPs)
+				}).OnClick(func() {
+					if !subkeyChoiceVisible(p.subSel, p.subQ, p.subFPs) {
+						return
+					}
 					p.unlockFP = p.subSel
 					p.unlockSub = true
 					p.unlock = true
@@ -937,58 +1060,26 @@ func (s *uiState) viewDecryptSubkeys(c *ui.Context, file bool) {
 					p.unlockPass.clear()
 					p.subHold = true
 					p.subPick = false
-					open = false
 					s.decryptFocus = "unlock-pass"
-				}
+					open.Set(false)
+					s.bumpUI()
+				})
 			})
 		})
 	})
-	if was && !open && p.subPick {
-		p.subPick = false
-		p.subSel = ""
-		p.subQ = ""
-		p.subHold = false
-		s.decryptFocus = "key-trigger"
-	}
 }
 
-func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
+func (s *uiState) viewDecryptUnlock(file bool) {
+	c := ui.Current()
 	p := s.decryptPane(file)
 	if !p.unlock {
 		return
 	}
-	open := true
-	width, _ := c.Size()
-	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(480).MaxWidth(width - 48).Gap(8).Children(func() {
-			ui.Text(c, s.tr("title.unlock_key")).FontSize(18).Bold()
-			if g, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); ok && g.Name != "" {
-				ui.Text(c, g.Name)
-			}
-			ui.Text(c, p.unlockFP).Selectable()
-			if p.unlockSub {
-				ui.Text(c, s.tr("label.unlock_sub")).TextColor(c.Theme().TextMuted)
-			}
-			ui.Field(c, s.tr("label.decrypt_key_pass"), func() {
-				s.viewWipePass(c, &p.unlockPass, s.tr("placeholder.unlock_pass"), &s.showDecryptUnlock, &s.decryptFocus, "unlock-pass")
-			})
-			if p.unlockBad {
-				ui.Text(c, s.tr("err.unlock_pass")).TextColor(c.Theme().Danger)
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpButton(c, s.tr("btn.cancel")).Clicked() {
-					open = false
-				}
-				ok := !p.unlockPass.blank()
-				if rnpPrimaryButton(c, s.tr("btn.ok")).Disabled(!ok).Clicked() && ok {
-					p.unlockOK = true
-					open = false
-					s.submitDecrypt(file, decActDecrypt)
-				}
-			})
-		})
-	})
-	if !open {
+	open := ui.NewSignal(true)
+	ui.Watch(func() bool { return open.Get() }, func(v, prev bool) {
+		if !prev || v {
+			return
+		}
 		accepted := p.unlockOK
 		p.unlockOK = false
 		if !accepted {
@@ -999,11 +1090,49 @@ func (s *uiState) viewDecryptUnlock(c *ui.Context, file bool) {
 				p.subSel = ""
 				p.subQ = ""
 				s.decryptFocus = "sub-filter"
+				s.bumpUI()
 				return
 			}
 			s.cancelDecrypt(file)
 		}
-	}
+		s.bumpUI()
+	})
+	ui.Dialog(open, func(ui.Element) {
+		ui.Column().Style(style.Width(480), style.Dynamic(func() style.Attr {
+			return style.MaxWidth(c.Size().Get().Width - 48)
+		}), style.Gap(8)).Children(func() {
+			ui.Text(s.tr("title.unlock_key")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			if g, ok := rnp.GroupByFP(s.decryptGroups(), p.chosenFP); ok && g.Name != "" {
+				ui.Text(g.Name)
+			}
+			ui.Text(p.unlockFP).Selectable()
+			if p.unlockSub {
+				ui.Text(s.tr("label.unlock_sub")).Style(style.TextColor(style.Palette.TextMuted))
+			}
+			ui.Field(s.tr("label.decrypt_key_pass"), func() {
+				s.viewWipePass(&p.unlockPass, s.tr("placeholder.unlock_pass"), &s.showDecryptUnlock, &s.decryptFocus, "unlock-pass")
+			})
+			if p.unlockBad {
+				ui.Text(s.tr("err.unlock_pass")).Style(style.TextColor(style.Palette.Danger))
+			}
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				rnpButton(s.tr("btn.cancel")).OnClick(func() { open.Set(false) })
+				rnpPrimaryButton(s.tr("btn.ok")).Disabled(func() bool {
+					if s.passRev != nil {
+						_ = s.passRev.Get()
+					}
+					return p.unlockPass.blank()
+				}).OnClick(func() {
+					if p.unlockPass.blank() {
+						return
+					}
+					p.unlockOK = true
+					open.Set(false)
+					s.submitDecrypt(file, decActDecrypt)
+				})
+			})
+		})
+	})
 }
 
 func (s *uiState) cancelDecrypt(file bool) {
@@ -1685,58 +1814,65 @@ func runVerifyJob(ctx context.Context, job decryptJob) decryptDone {
 	return decryptDone{plain: plain, verify: vr, sigs: 1, extract: true}
 }
 
-func (s *uiState) viewDecryptTextResult(c *ui.Context) {
+func (s *uiState) viewDecryptTextResult() {
 	p := &s.textDec
 	title := "label.decrypt_result"
 	if p.insp.Class == rnp.ClassClearSigned || p.insp.Class == rnp.ClassInlineSigned || p.result.extract && p.result.kind == "" {
 		title = "label.extracted"
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if p.result.kind == "key" {
-		s.viewKeyResult(c, p.result)
+		s.viewKeyResult(p.result)
 	} else if p.result.kind == "pass" {
-		ui.Text(c, s.tr("note.decrypt_pass_result"))
+		ui.Text(s.tr("note.decrypt_pass_result"))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if p.result.hasVer && p.result.report != "" {
-		ui.Text(c, p.result.report).Selectable()
+		ui.Text(p.result.report).Selectable()
 	}
-	ui.Text(c, s.tr(title)).Bold()
-	s.copyClearRow(c, &s.textOutput, "btn.copy_result", nil)
-	ui.TextArea(c, &s.textOutput).Grow(1).MinHeight(160).Placeholder(s.tr("placeholder.result_output"))
+	ui.Text(s.tr(title)).Style(style.FontWeight(style.Bold))
+	s.copyClearRow(&s.textOutput, "btn.copy_result", nil)
+	// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep s.textOutput in a *ui.Signal and pass it
+	ui.TextArea(s.bindStr(&s.textOutput)).Placeholder(s.tr("placeholder.result_output")).Style(style.Grow(1), style.MinHeight(160))
 }
 
-func (s *uiState) viewKeyResult(c *ui.Context, res decryptResult) {
+func (s *uiState) viewKeyResult(res decryptResult) {
 	if res.name != "" {
-		ui.Text(c, res.name)
+		ui.Text(res.name)
 	}
 	if res.primary != "" {
-		ui.Text(c, res.primary).Selectable()
+		ui.Text(res.primary).Selectable()
 	}
 	if res.hasSub && res.sub != "" {
-		ui.Text(c, s.tr("label.decrypt_sub"))
-		ui.Text(c, res.sub).Selectable()
+		ui.Text(s.tr("label.decrypt_sub"))
+		ui.Text(res.sub).Selectable()
 	}
 }
 
-func (s *uiState) viewDecryptFileResult(c *ui.Context) {
+func (s *uiState) viewDecryptFileResult() {
 	s.mu.Lock()
 	canceled := s.fileDec.canceled
 	committed := s.fileDec.committed
 	result := s.fileDec.result
 	s.mu.Unlock()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if canceled && !committed {
-		ui.Text(c, s.tr("status.decrypt_canceled"))
+		ui.Text(s.tr("status.decrypt_canceled"))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if result.extract {
-		ui.Text(c, s.tr("note.extract_unverified")).Bold()
+		ui.Text(s.tr("note.extract_unverified")).Style(style.FontWeight(style.Bold))
 	} else if result.kind == "key" {
-		s.viewKeyResult(c, result)
+		s.viewKeyResult(result)
 	} else if result.kind == "pass" {
-		ui.Text(c, s.tr("note.decrypt_pass_result"))
+		ui.Text(s.tr("note.decrypt_pass_result"))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !result.extract && result.hasVer && result.report != "" {
-		ui.Text(c, result.report).Selectable()
+		ui.Text(result.report).Selectable()
 	}
-	ui.Text(c, s.tr("label.decrypt_result")).Bold()
-	s.copyClearRow(c, &s.fileOutput, "btn.copy_result", nil)
-	ui.TextArea(c, &s.fileOutput).Grow(1).MinHeight(160).Placeholder(s.tr("placeholder.result_output"))
+	ui.Text(s.tr("label.decrypt_result")).Style(style.FontWeight(style.Bold))
+	s.copyClearRow(&s.fileOutput, "btn.copy_result", nil)
+	// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep s.fileOutput in a *ui.Signal and pass it
+	ui.TextArea(s.bindStr(&s.fileOutput)).Placeholder(s.tr("placeholder.result_output")).Style(style.Grow(1), style.MinHeight(160))
 }

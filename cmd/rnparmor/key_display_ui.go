@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/r404r/RnpArmor/internal/rnp"
 )
@@ -26,8 +27,9 @@ func (s *uiState) keyAlgorithmText(key rnp.KeySummary) string {
 
 // sizeKeyAlgorithmColumn keeps the ordinary table compact and wraps longer
 // labels in their own cell. The row height also follows manual column resizing.
-func (s *uiState) sizeKeyAlgorithmColumn(c *ui.Context, rows []keyTableRow) ui.TableColumn {
+func (s *uiState) sizeKeyAlgorithmColumn(rows []keyTableRow) ui.TableColumn {
 	// Keep the full short-ID row in the default 1120 DIP split.
+	c := ui.Current()
 	const maxDefaultWidth = 140
 	col := ui.TableColumn{Title: s.tr("col.algorithm"), ID: "alg", Width: 110, MinWidth: 96, Sortable: true}
 	inset := 2 * c.Theme().Space(2.5)
@@ -38,13 +40,13 @@ func (s *uiState) sizeKeyAlgorithmColumn(c *ui.Context, rows []keyTableRow) ui.T
 			continue
 		}
 		labels[label] = true
-		textWidth, _ := c.MeasureText(0, ui.Span{Text: label})
+		textWidth := ui.ShapeText(label, style.Attr{}, 0).Width
 		col.Width = max(col.Width, min(textWidth+inset+2, maxDefaultWidth))
 	}
 
 	lineWidth := max(1, keyColumnDIP(col, s.keyTable.Columns.Widths)-inset)
 	for label := range labels {
-		_, height := c.MeasureText(lineWidth, ui.Span{Text: label})
+		height := ui.ShapeText(label, style.Attr{}, lineWidth).Height
 		s.keyTable.RowHeight = max(s.keyTable.RowHeight, float32(math.Ceil(float64(height)))+4)
 	}
 	return col

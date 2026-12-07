@@ -83,7 +83,7 @@ func TestKeyAlgorithmWrapPreservesDefaultSplit(t *testing.T) {
 			}
 			typeHead := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type"))
 			table := requireKeyScrollBounds(t, tt, ui.RoleTable, "")
-			tt.Scroll(table.X+100, table.Y+70, 1000, 0)
+			tt.Scroll(ui.Point{X: table.X + 100, Y: table.Y + 70}, 1000, 0)
 			if after := requireKeyScrollBounds(t, tt, ui.RoleColumnHeader, s.tr("col.type")); after != typeHead {
 				t.Fatalf("default split has extra horizontal scroll: %+v → %+v", typeHead, after)
 			}

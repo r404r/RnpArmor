@@ -1,12 +1,12 @@
 package main
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/mailpgp"
@@ -53,98 +53,105 @@ func (s *uiState) pickMailPath(directory bool, apply func(string)) {
 	}()
 }
 
-func (s *uiState) viewMailWorkbench(c *ui.Context) {
+func (s *uiState) viewMailWorkbench() {
+	c := ui.Current()
 	m := &s.mail
-	ui.Scroll(c).Grow(1).MinHeight(0).Clip().TrackScroll(&m.scroll).Children(func() {
-		ui.Column(c).Gap(12).Padding(4, 4, 8, 4).Children(func() {
-			rnpCard(c).Padding(14).Gap(9).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, s.mailText("heading")).FontSize(20).Bold().Grow(1)
+	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).TrackScroll(ensureScroll(&m.scroll)).Children(func() {
+		ui.Column().Style(style.Gap(12), style.Padding(4, 4, 8, 4), style.NoShrink(true), style.Width(style.Fill), style.MinWidth(0)).Children(func() {
+			rnpCard().Style(style.Padding(14), style.Gap(9)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(s.mailText("heading")).Style(style.FontSize(20), style.FontWeight(style.Bold), style.Grow(1))
 					if m.job == nil && m.save == nil && !m.picking && !m.warnOpen &&
-						(m.req.Path != "" || m.problem != "") &&
-						rnpButton(c, s.mailText("clear")).Clicked() {
-						s.resetMail()
+						(m.req.Path != "" || m.problem != "") {
+						rnpButton(s.mailText("clear")).OnClick(func() { s.resetMail() })
 					}
 				})
-				width, _ := c.Size()
-				if width >= 800 && m.processor != nil {
-					ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Children(func() { s.viewMailInput(c) })
-						ui.Column(c).WidthPercent(42).Gap(4).Children(func() { s.viewMailDefault(c) })
-					})
-				} else {
-					s.viewMailInput(c)
-					if m.processor != nil {
-						s.viewMailDefault(c)
+				ui.Dynamic(func() {
+					width := c.Size().Get().Width
+					if width >= 800 && m.processor != nil {
+						ui.Row().Style(style.Gap(14), style.Align(style.Center)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() { s.viewMailInput() })
+							ui.Column().Style(style.Width(style.Percent(42)), style.Gap(4)).Children(func() { s.viewMailDefault() })
+						})
+						return
 					}
-				}
-				s.viewMailProgress(c)
+					s.viewMailInput()
+					if m.processor != nil {
+						s.viewMailDefault()
+					}
+				})
+				s.viewMailProgress()
 			})
 			if m.job == nil && (m.problem != "" || m.resultReady) {
-				s.viewMailResult(c)
+				s.viewMailResult()
 			}
 			if m.attachments != nil && len(m.attachments.items) > 0 {
-				s.viewMailAttachments(c)
+				s.viewMailAttachments()
 			}
 		})
 	})
 }
 
-func (s *uiState) viewMailInput(c *ui.Context) {
+func (s *uiState) viewMailInput() {
 	m := &s.mail
-	t := c.Theme()
+
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if m.processor == nil {
-		ui.Text(c, s.mailText("unavailable")).TextColor(t.TextMuted)
+		ui.Text(s.mailText("unavailable")).Style(style.TextColor(style.Palette.TextMuted))
 		return
 	}
 	busy := m.job != nil || m.picking || m.save != nil || m.warnOpen
-	zone := ui.ButtonBase(c).FillWidth().Padding(14).Gap(3).Radius(8).
-		Background(t.SurfaceHover).Border(1, t.Border).Disabled(busy)
+	zone := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(14), style.Gap(3), style.Radius(8), style.Background(style.Palette.
+		SurfaceHover), style.BorderWidth(1), style.BorderColor(style.Palette.
+		Border)).Disabled(busy)
 	title, hint := s.mailText("choose"), s.mailText("drop_hint")
 	if m.req.Path != "" {
 		hint = filepath.Base(m.req.Path)
 	}
+	// MyGo 1.0 drag-over reports no paths, so the hover cannot say ready
+	// versus invalid. Drop still receives the paths and imports them.
+	over := ui.NewSignal(false)
 	if !busy {
-		zone.Cursor(ui.CursorPointer)
-		if zone.Hovered() || zone.Focused() {
-			zone.Border(1, t.Accent)
-		}
-		if zone.FileDragOver() {
-			title, hint = s.mailText("drop_unknown"), s.mailText("formats")
-			border := t.Accent
-			var paths []string
-			var known bool
-			if hover, ok := any(zone).(interface{ FileDragPaths() ([]string, bool) }); ok {
-				paths, known = hover.FileDragPaths()
-			}
-			if !known && m.platform != nil {
-				paths, known = m.platform.HoverFiles(zone)
-			}
-			if known {
-				if validMailSelection(paths) {
-					title = s.mailText("drop_ready")
-				} else {
-					title, border = s.mailText("drop_invalid"), t.Danger
+		zone.Style(
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.BorderWidth(1), style.BorderColor(style.Palette.Accent)),
+			style.Focused(style.BorderWidth(1), style.BorderColor(style.Palette.Accent)),
+			style.Dynamic(func() style.Attr {
+				if !over.Get() {
+					return style.Attr{}
 				}
+				return style.Of(style.BorderWidth(2), style.BorderColor(style.Palette.Accent))
+			}),
+		)
+		zone.OnFileDragOver(func(v bool) { over.Set(v) })
+		zone.OnFileDrop(func(paths []string) {
+			if len(paths) > 0 {
+				s.openMail(paths)
 			}
-			zone.Border(2, border)
-		}
-		if paths := zone.DroppedFiles(); len(paths) > 0 {
-			s.openMail(paths)
-		}
-		if zone.Clicked() {
+		})
+		zone.OnClick(func() {
 			s.pickMailPath(false, func(path string) { s.openMail([]string{path}) })
-		}
+		})
 	}
 	zone.Label(title).Children(func() {
-		ui.Column(c).Gap(3).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).Bold()
-			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
+		ui.Column().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
+			ui.Text(func() string {
+				if over.Get() {
+					return s.mailText("drop_unknown")
+				}
+				return title
+			}).Style(style.FontWeight(style.Bold))
+			ui.Text(func() string {
+				if over.Get() {
+					return s.mailText("formats")
+				}
+				return hint
+			}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		})
 	})
 }
 
-func (s *uiState) viewMailDefault(c *ui.Context) {
+func (s *uiState) viewMailDefault() {
 	labels := []string{s.mailText("auto")}
 	values := []string{""}
 	current := labels[0]
@@ -170,37 +177,45 @@ func (s *uiState) viewMailDefault(c *ui.Context) {
 		current = s.mailText("default_unavailable")
 		labels, values = append(labels, current), append(values, s.mailDefaultFP)
 	}
-	ui.Field(c, s.mailText("default_key"), func() {
-		if ui.Select(c, &current, labels).Grow(1).Changed() {
-			for i, label := range labels {
-				if label == current {
+	picked := ui.NewSignal(current)
+	ui.Field(s.mailText("default_key"), func() {
+		ui.Select(picked, labels).Style(style.Grow(1)).OnChange(func() {
+			label := picked.Peek()
+			for i, item := range labels {
+				if item == label {
 					s.mailDefaultFP = values[i]
 					s.savePreferences()
 					break
 				}
 			}
-		}
+		})
 	})
-	ui.Text(c, s.mailText("default_hint")).FontSize(12).TextColor(c.Theme().TextMuted)
+	ui.Text(s.mailText("default_hint")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 }
 
-func (s *uiState) viewMailProgress(c *ui.Context) {
+func (s *uiState) viewMailProgress() {
+	c := ui.Current()
 	m := &s.mail
 	if m.job == nil {
 		return
 	}
-	c.After(250 * time.Millisecond)
+	stop := c.After(250*time.Millisecond, func() {
+		if s.mail.job != nil {
+			s.bumpUI()
+		}
+	})
+	ui.OnCleanup(stop)
 	p := m.job.currentProgress()
 	stage := s.mailText("stage." + string(p.Stage))
 	if strings.HasPrefix(stage, "mail.") {
 		stage = s.mailText("stage.parse")
 	}
 	elapsed := m.job.elapsed().Truncate(time.Second)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, fmt.Sprintf(s.mailText("progress"), stage, elapsed/time.Second)).Grow(1)
-		if rnpButton(c, s.tr("btn.cancel")).Clicked() {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Textf(s.mailText("progress"), stage, elapsed/time.Second).Style(style.Grow(1))
+		rnpButton(s.tr("btn.cancel")).OnClick(func() {
 			s.resetMail()
-		}
+		})
 	})
 	if m.job == nil || m.prompt != nil || elapsed < time.Second {
 		return
@@ -209,7 +224,7 @@ func (s *uiState) viewMailProgress(c *ui.Context) {
 	if p.Total > 0 {
 		value = float64(max(0, min(p.Done, p.Total))) / float64(p.Total)
 	}
-	ui.Progress(c, value).FillWidth().Label(stage)
+	ui.ProgressBar(value).Style(style.Width(style.Fill)).Label(stage)
 }
 
 func mailKeyLabel(uid, fp string) string {
@@ -231,106 +246,130 @@ func mailRecipientLabel(key mailpgp.Key) string {
 	return key.PacketID + " / " + key.PrimaryKeyID
 }
 
-func (s *uiState) viewMailBody(c *ui.Context) {
+func (s *uiState) viewMailBody() {
 	m := &s.mail
-	t := c.Theme()
-	ui.Text(c, s.mailText("body")).FontSize(16).Bold()
+
+	ui.Text(s.mailText("body")).Style(style.FontSize(16), style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if mailSignatureWarning(m.result) {
-		ui.Column(c).FillWidth().Padding(8).Border(2, t.Warning).Radius(6).Children(func() {
-			ui.Text(c, "⚠ "+s.mailText("body_warning")).Bold().TextColor(t.Text)
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8), style.BorderWidth(2), style.BorderColor(style.Palette.Warning), style.Radius(6)).Children(func() {
+			ui.Text("⚠ "+s.mailText("body_warning")).Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.Text))
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if m.body.htmlError {
-		ui.Text(c, s.mailText("html_error")).TextColor(t.Danger)
+		ui.Text(s.mailText("html_error")).Style(style.TextColor(style.Palette.Danger))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(m.body.plain) > 0 && len(m.body.formatted) > 0 {
-		if ui.Segmented(c, &m.bodyMode, s.mailText("plain_text"), s.mailText("safe_html")).Changed() {
+		// TODO(mygo 1.0): ui.Segmented takes a signal in 1.0, not a pointer: keep m.bodyMode in a *ui.Signal and pass it
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		ui.Segmented(s.bindInt(&m.bodyMode), s.mailText("plain_text"), s.mailText("safe_html")).OnChange(func() {
 			m.bodyPage = 0
-		}
+			s.bumpUI()
+		})
 	} else if m.bodyMode == 1 {
-		ui.Text(c, s.mailText("safe_html")).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(s.mailText("safe_html")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	}
 	pages := len(m.body.plain)
 	if m.bodyMode == 1 {
 		pages = len(m.body.formatted)
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if pages == 0 {
-		ui.Text(c, s.mailText("empty_body")).TextColor(t.TextMuted)
+		ui.Text(s.mailText("empty_body")).Style(style.TextColor(style.Palette.TextMuted))
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if pages > 1 {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			disabled := m.bodyPage == 0
-			if rnpButton(c, s.mailText("previous")).Disabled(disabled).Clicked() && !disabled {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			rnpButton(s.mailText("previous")).Disabled(m.bodyPage == 0).OnClick(func() {
+				if m.bodyPage == 0 {
+					return
+				}
 				m.bodyPage--
-			}
-			ui.Text(c, fmt.Sprintf(s.mailText("page"), m.bodyPage+1, pages))
-			disabled = m.bodyPage == pages-1
-			if rnpButton(c, s.mailText("next")).Disabled(disabled).Clicked() && !disabled {
+				s.bumpUI()
+			})
+			ui.Textf(s.mailText("page"), m.bodyPage+1, pages)
+			rnpButton(s.mailText("next")).Disabled(m.bodyPage == pages-1).OnClick(func() {
+				if m.bodyPage >= pages-1 {
+					return
+				}
 				m.bodyPage++
-			}
+				s.bumpUI()
+			})
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if m.bodyMode == 0 {
-		ui.Text(c, string(m.body.plain[m.bodyPage])).FillWidth().Selectable()
+		ui.Text(string(m.body.plain[m.bodyPage])).Style(style.Width(style.Fill)).Selectable()
 		return
 	}
 	bodyPage := m.body.formatted[m.bodyPage]
 	spans := make([]ui.Span, 0, len(bodyPage))
 	for _, run := range bodyPage {
-		span := ui.Span{Text: string(run.text), Italic: run.italic}
+		look := style.Italic(run.italic)
 		if run.bold || run.heading {
-			span.Weight = 700
+			look = style.Of(look, style.FontWeight(style.Bold))
 		}
 		if run.heading {
-			span.Size = 18
+			look = style.Of(look, style.FontSize(18))
 		}
+		span := ui.Span{Text: string(run.text), Style: look}
 		spans = append(spans, span)
 	}
-	ui.RichText(c, spans...).FillWidth().Selectable()
+	ui.Spans(spans).Style(style.Width(style.Fill)).Selectable()
 }
 
-func (s *uiState) viewMailDialogs(c *ui.Context) {
+func (s *uiState) viewMailDialogs() {
+	c := ui.Current()
 	m := &s.mail
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if prompt := m.prompt; prompt != nil {
-		open := true
-		width, _ := c.Size()
-		ui.Modal(c, &open, func() {
-			ui.Column(c).Width(500).MaxWidth(width - 80).Gap(10).Children(func() {
-				ui.Text(c, s.mailText("pass_title")).FontSize(18).Bold()
-				ui.Text(c, mailKeyLabel(prompt.key.UserID, mailKeyFingerprint(prompt.key))).Selectable()
-				ui.Field(c, s.mailText("pass_title"), func() {
-					s.viewMailPassphraseField(c, prompt)
+		open := ui.NewSignal(true)
+		ui.Watch(func() bool { return open.Get() }, func(v, prev bool) {
+			if prev && !v && s.mail.prompt == prompt {
+				s.resetMail()
+			}
+		})
+		ui.Dialog(open, func(ui.Element) {
+			ui.Column().Style(style.Width(500), style.Dynamic(func() style.Attr {
+				return style.MaxWidth(c.Size().Get().Width - 80)
+			}), style.Gap(10)).Children(func() {
+				ui.Text(s.mailText("pass_title")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+				ui.Text(mailKeyLabel(prompt.key.UserID, mailKeyFingerprint(prompt.key))).Selectable()
+				ui.Field(s.mailText("pass_title"), func() {
+					s.viewMailPassphraseField(prompt)
 				})
-				ui.Row(c).Gap(8).Children(func() {
-					if rnpButton(c, s.tr("btn.cancel")).Clicked() {
-						open = false
-					}
-					if rnpPrimaryButton(c, s.mailText("unlock")).Clicked() {
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					rnpButton(s.tr("btn.cancel")).OnClick(func() { open.Set(false) })
+					rnpPrimaryButton(s.mailText("unlock")).OnClick(func() {
 						s.submitMailPassphrase(prompt)
-					}
+					})
 				})
 			})
 		})
-		if !open && m.prompt == prompt {
-			s.resetMail()
-		}
 		return
 	}
 	if m.warnOpen {
-		answer := ui.AlertDialog(c, &m.warnOpen, s.mailText("plaintext"), s.mailText("plaintext_warning"),
-			s.tr("btn.cancel"), s.mailText("continue"))
-		if answer == 1 {
-			m.warnAccepted = true
-			after := m.afterWarning
-			m.afterWarning = nil
-			if after != nil {
-				after()
+		open := s.bindBool(&m.warnOpen)
+		ui.Watch(func() bool { return open.Get() }, func(v, prev bool) {
+			if prev && !v && !s.mail.warnAccepted {
+				s.mail.afterWarning = nil
 			}
-		} else if !m.warnOpen {
-			m.afterWarning = nil
-		}
+		})
+		ui.AlertDialog(open, s.mailText("plaintext"), s.mailText("plaintext_warning"),
+			ui.AlertButton{Label: s.tr("btn.cancel"), OnClick: func() { m.afterWarning = nil }},
+			ui.AlertButton{Label: s.mailText("continue"), OnClick: func() {
+				m.warnAccepted = true
+				after := m.afterWarning
+				m.afterWarning = nil
+				if after != nil {
+					after()
+				}
+			}},
+		)
 		return
 	}
-	s.viewMailKeyDialog(c)
+	s.viewMailKeyDialog()
 }

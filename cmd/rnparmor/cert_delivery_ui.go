@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -71,47 +72,51 @@ func boundCertExportOK(currentWS, boundWS, boundFP string, ready, canExport bool
 	return sameWorkspace(currentWS, boundWS)
 }
 
-func (s *uiState) viewCertifyDone(c *ui.Context) {
+func (s *uiState) viewCertifyDone() {
 	d := s.certDelivery
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d.rereadFailed {
-		ui.Text(c, s.tr("hint.cert_saved_reread"))
+		ui.Text(s.tr("hint.cert_saved_reread"))
 	} else {
-		ui.Text(c, s.tr("hint.cert_saved"))
+		ui.Text(s.tr("hint.cert_saved"))
 		if d.exportUnavailable {
-			ui.Text(c, s.tr("hint.cert_saved_no_export"))
+			ui.Text(s.tr("hint.cert_saved_no_export"))
 		}
 	}
-	ui.Text(c, s.tr("title.cert_saved")).Bold()
-	ui.Row(c).Gap(16).Children(func() {
-		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Text(c, s.tr("label.cert_signer_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-			s.viewFingerprintBlock(c, d.signerFP)
+	ui.Text(s.tr("title.cert_saved")).Style(style.FontWeight(style.Bold))
+	ui.Row().Style(style.Gap(16)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+			ui.Text(s.tr("label.cert_signer_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			s.viewFingerprintBlock(d.signerFP)
 		})
-		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Text(c, s.tr("label.cert_target_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-			s.viewFingerprintBlock(c, d.targetFP)
+		ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+			ui.Text(s.tr("label.cert_target_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			s.viewFingerprintBlock(d.targetFP)
 		})
 	})
-	ui.Text(c, s.tr("label.cert_selected_uids")).Bold()
+	ui.Text(s.tr("label.cert_selected_uids")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(d.uids) == 0 {
-		ui.Text(c, "—")
+		ui.Text("—")
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, uid := range d.uids {
-		ui.Text(c, s.certUIDLabel(uid, d.uids))
+		ui.Text(s.certUIDLabel(uid, d.uids))
 	}
-	ui.Text(c, s.tr("hint.cert_export_whole")).FontSize(12).TextColor(c.Theme().TextMuted)
+	ui.Text(s.tr("hint.cert_export_whole")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.certExportNote != "" {
-		ui.Text(c, s.certExportNote).FontSize(12)
+		ui.Text(s.certExportNote).Style(style.FontSize(12))
 	}
-	ui.Row(c).Gap(8).Wrap().Children(func() {
+	ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 		if d.canExport {
-			if rnpPrimaryButton(c, s.tr("btn.export_certified")).Clicked() {
+			rnpPrimaryButton(s.tr("btn.export_certified")).OnClick(func() {
 				s.exportCertifiedPublic()
-			}
+			})
 		}
-		if rnpButton(c, s.tr("btn.close")).Clicked() {
+		rnpButton(s.tr("btn.close")).OnClick(func() {
 			s.closeCertifyWindow()
-		}
+		})
 	})
 }
 
@@ -179,6 +184,7 @@ func (s *uiState) reportCertExportErr(err error) {
 
 func (s *uiState) invalidateCert() {
 	if s.certWin != nil && !s.certWin.IsDestroyed() {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		s.certWin.Invalidate()
 	}
 }
@@ -401,42 +407,46 @@ func (s *uiState) submitMergeCerts() {
 	s.run("action.merge_certs", s.mergeIncomingCerts)
 }
 
-func (s *uiState) viewMergeCerts(c *ui.Context) {
+func (s *uiState) viewMergeCerts() {
 	p := s.certPreview
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Children(func() {
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).Padding(16).Gap(8).Children(func() {
-					ui.Text(c, s.tr("title.merge_certs")).FontSize(18).Bold()
-					ui.Text(c, s.tr("hint.cert_file_scope")).FontSize(12).TextColor(c.Theme().TextMuted)
-					ui.Text(c, s.tr("hint.cert_no_server")).FontSize(12).TextColor(c.Theme().TextMuted)
-					ui.Text(c, s.tr("label.cert_target_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-					s.viewFingerprintBlock(c, p.TargetFingerprint)
-					ui.Text(c, s.tr("label.cert_new")).Bold()
-					s.viewIncomingCerts(c, p.NewCerts)
-					ui.Text(c, s.tr("label.cert_changes")).Bold()
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Padding(16), style.Gap(8)).Children(func() {
+					ui.Text(s.tr("title.merge_certs")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+					ui.Text(s.tr("hint.cert_file_scope")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					ui.Text(s.tr("hint.cert_no_server")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					ui.Text(s.tr("label.cert_target_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					s.viewFingerprintBlock(p.TargetFingerprint)
+					ui.Text(s.tr("label.cert_new")).Style(style.FontWeight(style.Bold))
+					s.viewIncomingCerts(p.NewCerts)
+					ui.Text(s.tr("label.cert_changes")).Style(style.FontWeight(style.Bold))
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if len(p.Changes) == 0 {
-						ui.Text(c, s.tr("label.cert_no_changes")).FontSize(12).TextColor(c.Theme().TextMuted)
+						ui.Text(s.tr("label.cert_no_changes")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 					}
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, ch := range p.Changes {
-						ui.Text(c, s.certChangeLine(ch))
+						ui.Text(s.certChangeLine(ch))
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if s.certMerging {
-						ui.Text(c, s.tr("hint.cert_merging")).FontSize(12)
+						ui.Text(s.tr("hint.cert_merging")).Style(style.FontSize(12))
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if s.certMergeErr != "" {
-						ui.Text(c, s.certMergeErr).TextColor(c.Theme().Danger)
+						ui.Text(s.certMergeErr).Style(style.TextColor(style.Palette.Danger))
 					}
-					ui.Row(c).Gap(8).Wrap().Children(func() {
+					ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 						if s.mergeConfirmVisible() {
-							if rnpPrimaryButton(c, s.tr("btn.merge_certs_confirm")).Clicked() {
+							rnpPrimaryButton(s.tr("btn.merge_certs_confirm")).OnClick(func() {
 								s.submitMergeCerts()
-							}
+							})
 						}
 						if !s.certMerging {
-							if rnpButton(c, s.tr("btn.cancel")).Clicked() {
+							rnpButton(s.tr("btn.cancel")).OnClick(func() {
 								s.closeMergeWindow()
-							}
+							})
 						}
 					})
 				})
@@ -458,28 +468,28 @@ func (s *uiState) mergeConfirmVisible() bool {
 	return sameWorkspace(s.workspace, s.certPreview.Dir) && s.wsGen == s.certBoundGen
 }
 
-func (s *uiState) viewIncomingCerts(c *ui.Context, certs []rnp.IncomingCert) {
+func (s *uiState) viewIncomingCerts(certs []rnp.IncomingCert) {
 	for _, group := range rnp.GroupIncomingCerts(certs) {
-		ui.Text(c, s.certUIDLabel(group.UserID, userIDsOf(certs))).Bold()
+		ui.Text(s.certUIDLabel(group.UserID, userIDsOf(certs))).Style(style.FontWeight(style.Bold))
 		for _, cert := range group.Certs {
 			kind := s.tr(certLevelLabelKey(cert.Level))
 			if cert.Kind == rnp.CertSigRevocation {
 				kind = s.tr("cert.kind.revocation")
 			}
-			ui.Textf(c, "%s · %s", kind, formatKeyDate(uint64(cert.CreatedUnix), s.tr("label.never")))
+			ui.Textf("%s · %s", kind, formatKeyDate(uint64(cert.CreatedUnix), s.tr("label.never")))
 			switch {
 			case cert.Check == rnp.CertCheckVerified && !cert.SignerMissing && cert.VerifiedFingerprint != "":
-				ui.Text(c, s.tr("label.cert_verified_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-				s.viewFingerprintBlock(c, cert.VerifiedFingerprint)
+				ui.Text(s.tr("label.cert_verified_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				s.viewFingerprintBlock(cert.VerifiedFingerprint)
 			case cert.Check == rnp.CertCheckInvalid:
-				ui.Text(c, s.tr("cert.check.invalid")).FontSize(12).TextColor(c.Theme().TextMuted)
+				ui.Text(s.tr("cert.check.invalid")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 				if cert.SignerPacket != "" {
-					s.viewFingerprintBlock(c, cert.SignerPacket)
+					s.viewFingerprintBlock(cert.SignerPacket)
 				}
 			default:
-				ui.Text(c, s.tr("cert.check.unchecked")).FontSize(12).TextColor(c.Theme().TextMuted)
+				ui.Text(s.tr("cert.check.unchecked")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 				if cert.SignerPacket != "" {
-					s.viewFingerprintBlock(c, cert.SignerPacket)
+					s.viewFingerprintBlock(cert.SignerPacket)
 				}
 			}
 		}

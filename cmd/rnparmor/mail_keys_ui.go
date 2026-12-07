@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/mailpgp"
@@ -14,26 +15,33 @@ import (
 // viewMailKeyActions offers the current layer's public keys and a file import.
 // Both stay inside the missing-key status. Address, key id, and file name
 // stay clues until the user confirms a write.
-func (s *uiState) viewMailKeyActions(c *ui.Context) {
+func (s *uiState) viewMailKeyActions() {
 	m := &s.mail
-	disabled := m.keyBusy || m.job != nil || m.picking
-	inner := mailKeyControlWidth(c)
-	ui.Column(c).Width(inner).Gap(8).Children(func() {
-		view := rnpWrapButton(c, s.mailText("view_attached_keys"), false).Width(inner).Disabled(disabled)
-		if view.Clicked() && !disabled {
-			s.requestMailKeys("mail", "")
-		}
-		importFile := rnpWrapButton(c, s.mailText("import_key_file"), false).Width(inner).Disabled(disabled)
-		if importFile.Clicked() && !disabled {
-			s.pickMailKeyFile()
-		}
+	ui.Dynamic(func() {
+		disabled := m.keyBusy || m.job != nil || m.picking
+		inner := mailKeyControlWidth()
+		ui.Column().Style(style.Width(inner), style.Gap(8)).Children(func() {
+			rnpWrapButton(s.mailText("view_attached_keys"), false).Style(style.Width(inner)).Disabled(disabled).OnClick(func() {
+				if m.keyBusy || m.job != nil || m.picking {
+					return
+				}
+				s.requestMailKeys("mail", "")
+			})
+			rnpWrapButton(s.mailText("import_key_file"), false).Style(style.Width(inner)).Disabled(disabled).OnClick(func() {
+				if m.keyBusy || m.job != nil || m.picking {
+					return
+				}
+				s.pickMailKeyFile()
+			})
+		})
 	})
 }
 
 // mailKeyControlWidth is a definite width so a wrapping label stays inside a
 // narrow window. A percentage of an auto-sized card collapses to nothing.
-func mailKeyControlWidth(c *ui.Context) float32 {
-	width, _ := c.Size()
+func mailKeyControlWidth() float32 {
+	c := ui.Current()
+	width := c.Size().Get().Width
 	inner := width - 128
 	if inner > 440 {
 		inner = 440
@@ -44,102 +52,119 @@ func mailKeyControlWidth(c *ui.Context) float32 {
 	return inner
 }
 
-func (s *uiState) viewMailKeyDialog(c *ui.Context) {
+func (s *uiState) viewMailKeyDialog() {
 	m := &s.mail
 	hold := m.keyHold
 	if hold == nil || !s.mailKeyPageActive() {
 		return
 	}
-	open := true
-	width, height := c.Size()
+	open := ui.NewSignal(true)
+	ui.Watch(func() bool { return open.Get() }, func(v, prev bool) {
+		if prev && !v && s.mail.keyHold != nil {
+			s.cancelMailKeys()
+		}
+	})
 	// MyGo's modal takes ten spacing units for its outer margins and ten
 	// more for padding. Measure wrapping at the actual content width.
-	insets := c.Theme().Space(20)
-	contentWidth := max(1, min(520, width-insets))
-	ui.Modal(c, &open, func() {
-		usable := usableKeyIndexes(hold.preview)
-		ui.Column(c).Width(contentWidth).MaxHeight(max(1, height-insets)).Gap(8).Children(func() {
-			ui.Text(c, s.mailText("key_preview_title")).FontSize(18).Bold().FillWidth().MinWidth(0).Shrink(0)
-			ui.Scroll(c).Width(contentWidth).MinHeight(0).Clip().Focusable().
-				Label(s.mailText("key_preview_title")).TrackScroll(&hold.scroll).Children(func() {
-				// The scrollbar is painted over the viewport. Reserve room for it.
-				ui.Column(c).Width(max(1, contentWidth-12)).Gap(12).Children(func() {
-					ui.Text(c, s.mailText("key_hint_not_trust")).FillWidth().MinWidth(0)
-					for i, candidate := range hold.preview.Candidates {
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							s.viewMailKeyCandidate(c, candidate)
-							if len(usable) > 1 && keyIndexUsable(usable, i) {
-								label := s.mailText("key_select")
-								if hold.pickedSet && hold.picked == i {
-									label = s.mailText("key_selected")
+	// Size is content DIPs and changes with zoom, so read it inside Dynamic.
+	ui.Dialog(open, func(ui.Element) {
+		ui.Dynamic(func() {
+			here := ui.Current()
+			insets := here.Theme().Space(20)
+			sz := here.Size().Get()
+			contentWidth := max(float32(1), min(float32(520), sz.Width-insets))
+			contentHeight := max(float32(1), sz.Height-insets)
+			usable := usableKeyIndexes(hold.preview)
+			ui.Column().Style(style.Width(contentWidth), style.MaxHeight(contentHeight), style.Gap(8)).Children(func() {
+				ui.Text(s.mailText("key_preview_title")).Style(style.FontSize(18), style.FontWeight(style.Bold), style.Width(style.Fill), style.MinWidth(0), style.NoShrink(true))
+				ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Focusable().
+					Label(s.mailText("key_preview_title")).TrackScroll(ensureScroll(&hold.scroll)).Children(func() {
+					// The scrollbar is painted over the viewport. Reserve room for it.
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(0, 12, 0, 0), style.Gap(12), style.NoShrink(true)).Children(func() {
+						ui.Text(s.mailText("key_hint_not_trust")).Style(style.Width(style.Fill), style.MinWidth(0))
+						// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+						for i, candidate := range hold.preview.Candidates {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+								s.viewMailKeyCandidate(candidate)
+								if len(usable) > 1 && keyIndexUsable(usable, i) {
+									label := s.mailText("key_select")
+									if hold.pickedSet && hold.picked == i {
+										label = s.mailText("key_selected")
+									}
+									// TODO(mygo 1.0): this handler changes hold.picked, hold.pickedSet, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+									picked := i
+									rnpWrapButton(label, false).Style(style.Width(style.Fill)).OnClick(func() {
+										hold.picked = picked
+										hold.pickedSet = true
+										s.bumpUI()
+									})
 								}
-								if rnpWrapButton(c, label, false).FillWidth().Clicked() {
-									hold.picked = i
-									hold.pickedSet = true
-								}
-							}
-						})
-					}
-					for _, trial := range hold.preview.Trials {
-						ui.Column(c).FillWidth().Gap(6).Children(func() { s.viewMailKeyTrial(c, trial) })
-					}
+							})
+						}
+						// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+						for _, trial := range hold.preview.Trials {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() { s.viewMailKeyTrial(trial) })
+						}
+					})
 				})
-			})
-			_, picked := s.mailKeyPick(hold)
-			can := s.mailKeyCurrent() && picked && !m.keyBusy
-			ui.Column(c).Width(contentWidth).Gap(8).Shrink(0).Children(func() {
-				if rnpWrapButton(c, s.tr("btn.cancel"), false).FillWidth().Clicked() {
-					open = false
-				}
-				if rnpWrapButton(c, s.mailText("key_confirm"), true).FillWidth().Disabled(!can).Clicked() && can {
-					s.confirmMailKeys()
-					open = false
-				}
+				_, picked := s.mailKeyPick(hold)
+				can := s.mailKeyCurrent() && picked && !m.keyBusy
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.NoShrink(true)).Children(func() {
+					// TODO(mygo 1.0): this handler changes open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					rnpWrapButton(s.tr("btn.cancel"), false).Style(style.Width(style.Fill)).OnClick(func() {
+						open.Set(false)
+					})
+					rnpWrapButton(s.mailText("key_confirm"), true).Style(style.Width(style.Fill)).Disabled(!can).OnClick(func() {
+						if m.keyBusy || !s.mailKeyCurrent() {
+							return
+						}
+						s.confirmMailKeys()
+						open.Set(false)
+					})
+				})
 			})
 		})
 	})
-	if !open && m.keyHold != nil {
-		s.cancelMailKeys()
-	}
 }
 
-func (s *uiState) viewMailKeyCandidate(c *ui.Context, cand mailpgp.KeyCandidate) {
+func (s *uiState) viewMailKeyCandidate(cand mailpgp.KeyCandidate) {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if label := s.mailKeySource(cand.Source); label != "" {
-		ui.Text(c, label).Bold().FillWidth().MinWidth(0)
+		ui.Text(label).Style(style.FontWeight(style.Bold), style.Width(style.Fill), style.MinWidth(0))
 	}
 	for _, clue := range cand.Clues {
 		if clue.Text == "" {
 			continue
 		}
-		ui.Text(c, s.mailText("key_clue")+": "+clue.Text).FillWidth().MinWidth(0).Selectable()
+		ui.Text(s.mailText("key_clue")+": "+clue.Text).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
 	}
 	for _, uid := range cand.UIDs {
 		if uid == "" {
 			continue
 		}
-		ui.Text(c, s.mailText("key_uid")+": "+uid).FillWidth().MinWidth(0).Selectable()
+		ui.Text(s.mailText("key_uid")+": "+uid).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
 	}
-	s.viewMailKeyFingerprint(c, "key_primary", cand.PrimaryFingerprint)
+	s.viewMailKeyFingerprint("key_primary", cand.PrimaryFingerprint)
 	for _, sub := range cand.Subkeys {
-		s.viewMailKeyFingerprint(c, "key_subkey", sub)
+		s.viewMailKeyFingerprint("key_subkey", sub)
 	}
 }
 
-func (s *uiState) viewMailKeyFingerprint(c *ui.Context, label, fp string) {
+func (s *uiState) viewMailKeyFingerprint(label, fp string) {
 	grouped := groupFingerprint(fp)
 	if grouped == "" {
 		return
 	}
-	ui.Text(c, s.mailText(label)).Bold().FillWidth().MinWidth(0)
-	ui.Text(c, grouped).FillWidth().MinWidth(0).Selectable()
+	ui.Text(s.mailText(label)).Style(style.FontWeight(style.Bold), style.Width(style.Fill), style.MinWidth(0))
+	ui.Text(grouped).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
 }
 
-func (s *uiState) viewMailKeyTrial(c *ui.Context, trial mailpgp.SigTrial) {
-	ui.Text(c, s.mailText(mailTrialTextKey(trial.Outcome))).FillWidth().MinWidth(0)
-	s.viewMailKeyFingerprint(c, "key_signing", trial.SigningFingerprint)
-	s.viewMailKeyFingerprint(c, "key_primary", trial.PrimaryFingerprint)
+func (s *uiState) viewMailKeyTrial(trial mailpgp.SigTrial) {
+	ui.Text(s.mailText(mailTrialTextKey(trial.Outcome))).Style(style.Width(style.Fill), style.MinWidth(0))
+	s.viewMailKeyFingerprint("key_signing", trial.SigningFingerprint)
+	s.viewMailKeyFingerprint("key_primary", trial.PrimaryFingerprint)
 	if trial.PacketID != "" {
-		ui.Text(c, s.mailText("key_packet_id")+": "+trial.PacketID).FillWidth().MinWidth(0).Selectable()
+		ui.Text(s.mailText("key_packet_id")+": "+trial.PacketID).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
 	}
 }
 

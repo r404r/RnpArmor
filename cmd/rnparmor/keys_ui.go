@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -58,19 +59,21 @@ func (s *uiState) keyToolbarActions() []keyToolbarAction {
 
 func keyToolbarMenu(m *ui.Menu, actions []keyToolbarAction) {
 	for _, action := range actions {
-		if m.Item(action.label).Chosen() {
-			action.run()
-		}
+		action := action
+		m.Item(action.label).OnClick(action.run)
 	}
 }
 
-func (s *uiState) buildKeyToolbar(c *ui.Context, row ui.Element, actions []keyToolbarAction, compact, measure bool) {
+func (s *uiState) buildKeyToolbar(row ui.Element, actions []keyToolbarAction, compact, measure bool) {
 	row.Children(func() {
-		if rnpPrimaryButton(c, s.tr("btn.new_key")).Clicked() && !measure {
-			s.openNewKeyWindow()
+		newKey := rnpDensePad(rnpPrimaryButton(s.tr("btn.new_key")))
+		if measure {
+			newKey.Disabled(true)
+		} else {
+			newKey.OnClick(s.openNewKeyWindow)
 		}
 		if compact {
-			s.menuBarButton(c, s.tr("btn.more_key_actions"), func(m *ui.Menu) {
+			s.menuBarButton(s.tr("btn.more_key_actions"), func(m *ui.Menu) {
 				if !measure {
 					keyToolbarMenu(m, actions)
 				}
@@ -78,108 +81,152 @@ func (s *uiState) buildKeyToolbar(c *ui.Context, row ui.Element, actions []keyTo
 			return
 		}
 		for _, action := range actions {
-			if rnpButton(c, action.label).Clicked() && !measure {
-				action.run()
+			action := action
+			btn := rnpDensePad(rnpButton(action.label))
+			if measure {
+				btn.Disabled(true)
+			} else {
+				btn.OnClick(action.run)
 			}
 		}
 	})
 }
 
-func (s *uiState) viewKeys(c *ui.Context) keysLayout {
-	t := c.Theme()
+func (s *uiState) viewKeys() keysLayout {
+	c := ui.Current()
 	s.ensureKeyTable()
 	var layout keysLayout
-	workspace := ui.Column(c).Gap(8).Grow(1).MinHeight(0)
-	if _, height := c.Size(); height*c.Zoom() < float32(s.keyWindowMinHeight) {
-		// A small screen or an extreme text size can still exceed the
-		// available space. Keep the Keys controls out of the status bar.
-		workspace.Clip()
+	workspace := ui.Column().Style(style.Gap(8), style.Grow(1), style.MinHeight(0))
+	// A small screen or an extreme text size can still exceed the
+	// available space. Keep the Keys controls out of the status bar.
+	workspace.Style(style.Dynamic(func() style.Attr {
+		if c.Size().Get().Height*c.Zoom() < float32(s.keyWindowMinHeight) {
+			return style.Overflow(style.Clip)
+		}
+		return style.Attr{}
+	}))
+	idSig := s.bindInt(&s.keyIDMode)
+	searchSig := s.bindStr(&s.keySearch)
+	filterSig := s.bindInt(&s.keyFilter)
+	foldSig := s.ensureFoldSignal()
+	s.ensureKeySortSignal()
+	// Search and the id control stay outside this key so typing does not
+	// remount them. The split itself stays too, so its drag position and
+	// the layout measurement keep the same elements. The scope filter is
+	// in the key so a change refreshes the list without rebuilding the
+	// segmented control, which would drop its keyboard focus. A disclosure
+	// toggle is in the key so the list drops a collapsed child's selection.
+	listKey := func() string {
+		order := ui.SortOrder{}
+		if s.keySortSig != nil {
+			order = s.keySortSig.Get()
+		}
+		return fmt.Sprintf("%d\x00%s\x00%s\x00%t\x00%d\x00%d", idSig.Get(), searchSig.Get(), order.Column, order.Descending, filterSig.Get(), foldSig.Get())
 	}
 	workspace.Children(func() {
-		ui.Column(c).Gap(8).Shrink(0).Children(func() {
+		ui.Column().Style(style.Gap(8), style.NoShrink(true)).Children(func() {
 			actions := s.keyToolbarActions()
-			row := func() ui.Element { return ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center) }
+			row := func() ui.Element { return ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)) }
 			measure := func() ui.Element {
-				return row().Absolute().Top(0).Left(0).Right(0).Invisible()
+				return row().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Invisible(true))
 			}
 			layout.toolbar = row()
-			s.buildKeyToolbar(c, layout.toolbar, actions, s.keyToolbarCompact, false)
+			s.buildKeyToolbar(layout.toolbar, actions, s.keyToolbarCompact, false)
 			// Both measurements use this frame's width and font. Neither
 			// can affect layout, take focus, or run a command.
 			layout.fullToolbar, layout.compactToolbar = measure(), measure()
-			s.buildKeyToolbar(c, layout.fullToolbar, actions, false, true)
-			s.buildKeyToolbar(c, layout.compactToolbar, actions, true, true)
-			s.workspaceChooser(c)
+			s.buildKeyToolbar(layout.fullToolbar, actions, false, true)
+			s.buildKeyToolbar(layout.compactToolbar, actions, true, true)
+			s.workspaceChooser()
 		})
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Shrink(0).Children(func() {
-			s.viewKeyScope(c)
-			ui.Segmented(c, &s.keyIDMode, s.tr("seg.id16"), s.tr("seg.fp40"))
-			ui.SearchField(c, &s.keySearch).Placeholder(s.tr("placeholder.search")).Grow(1).MinWidth(225)
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			s.viewKeyScope()
+			ui.Segmented(idSig, s.tr("seg.id16"), s.tr("seg.fp40"))
+			ui.SearchField(searchSig).Placeholder(s.tr("placeholder.search")).Style(style.Grow(1), style.MinWidth(225))
 		})
 
-		primaries := filterPrimaryKeys(s.keys, s.keyFilter, s.keySearch)
-		if s.keyTable.Sort != nil {
-			sortKeyRows(primaries, *s.keyTable.Sort, s.keyIDMode)
-		}
-		collapsed := s.effectiveKeyFolds(primaries)
-		rows := buildKeyTableRows(primaries, collapsed)
-		s.bindKeyTable(rows, collapsed)
-		if c.Preferences().TextScale > 1.25 {
-			// At larger text sizes, keep a line of the active font inside the
-			// table's fixed-height rows, including CJK glyphs and the outline.
-			_, line := c.MeasureText(0, ui.Span{Text: s.tr("badge.secret")})
-			s.keyTable.RowHeight = max(s.keyTable.RowHeight, float32(math.Ceil(float64(line)))+4)
-		}
-		detailIdx := -1
-		for i := range primaries {
-			if s.selected != "" && primaries[i].Fingerprint == s.selected {
-				detailIdx = i
-				break
-			}
-		}
-		titleKey, idWidth := idColumnSpec(s.keyIDMode)
-		statusWidth := float32(78)
-		if s.keyIDMode == keyIDModeShort {
-			statusWidth = 86 // Room for the bold status and selection edge.
-		}
-		typeWidth := float32(120) + max(0, c.Preferences().TextScale-1)*64
-		cols := []ui.TableColumn{
-			{Title: s.tr("col.type"), ID: "type", Width: typeWidth, MinWidth: 100, Sortable: true},
-			{Title: s.tr("col.name"), ID: "name", Width: 170, MinWidth: 120, Sortable: true},
-			{Title: s.tr(titleKey), ID: "id", Width: idWidth, MinWidth: 120, Sortable: true},
-			s.sizeKeyAlgorithmColumn(c, rows),
-			{Title: s.tr("col.status"), ID: "status", Width: statusWidth, MinWidth: 68, Sortable: true},
-		}
-		layout.pane = ui.SplitPercent(c, &s.keySplitPct, func() {
-			rnpCard(c).Fill().Padding(keyListPanePadding).Children(func() {
-				if len(rows) == 0 {
-					key := "empty.keys"
-					if strings.TrimSpace(s.keySearch) != "" || s.keyFilter != keyFilterAll {
-						key = "empty.search"
+		layout.pane = ui.SplitPercent(s.bindF32(&s.keySplitPct), func() {
+			rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(keyListPanePadding)).Children(func() {
+				ui.DynamicOn(listKey, func(string) {
+					primaries, rows, collapsed, cols := s.keyTablePage(c, idSig.Peek(), searchSig.Peek())
+					if len(rows) == 0 {
+						key := "empty.keys"
+						if strings.TrimSpace(searchSig.Peek()) != "" || s.keyFilter != keyFilterAll {
+							key = "empty.search"
+						}
+						ui.Text(s.tr(key)).Style(style.TextColor(style.Palette.TextMuted), style.Padding(8, 0, 8, 0))
+						return
 					}
-					ui.Text(c, s.tr(key)).TextColor(t.TextMuted).Padding(8, 0, 8, 0)
-					return
-				}
-				s.viewKeyTable(c, cols, rows, collapsed)
+					_ = primaries
+					s.viewKeyTable(cols, rows, collapsed)
+				})
 			})
 		}, func() {
-			rnpCard(c).Fill().Children(func() {
-				s.viewKeyDetail(c, primaries, detailIdx)
+			rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.DynamicOn(func() string {
+					id := ""
+					if s.keyRowSig != nil {
+						id = s.keyRowSig.Get()
+					}
+					return listKey() + "\x00" + id
+				}, func(string) {
+					primaries, _, _, _ := s.keyTablePage(c, idSig.Peek(), searchSig.Peek())
+					detailIdx := -1
+					for i := range primaries {
+						if s.selected != "" && primaries[i].Fingerprint == s.selected {
+							detailIdx = i
+							break
+						}
+					}
+					s.viewKeyDetail(primaries, detailIdx)
+				})
 			})
-		}).Grow(1).MinHeight(0)
+		}).Style(style.Grow(1), style.MinHeight(0))
 	})
 	return layout
 }
 
-func (s *uiState) updateKeysLayout(c *ui.Context, shell ui.Element, layout keysLayout, statusBar ui.Element, bottomPadding float32) {
-	keys := s.tab == 0
+// keyTablePage filters, sorts and measures the keys table for one search.
+func (s *uiState) keyTablePage(c *ui.Context, idMode int, query string) ([]rnp.KeySummary, []keyTableRow, map[string]bool, []ui.TableColumn) {
+	s.ensureKeyTable()
+	primaries := filterPrimaryKeys(s.keys, s.keyFilter, query)
+	if s.keyTable.Sort != nil {
+		sortKeyRows(primaries, *s.keyTable.Sort, idMode)
+	}
+	collapsed := s.effectiveKeyFolds(primaries)
+	rows := buildKeyTableRows(primaries, collapsed)
+	s.bindKeyTable(rows, collapsed)
+	if c.Preferences().TextScale > 1.25 {
+		line := ui.ShapeText(s.tr("badge.secret"), style.Attr{}, 0).Height
+		s.keyTable.RowHeight = max(s.keyTable.RowHeight, float32(math.Ceil(float64(line)))+4)
+	}
+	titleKey, idWidth := idColumnSpec(idMode)
+	statusWidth := float32(78)
+	if idMode == keyIDModeShort {
+		statusWidth = 86
+	}
+	typeWidth := float32(120) + max(0, c.Preferences().TextScale-1)*64
+	cols := []ui.TableColumn{
+		{Title: s.tr("col.type"), ID: "type", Width: typeWidth, MinWidth: 100, Sortable: true},
+		{Title: s.tr("col.name"), ID: "name", Width: 170, MinWidth: 120, Sortable: true},
+		{Title: s.tr(titleKey), ID: "id", Width: idWidth, MinWidth: 120, Sortable: true},
+		s.sizeKeyAlgorithmColumn(rows),
+		{Title: s.tr("col.status"), ID: "status", Width: statusWidth, MinWidth: 68, Sortable: true},
+	}
+	return primaries, rows, collapsed, cols
+}
+
+func (s *uiState) updateKeysLayout(shell ui.Element, _ keysLayout, statusBar ui.Element, bottomPadding float32) {
+	c := ui.Current()
 	// Allow one full native table row, the header, and its overlay scrollbar.
 	paneMin := 2*(keyListPanePadding+1) + c.Theme().Space(8) + 1 + s.keyTable.RowHeight + 8
-	viewWidth, viewHeight := c.Size()
-	zoom := c.Zoom()
-	shell.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+	shell.DrawOver(func(p *ui.Painter, _ ui.Rect) {
+		sz := c.Size().Peek()
+		viewWidth, viewHeight := sz.Width, sz.Height
+		zoom := c.Zoom()
 		height := 0
-		if keys {
+		layout := s.keysLive
+		if s.tab == 0 && s.keysLiveOn {
 			shown := layout.toolbar.LayoutBounds().H
 			full, compact := layout.fullToolbar.LayoutBounds().H, layout.compactToolbar.LayoutBounds().H
 			top, status := layout.pane.LayoutBounds().Y, statusBar.LayoutBounds().H
@@ -191,7 +238,9 @@ func (s *uiState) updateKeysLayout(c *ui.Context, shell ui.Element, layout keysL
 			useCompact := viewHeight*zoom < fullHeight
 			if useCompact != s.keyToolbarCompact {
 				s.keyToolbarCompact = useCompact
-				c.AnimationFrame()
+				p.RepaintNext()
+				// Draw must not rebuild the view. Post the structural bump.
+				c.Post(func() { s.bumpUI() })
 			}
 			// The native minimum must let a person resize through the
 			// breakpoint and still leave space for the compact layout.
@@ -225,7 +274,8 @@ func (s *uiState) updateKeysLayout(c *ui.Context, shell ui.Element, layout keysL
 			}
 			window.SetMinimumSize(0, frameHeight)
 			if clientHeight < height {
-				window.Invalidate() // Clip the unfitted controls on the next frame.
+				window.Invalidate()
+				s.bumpUI()
 			}
 			if clientHeight <= client.Height {
 				return
@@ -256,127 +306,131 @@ func (s *uiState) updateKeysLayout(c *ui.Context, shell ui.Element, layout keysL
 	})
 }
 
-func (s *uiState) viewKeyDetail(c *ui.Context, rows []rnp.KeySummary, idx int) {
+func (s *uiState) viewKeyDetail(rows []rnp.KeySummary, idx int) {
 	if idx < 0 || idx >= len(rows) {
-		ui.Text(c, s.tr("empty.select")).TextColor(c.Theme().TextMuted).Margin(8)
+		ui.Text(s.tr("empty.select")).Style(style.TextColor(style.Palette.TextMuted), style.Margin(8))
 		return
 	}
-	t := c.Theme()
+
 	k := rows[idx]
-	ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Padding(8).Gap(8).Children(func() {
-			ui.Text(c, k.PrimaryUID).Bold()
+	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		// NoShrink keeps action buttons at their real height. A shrinking
+		// column is laid into the viewport and crushes those buttons.
+		// Gap 4 keeps the action row inside the card. MyGo 1.0 lines and
+		// buttons are taller than 0.10, and Gap 8 pushed the last row
+		// under the clip on the 769-tall keys page.
+		ui.Column().Style(style.Padding(4), style.Gap(2), style.NoShrink(true), style.Width(style.Fill), style.MinWidth(0)).Children(func() {
+			ui.Text(k.PrimaryUID).Style(style.FontWeight(style.Bold))
 			if d := s.keyDisplay[k.Fingerprint]; d.Curve != "" && d.EncryptionCurve != "" {
-				ui.Textf(c, "%s: %s + %s", s.tr("label.key_combination"), d.Curve, d.EncryptionCurve)
+				ui.Textf("%s: %s + %s", s.tr("label.key_combination"), d.Curve, d.EncryptionCurve)
 			}
-			ui.Row(c).Gap(6).Children(func() {
+			ui.Row().Style(style.Gap(6)).Children(func() {
 				if k.HasSecret {
-					ui.Badge(c, s.tr("badge.secret_public"))
+					ui.Badge(s.tr("badge.secret_public"))
 					if !k.IsProtected {
-						ui.Badge(c, s.tr("badge.unprotected"))
+						ui.Badge(s.tr("badge.unprotected"))
 					}
 				} else {
-					ui.Badge(c, s.tr("badge.public"))
+					ui.Badge(s.tr("badge.public"))
 				}
-				ui.Badge(c, s.tr("badge."+keyStatusCode(k, time.Now().UTC())))
+				ui.Badge(s.tr("badge." + keyStatusCode(k, time.Now().UTC())))
 				if k.CanCertify {
-					ui.Badge(c, s.tr("badge.certify"))
+					ui.Badge(s.tr("badge.certify"))
 				}
 				if k.CanSign {
-					ui.Badge(c, s.tr("badge.sign"))
+					ui.Badge(s.tr("badge.sign"))
 				}
 				if k.CanEncrypt {
-					ui.Badge(c, s.tr("badge.encrypt"))
+					ui.Badge(s.tr("badge.encrypt"))
 				}
 				if k.CanAuth {
-					ui.Badge(c, s.tr("badge.auth"))
+					ui.Badge(s.tr("badge.auth"))
 				}
 			})
 			grouped := groupFingerprint(k.Fingerprint)
-			ui.Text(c, s.tr("label.fingerprint")).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, grouped)
-			if rnpButton(c, s.tr("btn.copy_fingerprint")).Clicked() {
+			ui.Text(s.tr("label.fingerprint")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			ui.Text(grouped)
+			rnpDensePad(rnpButton(s.tr("btn.copy_fingerprint"))).OnClick(func() {
 				s.copyFingerprintText(grouped)
-			}
-			ui.Textf(c, "%s: %s", s.tr("label.key_id"), keyIDText(k.Fingerprint, k.KeyID, keyIDModeShort))
-			ui.Textf(c, "%s: %s", s.tr("col.algorithm"), s.keyAlgorithmText(k))
-			ui.Textf(c, "%s: %s", s.tr("label.created"), formatKeyDate(uint64(k.CreatedUnix), s.tr("label.never")))
-			ui.Textf(c, "%s: %s", s.tr("label.expires"), formatKeyDate(k.ExpiresUnix, s.tr("label.never")))
+			})
+			ui.Textf("%s: %s", s.tr("label.key_id"), keyIDText(k.Fingerprint, k.KeyID, keyIDModeShort))
+			ui.Textf("%s: %s", s.tr("col.algorithm"), s.keyAlgorithmText(k))
+			ui.Textf("%s: %s", s.tr("label.created"), formatKeyDate(uint64(k.CreatedUnix), s.tr("label.never")))
+			ui.Textf("%s: %s", s.tr("label.expires"), formatKeyDate(k.ExpiresUnix, s.tr("label.never")))
 
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 0, 0, 0).Children(func() {
-				ui.Text(c, s.tr("label.subkeys")).Bold()
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(s.tr("label.subkeys")).Style(style.FontWeight(style.Bold))
 				if k.HasSecret {
-					if rnpButton(c, s.tr("btn.add_subkey")).Clicked() {
+					rnpDensePad(rnpButton(s.tr("btn.add_subkey"))).OnClick(func() {
 						s.openAddSubkeyWindow()
-					}
+					})
 				}
 			})
 			if len(k.Subkeys) == 0 {
-				ui.Text(c, s.tr("empty.subkeys")).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(s.tr("empty.subkeys")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			}
 			for _, sub := range k.Subkeys {
-				s.viewSubkeyCard(c, k.HasSecret, sub)
+				s.viewSubkeyCard(k.HasSecret, sub)
 			}
 
-			s.viewCertifications(c, k)
-			s.viewIdentityNotes(c, k)
+			s.viewCertifications(k)
+			s.viewIdentityNotes(k)
 
-			ui.Row(c).Gap(8).Wrap().Padding(8, 0, 0, 0).Children(func() {
-				if rnpButton(c, s.tr("btn.copy_public")).Clicked() {
+			ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
+				rnpDensePad(rnpButton(s.tr("btn.copy_public"))).OnClick(func() {
 					s.run("action.copy_public", s.copyPublicKey)
-				}
-				if rnpButton(c, s.tr("btn.export_public_asc")).Clicked() {
+				})
+				rnpDensePad(rnpButton(s.tr("btn.export_public_asc"))).OnClick(func() {
 					s.exportArmored("public", "")
-				}
-				if rnpButton(c, s.tr("btn.publish_public")).Clicked() {
+				})
+				rnpDensePad(rnpButton(s.tr("btn.publish_public"))).OnClick(func() {
 					s.openKeyserverPublish()
-				}
+				})
 				if isPrimaryRow(k) && !k.HasSecret {
-					if rnpButton(c, s.tr("btn.certify_uids")).Clicked() {
+					rnpDensePad(rnpButton(s.tr("btn.certify_uids"))).OnClick(func() {
 						s.openCertifyWindow(k)
-					}
-					if rnpButton(c, s.tr("btn.id_check")).Clicked() {
+					})
+					rnpDensePad(rnpButton(s.tr("btn.id_check"))).OnClick(func() {
 						s.openIdentityWindow(k, idModeCheck)
-					}
-					if rnpButton(c, s.tr("btn.id_clear")).Clicked() {
+					})
+					rnpDensePad(rnpButton(s.tr("btn.id_clear"))).OnClick(func() {
 						s.openIdentityWindow(k, idModeClear)
-					}
+					})
 				}
 			})
 			if k.HasSecret {
-				ui.Row(c).Gap(8).Wrap().Children(func() {
-					if rnpButton(c, s.tr("btn.export_secret_asc")).Clicked() {
+				ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
+					rnpDensePad(rnpButton(s.tr("btn.export_secret_asc"))).OnClick(func() {
 						s.beginProtectedExport("secret")
-					}
-					if rnpButton(c, s.tr("btn.copy_secret")).Clicked() {
+					})
+					rnpDensePad(rnpButton(s.tr("btn.copy_secret"))).OnClick(func() {
 						s.beginCopySecret()
-					}
-					if rnpButton(c, s.tr("btn.revocation")).Clicked() {
+					})
+					rnpDensePad(rnpButton(s.tr("btn.revocation"))).OnClick(func() {
 						s.beginProtectedExport("revocation")
-					}
+					})
 				})
 			}
-			if rnpDangerButton(c, s.tr("btn.delete_key_ellipsis")).Clicked() {
+			rnpDensePad(rnpDangerButton(s.tr("btn.delete_key_ellipsis"))).OnClick(func() {
 				s.confirmDelete()
-			}
+			})
 
-			ui.Collapsible(c, s.tr("label.raw_json"), &s.keyJSONOpen, func() {
-				if rnpButton(c, s.tr("btn.load_json")).Clicked() {
+			ui.Collapsible(s.tr("label.raw_json"), s.bindBool(&s.keyJSONOpen), func() {
+				rnpButton(s.tr("btn.load_json")).OnClick(func() {
 					s.run("action.key_json", s.loadKeyJSON)
-				}
-				ui.TextArea(c, &s.keyJSON).Height(160).Placeholder(s.tr("placeholder.key_output"))
+				})
+				ui.TextArea(s.bindStr(&s.keyJSON)).Placeholder(s.tr("placeholder.key_output")).Style(style.Height(160))
 			})
 		})
 	})
 }
 
-func (s *uiState) workspaceChooser(c *ui.Context) {
-	path := s.workspace
-	ui.Row(c).Gap(8).Grow(1).Children(func() {
-		ui.TextInput(c, &path).ReadOnly(true).Grow(1)
-		if rnpButton(c, s.tr("btn.choose_folder")).Clicked() {
+func (s *uiState) workspaceChooser() {
+	ui.Row().Style(style.Gap(8), style.Grow(1)).Children(func() {
+		ui.TextInput(ui.NewSignal(s.workspace)).ReadOnly(true).Style(style.Grow(1))
+		rnpButton(s.tr("btn.choose_folder")).OnClick(func() {
 			s.chooseWorkspace()
-		}
+		})
 	})
 }
 
@@ -679,19 +733,19 @@ func (s *uiState) openImportTextWindow() {
 
 // childWindowOptions is what openChild uses for every shared child
 // window. Modal stays false. The keyserver search window does not use it.
-func (s *uiState) childWindowOptions(title string, width, height int, content func(*ui.Context)) mygo.WindowOptions {
+func (s *uiState) childWindowOptions(title string, width, height int, content func()) mygo.WindowOptions {
 	return s.ownedWindowOptions(title, width, height, false, content)
 }
 
 // ownedWindowOptions builds a child of the main window. modal is true for
 // the keyserver search window and the one-shot secret-key passphrase window.
-func (s *uiState) ownedWindowOptions(title string, width, height int, modal bool, content func(*ui.Context)) mygo.WindowOptions {
+func (s *uiState) ownedWindowOptions(title string, width, height int, modal bool, content func()) mygo.WindowOptions {
 	opts := mygo.WindowOptions{
 		Title:   title,
 		Width:   width,
 		Height:  height,
 		Modal:   modal,
-		Content: ui.View(content),
+		Content: ui.View(func() { s.mountView(content) }),
 	}
 	if s.mainWin != nil && !s.mainWin.IsDestroyed() {
 		opts.Parent = s.mainWin
@@ -699,7 +753,7 @@ func (s *uiState) ownedWindowOptions(title string, width, height int, modal bool
 	return opts
 }
 
-func (s *uiState) openChild(title string, width, height int, content func(*ui.Context), slot **mygo.Window) {
+func (s *uiState) openChild(title string, width, height int, content func(), slot **mygo.Window) {
 	if *slot != nil && !(*slot).IsDestroyed() {
 		(*slot).Show()
 		(*slot).Focus()
@@ -750,39 +804,43 @@ func (s *uiState) closeImportWindow() {
 	}
 }
 
-func (s *uiState) viewImportText(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Padding(16).Gap(8).Children(func() {
-			ui.Text(c, s.tr("title.import_text")).FontSize(18).Bold()
-			ui.TextArea(c, &s.importText).Height(220).Placeholder(s.tr("placeholder.import_text"))
-			if s.importErr != "" {
-				ui.Text(c, s.importErr).TextColor(t.Danger)
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				if rnpButton(c, s.tr("btn.paste_clipboard")).Clicked() {
+func (s *uiState) viewImportText() {
+	prepareSurface()
+
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+			ui.Text(s.tr("title.import_text")).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			importSig := s.bindStr(&s.importText)
+			ui.TextArea(importSig).Placeholder(s.tr("placeholder.import_text")).Style(style.Height(220))
+			ui.Show(func() bool { return s.importErr != "" }, func() {
+				ui.Text(func() string { return s.importErr }).Style(style.TextColor(style.Palette.Danger))
+			})
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				rnpButton(s.tr("btn.paste_clipboard")).OnClick(func() {
 					b, err := mygo.Clipboard.ReadFormat(transfer.Text)
 					if err != nil {
 						s.importErr = err.Error()
+						s.bumpUI()
 						return
 					}
-					s.importText = string(b)
+					importSig.Set(string(b))
 					s.importErr = ""
-				}
-				if rnpPrimaryButton(c, s.tr("btn.import")).Clicked() {
-					if strings.TrimSpace(s.importText) == "" {
+					s.bumpUI()
+				})
+				rnpPrimaryButton(s.tr("btn.import")).OnClick(func() {
+					if strings.TrimSpace(importSig.Peek()) == "" {
 						s.importErr = s.tr("err.import_empty")
+						s.bumpUI()
 						return
 					}
 					s.importErr = ""
-					s.importBytes = []byte(s.importText)
+					s.importBytes = []byte(importSig.Peek())
 					s.closeImportOnSuccess = true
 					s.run("action.import_keys", s.importKeyBytes)
-				}
-				if rnpButton(c, s.tr("btn.close")).Clicked() {
+				})
+				rnpButton(s.tr("btn.close")).OnClick(func() {
 					s.closeImportWindow()
-				}
+				})
 			})
 		})
 	})

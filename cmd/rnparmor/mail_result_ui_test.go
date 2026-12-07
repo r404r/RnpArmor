@@ -109,10 +109,10 @@ func TestMailResultNarrowCopyAndScrollBoundaries(t *testing.T) {
 	m.checked = make([]bool, 1)
 	t.Cleanup(state.resetMail)
 	tt := ui.NewTester(state.view, 760, 640)
-	tt.SetPreferences(ui.Preferences{HighContrast: true, TextScale: 1.15})
+	setTesterPreferences(tt, ui.Preferences{HighContrast: true, TextScale: 1.15})
 	for _, zoom := range []float32{1, 1.25, 1.5} {
 		tt.SetZoom(zoom)
-		if m.scroll.MaxX != 0 {
+		if m.scroll.MaxX() != 0 {
 			t.Fatalf("result scrolls sideways at %g zoom", zoom)
 		}
 	}
@@ -122,8 +122,8 @@ func TestMailResultNarrowCopyAndScrollBoundaries(t *testing.T) {
 	}
 	first, _ := tt.Find(state.mailText("decryption"))
 	second, _ := tt.Find(state.mailText("signature"))
-	if second.Y <= first.Y || m.scroll.MaxX != 0 || m.scroll.MaxY <= 0 {
-		t.Fatalf("narrow layout or scroll bounds invalid: %v %v (%v, %v)", first, second, m.scroll.MaxX, m.scroll.MaxY)
+	if second.Y <= first.Y || m.scroll.MaxX() != 0 || m.scroll.MaxY() <= 0 {
+		t.Fatalf("narrow layout or scroll bounds invalid: %v %v (%v, %v)", first, second, m.scroll.MaxX(), m.scroll.MaxY())
 	}
 	if count := strings.Count(strings.Join(tt.Texts(), "\n"), "2026-12-01 00:15:00 UTC"); count != 2 {
 		t.Fatalf("mail time and signature time use different representations (%d)", count)
@@ -131,13 +131,13 @@ func TestMailResultNarrowCopyAndScrollBoundaries(t *testing.T) {
 
 	// Verify the fixed tab and status regions plus the scroll extent.
 	tabBefore, _ := tt.Find(state.mailText("tab"))
-	tt.Scroll(370, 380, 0, 10000)
+	tt.Scroll(ui.Point{X: 370, Y: 380}, 0, 10000)
 	tabAfter, _ := tt.Find(state.mailText("tab"))
-	if tabBefore != tabAfter || m.scroll.Y != m.scroll.MaxY || m.scroll.MaxX != 0 {
+	if tabBefore != tabAfter || m.scroll.Y() != m.scroll.MaxY() || m.scroll.MaxX() != 0 {
 		t.Fatalf("tab shifted or lower end not reached: %v, %v, %+v", tabBefore, tabAfter, m.scroll)
 	}
-	tt.Scroll(370, 380, 0, -10000)
-	if m.scroll.Y != 0 {
+	tt.Scroll(ui.Point{X: 370, Y: 380}, 0, -10000)
+	if m.scroll.Y() != 0 {
 		t.Fatal("upper end not reached")
 	}
 	if !tt.HasText(groupFingerprint(fp)) {
@@ -186,8 +186,8 @@ func TestMailResultPanelsContainWrappedContent(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%g/%g", lang, width, zoom), func(t *testing.T) {
 					// Leave room for wrapped workspace tabs at the largest zoom so
 					// the scroll viewport does not clip the card edge being sampled.
-					tt := ui.NewTester(state.view, int(width), 2060)
-					tt.SetPreferences(ui.Preferences{HighContrast: zoom > 1, TextScale: 1.15})
+					tt := ui.NewTester(state.view, width, 2060)
+					setTesterPreferences(tt, ui.Preferences{HighContrast: zoom > 1, TextScale: 1.15})
 					tt.SetZoom(zoom)
 					find := func(label string) ui.Rect {
 						t.Helper()

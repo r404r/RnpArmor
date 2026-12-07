@@ -4,7 +4,9 @@
 
 <p><img src="assets/icons/rnparmor-256.png" alt="RnpArmor 图标" width="88" height="88" /></p>
 
-RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux（`amd64`）便携构建与测试链路。
+RnpArmor 是基于 MyGo 原生窗口与 `librnp v0.18.1` 的 OpenPGP 图形工具，提供 Windows 10/11 便携版与安装版（`rnparmor.exe` + `rnp.dll`）、macOS Apple Silicon（`arm64`）`.app`/`.dmg` 应用包以及 Linux 便携构建与测试链路。
+
+桌面界面使用 MyGo `v1.0.0-beta.4`（`12323e4996822ab48ca39cf56a5913c7936841aa`）。密码学仍钉在 `librnp v0.18.1` 与 Botan `3.10.0`。Linux 开窗需要 GTK 4.14 或更新。有 GPU 的 Vulkan 驱动时 MyGo 用 Vulkan 绘制，否则走 CPU。这次迁移在 Linux arm64（GTK 4.14.5）上实际运行。Linux amd64、Windows amd64 与 macOS arm64 只做了交叉编译，没有运行。`third_party/patches/` 里 v0.10.0 的拖放悬停补丁不适用于这一版：邮件拖入在放下之前拿不到本地路径，放下时仍收到 MyGo 交付的路径。Linux 邮件拖出桥仍调用 GTK 3。这一版不会把它载入 GTK 4 进程，因为在那里打开 `libgtk-3.so.0` 会让窗口退出。X11 直接保存和 Wayland 的 KIO 提供需要先移植到 GTK 4 才能工作。钥匙页工具栏和详情按钮内边距为 4×8，详情列间距为 2，这样在 MyGo 1.0 的尺寸下最后一个操作仍留在卡片内。
 
 > 选择**帮助 → 用户指南**，即可在默认浏览器中查看安装、校验、五大工作区的使用步骤和故障排查。 [简体中文指南](docs/USER_GUIDE.zh-CN.md)
 >

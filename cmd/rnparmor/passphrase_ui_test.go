@@ -25,7 +25,7 @@ func TestPortablePageHasNoPassphraseAndHelp(t *testing.T) {
 			t.Fatalf("%s portable keyring guide = %q", lang, got)
 		}
 		s := &uiState{langIdx: LangIndex(lang), workspace: "/tmp/keys"}
-		tt := ui.NewTester(func(c *ui.Context) { s.viewPortable(c) }, 900, 420)
+		tt := ui.NewTester(func() { s.viewPortable() }, 900, 420)
 		for _, info := range tt.AccessAll() {
 			if info.Role == ui.RoleTextField && info.Password {
 				t.Fatalf("%s still has a passphrase field", lang)
@@ -63,7 +63,7 @@ func TestOpPassWindowIsModal(t *testing.T) {
 	if opts.Title != "Passphrase for this secret key" {
 		t.Fatalf("title %q", opts.Title)
 	}
-	child := s.childWindowOptions("child", 320, 240, func(*ui.Context) {})
+	child := s.childWindowOptions("child", 320, 240, func() {})
 	if child.Modal {
 		t.Fatal("shared openChild became modal")
 	}

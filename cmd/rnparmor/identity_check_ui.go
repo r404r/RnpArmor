@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/rnp"
@@ -56,12 +57,12 @@ func (s *uiState) identityErrText(err error) string {
 	return s.tr("err.id_save")
 }
 
-func (s *uiState) viewIdentityNotes(c *ui.Context, k rnp.KeySummary) {
+func (s *uiState) viewIdentityNotes(k rnp.KeySummary) {
 	if !isPrimaryRow(k) || k.HasSecret {
 		return
 	}
 	s.ensureIdentityLoaded()
-	t := c.Theme()
+
 	stale := s.idBook.staleUIDs(k.Fingerprint, k.UserIDs)
 	var live []string
 	for _, uid := range k.UserIDs {
@@ -72,22 +73,24 @@ func (s *uiState) viewIdentityNotes(c *ui.Context, k rnp.KeySummary) {
 	if s.idLoadErr == nil && len(live) == 0 && len(stale) == 0 {
 		return
 	}
-	ui.Text(c, s.tr("label.id_heading")).Bold()
+	ui.Text(s.tr("label.id_heading")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.idLoadErr != nil {
-		ui.Text(c, s.identityErrText(s.idLoadErr)).FontSize(12).TextColor(t.Danger)
+		ui.Text(s.identityErrText(s.idLoadErr)).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
 	}
 	for _, uid := range live {
-		ui.Text(c, uid).FontSize(12)
-		ui.Text(c, s.tr("label.id_status")).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(uid).Style(style.FontSize(12))
+		ui.Text(s.tr("label.id_status")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(stale) > 0 {
-		ui.Text(c, s.tr("label.id_stale_heading")).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(s.tr("label.id_stale_heading")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		for _, uid := range stale {
-			ui.Text(c, uid).FontSize(12)
-			ui.Text(c, s.tr("label.id_stale")).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(uid).Style(style.FontSize(12))
+			ui.Text(s.tr("label.id_stale")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		}
 	}
-	ui.Text(c, s.tr("hint.id_local_only")).FontSize(12).TextColor(t.TextMuted)
+	ui.Text(s.tr("hint.id_local_only")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 }
 
 func (s *uiState) openIdentityWindow(k rnp.KeySummary, mode int) {
@@ -177,9 +180,9 @@ func (s *uiState) prepareIdentity(k rnp.KeySummary, mode int) {
 	s.idPick = make([]bool, len(choices))
 }
 
-func (s *uiState) viewIdentity(c *ui.Context) {
-	prepareSurface(c)
-	t := c.Theme()
+func (s *uiState) viewIdentity() {
+	prepareSurface()
+
 	if len(s.idPick) != len(s.idChoices) {
 		s.idPick = make([]bool, len(s.idChoices))
 	}
@@ -193,22 +196,24 @@ func (s *uiState) viewIdentity(c *ui.Context) {
 	if s.idMode == idModeClear {
 		title = s.tr("title.id_clear")
 	}
-	ui.Column(c).Fill().Padding(12).Children(func() {
-		rnpCard(c).Fill().Children(func() {
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).Padding(16).Gap(8).Children(func() {
-					ui.Text(c, title).FontSize(18).Bold()
-					ui.Text(c, s.tr("hint.id_local_only")).FontSize(12).TextColor(t.TextMuted)
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+		rnpCard().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Padding(16), style.Gap(8)).Children(func() {
+					ui.Text(title).Style(style.FontSize(18), style.FontWeight(style.Bold))
+					ui.Text(s.tr("hint.id_local_only")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if s.idLoadErr != nil {
-						ui.Text(c, s.identityErrText(s.idLoadErr)).FontSize(12).TextColor(t.Danger)
+						ui.Text(s.identityErrText(s.idLoadErr)).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
 					}
 					if s.idMode == idModeCheck && s.idStep == 1 {
-						s.viewIdentityConfirm(c)
+						s.viewIdentityConfirm()
 					} else {
-						s.viewIdentityPick(c)
+						s.viewIdentityPick()
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if s.idErr != "" {
-						ui.Text(c, s.idErr).TextColor(t.Danger)
+						ui.Text(s.idErr).Style(style.TextColor(style.Palette.Danger))
 					}
 				})
 			})
@@ -216,53 +221,63 @@ func (s *uiState) viewIdentity(c *ui.Context) {
 	})
 }
 
-func (s *uiState) viewIdentityPick(c *ui.Context) {
-	ui.Text(c, s.tr("label.id_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-	s.viewFingerprintBlock(c, s.idTarget)
-	ui.Text(c, s.tr("label.cert_uids")).Bold()
+func (s *uiState) viewIdentityPick() {
+	ui.Text(s.tr("label.id_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	s.viewFingerprintBlock(s.idTarget)
+	ui.Text(s.tr("label.cert_uids")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(s.idChoices) == 0 {
-		ui.Text(c, s.tr("empty.id_uids")).FontSize(12).TextColor(c.Theme().TextMuted)
+		ui.Text(s.tr("empty.id_uids")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i := range s.idChoices {
-		ui.Checkbox(c, &s.idPick[i], s.idChoices[i].uid)
+		// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.idPick[i] in a *ui.Signal and pass it
+		ui.Checkbox(s.bindBool(&s.idPick[i]), s.idChoices[i].uid)
 		if s.idChoices[i].stale {
-			ui.Text(c, s.tr("label.id_stale")).FontSize(12).TextColor(c.Theme().TextMuted)
+			ui.Text(s.tr("label.id_stale")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		}
 	}
-	ui.Row(c).Gap(8).Wrap().Children(func() {
+	ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 		if s.idMode == idModeClear {
-			if rnpPrimaryButton(c, s.tr("btn.id_clear_do")).Clicked() {
+			rnpPrimaryButton(s.tr("btn.id_clear_do")).OnClick(func() {
 				s.submitIdentity()
-			}
-		} else if rnpPrimaryButton(c, s.tr("btn.id_review")).Clicked() {
-			s.reviewIdentity()
+			})
+		} else {
+			rnpPrimaryButton(s.tr("btn.id_review")).OnClick(func() {
+				s.reviewIdentity()
+				s.bumpUI()
+			})
 		}
-		if rnpButton(c, s.tr("btn.close")).Clicked() {
+		rnpButton(s.tr("btn.close")).OnClick(func() {
 			s.closeIdentityWindow()
-		}
+		})
 	})
 }
 
-func (s *uiState) viewIdentityConfirm(c *ui.Context) {
-	ui.Text(c, s.tr("label.id_fp")).FontSize(12).TextColor(c.Theme().TextMuted)
-	s.viewFingerprintBlock(c, s.idTarget)
-	ui.Text(c, s.tr("label.cert_selected_uids")).Bold()
+func (s *uiState) viewIdentityConfirm() {
+	ui.Text(s.tr("label.id_fp")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	s.viewFingerprintBlock(s.idTarget)
+	ui.Text(s.tr("label.cert_selected_uids")).Style(style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, uid := range selectedIdentityUIDs(s.idChoices, s.idPick) {
-		ui.Text(c, uid)
+		ui.Text(uid)
 	}
-	ui.Checkbox(c, &s.idChecked, s.tr("check.id_compared"))
-	ui.Row(c).Gap(8).Wrap().Children(func() {
-		if rnpPrimaryButton(c, s.tr("btn.id_save")).Clicked() {
+	// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.idChecked in a *ui.Signal and pass it
+	ui.Checkbox(s.bindBool(&s.idChecked), s.tr("check.id_compared"))
+	ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+		rnpPrimaryButton(s.tr("btn.id_save")).OnClick(func() {
 			s.submitIdentity()
-		}
-		if rnpButton(c, s.tr("btn.cert_back")).Clicked() {
+		})
+		// TODO(mygo 1.0): this handler changes s.idStep, s.idChecked, s.idErr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		rnpButton(s.tr("btn.cert_back")).OnClick(func() {
 			s.idStep = 0
 			s.idChecked = false
 			s.idErr = ""
-		}
-		if rnpButton(c, s.tr("btn.close")).Clicked() {
+			s.bumpUI()
+		})
+		rnpButton(s.tr("btn.close")).OnClick(func() {
 			s.closeIdentityWindow()
-		}
+		})
 	})
 }
 

@@ -7,49 +7,56 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/r404r/RnpArmor/internal/mailpgp"
 )
 
-func (s *uiState) viewMailResult(c *ui.Context) {
+func (s *uiState) viewMailResult() {
 	m := &s.mail
 	r := &m.result
-	rnpCard(c).Padding(14).Gap(10).Children(func() {
+	rnpCard().Style(style.Padding(14), style.Gap(10)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.keyNotice != "" {
-			ui.Text(c, s.mailText(m.keyNotice)).FillWidth().MinWidth(0)
+			ui.Text(s.mailText(m.keyNotice)).Style(style.Width(style.Fill), style.MinWidth(0))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.keyProblem != "" {
-			ui.Text(c, s.mailText(m.keyProblem)).FillWidth().MinWidth(0).TextColor(c.Theme().Danger)
+			ui.Text(s.mailText(m.keyProblem)).Style(style.Width(style.Fill), style.MinWidth(0), style.TextColor(style.Palette.Danger))
 		}
-		s.viewMailResultSummary(c)
+		s.viewMailResultSummary()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.problem != "" {
-			color := c.Theme().Danger
+			color := style.Palette.Danger
 			if m.problem == "choose_layer" {
-				color = c.Theme().Text
+				color = style.Palette.Text
 			}
-			ui.Text(c, s.mailText(m.problem)).Bold().TextColor(color)
+			ui.Text(s.mailText(m.problem)).Style(style.FontWeight(style.Bold), style.TextColor(color))
 		}
-		s.viewMailLayerChoice(c)
+		s.viewMailLayerChoice()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if mailCanRetry(m.problem) {
 			if m.problem == "missing_secret" {
 				for _, key := range r.Recipients {
-					s.mailDetail(c, "recipient", mailRecipientLabel(key))
+					s.mailDetail("recipient", mailRecipientLabel(key))
 				}
 			}
-			s.viewMailRetry(c)
+			s.viewMailRetry()
 		} else if m.resultReady && mailDecrypted(m) && len(r.Candidates) > 0 {
-			ui.Collapsible(c, s.mailText("retry_options"), &m.retryOpen, func() {
-				s.viewMailRetry(c)
+			// TODO(mygo 1.0): ui.Collapsible takes a signal in 1.0, not a pointer: keep m.retryOpen in a *ui.Signal and pass it
+			ui.Collapsible(s.mailText("retry_options"), s.bindBool(&m.retryOpen), func() {
+				s.viewMailRetry()
 			})
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.resultReady {
-			s.viewMailHeaders(c, r.Header)
+			s.viewMailHeaders(r.Header)
 			if len(r.Signatures) > 0 {
-				s.viewMailSignatures(c)
+				s.viewMailSignatures()
 			}
-			ui.Divider(c)
-			s.viewMailBody(c)
+			ui.Divider()
+			s.viewMailBody()
 		}
 	})
 }
@@ -132,76 +139,79 @@ func mailVerifySummary(m *mailWorkbench) []mailStatus {
 	return active
 }
 
-func (s *uiState) viewMailResultSummary(c *ui.Context) {
+func (s *uiState) viewMailResultSummary() {
+	c := ui.Current()
 	m := &s.mail
 	decrypt := func() ui.Element {
-		return s.mailStatusPanel(c, "decryption", func() {
-			s.viewMailStatus(c, mailDecryptStatus(m))
+		return s.mailStatusPanel("decryption", func() {
+			s.viewMailStatus(mailDecryptStatus(m))
 			if mailDecrypted(m) && m.result.UsedKey != nil {
 				key := m.result.UsedKey
-				ui.Text(c, s.mailText("used_key")).FontSize(12).TextColor(c.Theme().TextMuted)
+				ui.Text(s.mailText("used_key")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 				if key.UserID != "" {
-					ui.Text(c, key.UserID).FillWidth().MinWidth(0).Selectable()
+					ui.Text(key.UserID).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
 				}
 				if fp := mailKeyFingerprint(*key); fp != "" {
 					label := "fingerprint"
 					if mailFingerprint(key.PrimaryFingerprint) != "" {
 						label = "primary_fingerprint"
 					}
-					s.viewMailFingerprint(c, label, fp)
+					s.viewMailFingerprint(label, fp)
 				}
 			}
 		})
 	}
 	verify := func() ui.Element {
-		return s.mailStatusPanel(c, "signature", func() {
+		return s.mailStatusPanel("signature", func() {
 			for _, status := range mailVerifySummary(m) {
-				s.viewMailStatus(c, status)
+				s.viewMailStatus(status)
 				if status.key == "verify_missing" {
-					ui.Text(c, s.mailText("verify_missing_hint")).FillWidth().MinWidth(0).TextColor(c.Theme().TextMuted)
-					s.viewMailKeyActions(c)
+					ui.Text(s.mailText("verify_missing_hint")).Style(style.Width(style.Fill), style.MinWidth(0), style.TextColor(style.Palette.TextMuted))
+					s.viewMailKeyActions()
 				}
 			}
 		})
 	}
-	width, _ := c.Size()
-	if width >= 740*max(1, c.Preferences().TextScale) {
-		ui.Row(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
-			decrypt().Basis(0).Grow(1).MinWidth(0)
-			verify().Basis(0).Grow(1).MinWidth(0)
-		})
-	} else {
+	ui.Dynamic(func() {
+		width := c.Size().Get().Width
+		if width >= 740*max(float32(1), c.Preferences().TextScale) {
+			ui.Row().Style(style.Gap(10), style.Align(style.Stretch)).Children(func() {
+				decrypt().Style(style.Basis(0), style.Grow(1), style.MinWidth(0))
+				verify().Style(style.Basis(0), style.Grow(1), style.MinWidth(0))
+			})
+			return
+		}
 		decrypt()
 		verify()
-	}
+	})
 }
 
-func (s *uiState) mailStatusPanel(c *ui.Context, title string, show func()) ui.Element {
-	t := c.Theme()
-	return ui.Column(c).FillWidth().Gap(4).Padding(10).Radius(7).Border(1, t.Border).
-		Background(t.SurfaceHover).Children(func() {
-		ui.Text(c, s.mailText(title)).Bold()
+func (s *uiState) mailStatusPanel(title string, show func()) ui.Element {
+	return ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(10), style.Radius(7), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.
+		SurfaceHover)).Children(func() {
+		ui.Text(s.mailText(title)).Style(style.FontWeight(style.Bold))
 		show()
 	})
 }
 
-func (s *uiState) viewMailStatus(c *ui.Context, status mailStatus) {
-	t := c.Theme()
-	color := t.Text
+func (s *uiState) viewMailStatus(status mailStatus) {
+	c := ui.Current()
+	color := style.Palette.Text
 	if !c.Preferences().HighContrast {
 		switch status.mark {
 		case "✕":
-			color = ui.Hex("#a32020")
+			color = style.Hex("#a32020")
 		case "⚠":
-			color = ui.Hex("#854d0e")
+			color = style.Hex("#854d0e")
 		}
 	}
-	ui.Text(c, status.mark+" "+s.mailText(status.key)).Bold().TextColor(color)
+	ui.Text(status.mark+" "+s.mailText(status.key)).Style(style.FontWeight(style.Bold), style.TextColor(color))
 }
 
-func (s *uiState) viewMailHeaders(c *ui.Context, header mailpgp.Header) {
-	ui.Text(c, s.mailText("details")).FontSize(16).Bold()
-	s.viewMailHeaderField(c, "subject", mailDisplayField(header.Subject, header.Fields.Subject), true)
+func (s *uiState) viewMailHeaders(header mailpgp.Header) {
+	c := ui.Current()
+	ui.Text(s.mailText("details")).Style(style.FontSize(16), style.FontWeight(style.Bold))
+	s.viewMailHeaderField("subject", mailDisplayField(header.Subject, header.Fields.Subject), true)
 	from := mailDisplayField(header.From, header.Fields.From)
 	fromLabel := "from"
 	if from.Origin == mailpgp.HeaderOriginSender {
@@ -226,27 +236,29 @@ func (s *uiState) viewMailHeaders(c *ui.Context, header mailpgp.Header) {
 	}
 	show := func(rows []fieldRow, showSource bool) {
 		for _, row := range rows {
-			s.viewMailHeaderField(c, row.label, row.field, showSource)
+			s.viewMailHeaderField(row.label, row.field, showSource)
 		}
 	}
 	if len(covered) == 0 {
-		width, _ := c.Size()
-		if width >= 900*max(1, c.Preferences().TextScale) {
-			ui.Row(c).Gap(14).AlignItems(ui.Start).Children(func() {
-				for _, row := range other {
-					ui.Column(c).Basis(0).Grow(1).MinWidth(0).Children(func() {
-						s.viewMailHeaderField(c, row.label, row.field, true)
-					})
-				}
-			})
-		} else {
-			show(other, true)
-		}
+		ui.Dynamic(func() {
+			width := c.Size().Get().Width
+			if width >= 900*max(float32(1), c.Preferences().TextScale) {
+				ui.Row().Style(style.Gap(14), style.Align(style.Start)).Children(func() {
+					for _, row := range other {
+						ui.Column().Style(style.Basis(0), style.Grow(1), style.MinWidth(0)).Children(func() {
+							s.viewMailHeaderField(row.label, row.field, true)
+						})
+					}
+				})
+			} else {
+				show(other, true)
+			}
+		})
 		return
 	}
-	s.mailStatusPanel(c, "header.covered", func() { show(covered, false) })
+	s.mailStatusPanel("header.covered", func() { show(covered, false) })
 	if len(other) > 0 {
-		s.mailStatusPanel(c, "header.outside", func() { show(other, true) })
+		s.mailStatusPanel("header.outside", func() { show(other, true) })
 	}
 }
 
@@ -274,7 +286,7 @@ func mailHeaderSource(field mailpgp.HeaderField) string {
 	return ""
 }
 
-func (s *uiState) viewMailHeaderField(c *ui.Context, label string, field mailpgp.HeaderField, showSource bool) {
+func (s *uiState) viewMailHeaderField(label string, field mailpgp.HeaderField, showSource bool) {
 	value := field.Value
 	quality := ""
 	switch {
@@ -293,19 +305,20 @@ func (s *uiState) viewMailHeaderField(c *ui.Context, label string, field mailpgp
 			quality = "header.date_unresolved"
 		}
 	}
-	ui.Column(c).Gap(3).FillWidth().Children(func() {
-		ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, s.mailText(label)).Bold()
+	ui.Column().Style(style.Gap(3), style.Width(style.Fill)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			ui.Text(s.mailText(label)).Style(style.FontWeight(style.Bold))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if key := mailHeaderSource(field); showSource && field.Value != "" && key != "" {
-				ui.Badge(c, s.mailText(key))
+				ui.Badge(s.mailText(key))
 			}
 			if quality != "" {
-				ui.Badge(c, s.mailText(quality))
+				ui.Badge(s.mailText(quality))
 			}
 		})
-		text := ui.Text(c, value).FillWidth().MinWidth(0).Selectable()
+		text := ui.Text(value).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
 		if label == "subject" {
-			text.FontSize(18).Bold()
+			text.Style(style.FontSize(18), style.FontWeight(style.Bold))
 		}
 	})
 }
@@ -347,17 +360,17 @@ func mailDateUTC(raw string) (string, bool) {
 	return t.UTC().Format(mailTimeLayout), true
 }
 
-func (s *uiState) mailDetail(c *ui.Context, key, value string) {
+func (s *uiState) mailDetail(key, value string) {
 	if value == "" {
 		value = s.mailText("unknown")
 	}
-	ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-		ui.Text(c, s.mailText(key)).MinWidth(100).Bold()
-		ui.Text(c, value).Grow(1).MinWidth(0).Selectable()
+	ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
+		ui.Text(s.mailText(key)).Style(style.MinWidth(100), style.FontWeight(style.Bold))
+		ui.Text(value).Style(style.Grow(1), style.MinWidth(0)).Selectable()
 	})
 }
 
-func (s *uiState) viewMailRetry(c *ui.Context) {
+func (s *uiState) viewMailRetry() {
 	m := &s.mail
 	labels := []string{s.mailText("auto")}
 	values := []string{""}
@@ -375,28 +388,34 @@ func (s *uiState) viewMailRetry(c *ui.Context) {
 			selected = label
 		}
 	}
-	ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 		if len(values) > 1 {
-			ui.Text(c, s.mailText("candidate")).Bold()
-			ui.Select(c, &selected, labels).Grow(1).MinWidth(0)
-			for i, label := range labels {
-				if label == selected {
-					m.candidate = values[i]
-					break
+			ui.Text(s.mailText("candidate")).Style(style.FontWeight(style.Bold))
+			picked := ui.NewSignal(selected)
+			ui.Select(picked, labels).Style(style.Grow(1), style.MinWidth(0)).OnChange(func() {
+				label := picked.Peek()
+				for i, item := range labels {
+					if item == label {
+						m.candidate = values[i]
+						break
+					}
 				}
-			}
+			})
 		}
 		disabled := m.savingOrPicking()
-		if rnpButton(c, s.mailText("retry")).Disabled(disabled).Clicked() && !disabled {
+		rnpButton(s.mailText("retry")).Disabled(disabled).OnClick(func() {
+			if m.savingOrPicking() {
+				return
+			}
 			req := m.req
 			req.DefaultFingerprint = s.mailDefaultFP
 			req.SelectedFingerprint = m.candidate
 			s.startMail(req)
-		}
+		})
 	})
 }
 
-func (s *uiState) viewMailLayerChoice(c *ui.Context) {
+func (s *uiState) viewMailLayerChoice() {
 	m := &s.mail
 	layers := m.result.Layers
 	if len(layers) == 0 {
@@ -408,25 +427,32 @@ func (s *uiState) viewMailLayerChoice(c *ui.Context) {
 		labels = append(labels, s.mailLayerLabel(layer, i+1))
 	}
 	selected := labels[m.layer]
-	ui.Column(c).Gap(6).FillWidth().Children(func() {
-		ui.Text(c, s.mailText("layer")).Bold()
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-			ui.Select(c, &selected, labels).Grow(1).MinWidth(0)
-			for i, label := range labels {
-				if selected == label {
-					m.layer = i
-					break
+	ui.Column().Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
+		ui.Text(s.mailText("layer")).Style(style.FontWeight(style.Bold))
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			picked := ui.NewSignal(selected)
+			ui.Select(picked, labels).Style(style.Grow(1), style.MinWidth(0)).OnChange(func() {
+				label := picked.Peek()
+				for i, item := range labels {
+					if item == label {
+						m.layer = i
+						s.bumpUI()
+						break
+					}
 				}
-			}
+			})
 			disabled := m.layer == 0 || m.savingOrPicking() ||
 				(m.resultReady && m.req.Layer != nil && slices.Equal(m.req.Layer, layers[m.layer-1].Path))
-			if rnpButton(c, s.mailText("layer_open")).Disabled(disabled).Clicked() && !disabled {
+			rnpButton(s.mailText("layer_open")).Disabled(disabled).OnClick(func() {
+				if m.layer == 0 || m.savingOrPicking() {
+					return
+				}
 				req := m.req
 				req.Layer = append([]int{}, layers[m.layer-1].Path...)
 				req.DefaultFingerprint = s.mailDefaultFP
 				req.SelectedFingerprint = ""
 				s.startMail(req)
-			}
+			})
 		})
 	})
 }
@@ -452,10 +478,11 @@ func (s *uiState) mailLayerLabel(layer mailpgp.Layer, number int) string {
 	return fmt.Sprintf(s.mailText("layer_label"), number, s.mailText(kind), subject)
 }
 
-func (s *uiState) viewMailSignatures(c *ui.Context) {
+func (s *uiState) viewMailSignatures() {
 	r := &s.mail.result
-	t := c.Theme()
-	ui.Text(c, s.mailText("signature_details")).FontSize(16).Bold()
+
+	ui.Text(s.mailText("signature_details")).Style(style.FontSize(16), style.FontWeight(style.Bold))
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, sig := range r.Signatures {
 		status := mailStatus{"sig." + string(sig.Status), "⚠"}
 		switch sig.Status {
@@ -470,37 +497,38 @@ func (s *uiState) viewMailSignatures(c *ui.Context) {
 		default:
 			status.key = "sig.unchecked"
 		}
-		ui.Column(c).Gap(4).Padding(8).Radius(6).Border(1, t.Border).Children(func() {
-			s.viewMailStatus(c, status)
-			s.mailDetail(c, "signer", sig.Signer.UserID)
+		ui.Column().Style(style.Gap(4), style.Padding(8), style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(func() {
+			s.viewMailStatus(status)
+			s.mailDetail("signer", sig.Signer.UserID)
 			fp := mailFingerprint(sig.Signer.Fingerprint)
 			if fp != "" {
-				s.viewMailFingerprint(c, "fingerprint", fp)
+				s.viewMailFingerprint("fingerprint", fp)
 			} else if sig.Signer.PacketID != "" {
-				s.mailDetail(c, "key_id", sig.Signer.PacketID)
+				s.mailDetail("key_id", sig.Signer.PacketID)
 			}
 			if primary := mailFingerprint(sig.Signer.PrimaryFingerprint); primary != "" && primary != fp {
-				s.viewMailFingerprint(c, "primary_fingerprint", primary)
+				s.viewMailFingerprint("primary_fingerprint", primary)
 			}
 			created := ""
 			if sig.CreatedUnix > 0 && sig.CreatedUnix <= 253402300799 {
 				created = time.Unix(int64(sig.CreatedUnix), 0).UTC().Format(mailTimeLayout)
 			}
-			s.mailDetail(c, "signed_at", created)
-			s.mailDetail(c, "algorithm", sig.Algorithm)
+			s.mailDetail("signed_at", created)
+			s.mailDetail("algorithm", sig.Algorithm)
 		})
 	}
 }
 
-func (s *uiState) viewMailFingerprint(c *ui.Context, label, fp string) {
-	ui.Column(c).Gap(2).Children(func() {
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, s.mailText(label)).Bold()
+func (s *uiState) viewMailFingerprint(label, fp string) {
+	c := ui.Current()
+	ui.Column().Style(style.Gap(2)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			ui.Text(s.mailText(label)).Style(style.FontWeight(style.Bold))
 			copyLabel := s.tr("btn.copy_fingerprint")
 			if label == "primary_fingerprint" {
 				copyLabel = s.mailText("copy_primary_fingerprint")
 			}
-			if rnpButton(c, copyLabel).Clicked() {
+			rnpButton(copyLabel).OnClick(func() {
 				c.WriteClipboardThen(fp, func(err error) {
 					if err != nil {
 						s.reportAsyncErr(err)
@@ -509,8 +537,8 @@ func (s *uiState) viewMailFingerprint(c *ui.Context, label, fp string) {
 					s.enqueueToast(s.tr("toast.fingerprint_copied"), "", "success")
 					s.invalidateAll()
 				})
-			}
+			})
 		})
-		ui.Text(c, groupFingerprint(fp)).FillWidth().MinWidth(0).Selectable()
+		ui.Text(groupFingerprint(fp)).Style(style.Width(style.Fill), style.MinWidth(0)).Selectable()
 	})
 }

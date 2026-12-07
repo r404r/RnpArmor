@@ -93,6 +93,8 @@
 - **方案**：保留签名覆盖的 MIME 字节，MSG 通过 CFB/MAPI 提取可无损取得的内容。密码学沿用固定 librnp，附件明文只在用户主动保存或完成外部拖放时写出。参见[实现方案](openpgp-mail-v4-design.md)。
 - **验收**：按原版样本 README 的预期运行 8 封邮件，补充异常与跨平台交互用例，逐条记录 v4 全部 14 项的预期、实际和结果。
 - Linux 已在 X11 的 Thunar 和 Wayland 的 Dolphin 实测附件拖出，以及同名冲突和取消。Wayland 拖入及撤离已有原生事件证据。 [原生交付说明](openpgp-mail-native-delivery.md)
+- **MyGo v1.0.0-beta.4**：打包脚本不再套用 `third_party/patches/mygo-v0.10.0-*.patch`（补丁对不上这一版）。悬停阶段拿不到本地路径；放下时仍收到 MyGo 交付的路径。Explorer、Finder 和 Dolphin 的悬停提示需要按这一行为重新验收。
+- **GTK 4**：Linux 拖出桥调用 GTK 3。MyGo 1.0 已加载 GTK 4，再打开 `libgtk-3.so.0` 会让进程退出，所以当前不加载该桥。X11 直接保存和 Wayland KIO 提供要等 GTK 4 移植。MyGo 自己的放下路径仍在。
 
 #### 待补原生环境手动验收
 
