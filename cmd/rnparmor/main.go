@@ -105,8 +105,12 @@ type uiState struct {
 	fileSig      string
 	fileDetached bool
 
-	textOp             int
-	textSplitPct       float32
+	textOp       int
+	textSplitPct float32
+	// studioFocus names the segmented control to focus after its own
+	// change rebuilds the page. The rebuild otherwise drops the keyboard
+	// before the next arrow, Home, or End.
+	studioFocus        int
 	textEncMode        int
 	textEncModeTouched bool
 	textEncHybrid      bool

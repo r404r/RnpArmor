@@ -16,12 +16,19 @@ func (s *uiState) viewTextStudio() {
 		s.textOp = studioOpEncrypt
 	}
 	op := s.bindInt(&s.textOp)
-	ui.Segmented(op,
+	textOps := ui.Segmented(op,
 		s.tr("op.encrypt"), s.tr("op.decrypt"), s.tr("op.sign"), s.tr("op.verify"),
-	).FillEqually().OnChange(func() {
+	).FillEqually()
+	textOps.OnChange(func() {
+		// The control updates its signal before this runs. Copy that value
+		// before cleanup and the rebuild, or the rebuild writes the old
+		// operation back over the control.
+		syncSegment(op, &s.textOp)
 		s.noteTextOpChanged()
+		s.studioFocus = studioFocusTextOp
 		s.bumpUI()
 	})
+	s.restoreStudioFocus(textOps, s.textOp, studioFocusTextOp)
 	ui.SplitPercent(s.bindF32(&s.textSplitPct), func() {
 		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			rnpCard().Style(style.Padding(12), style.Gap(8)).Children(func() {
@@ -43,12 +50,16 @@ func (s *uiState) viewFileWorkbench() {
 		s.fileOp = studioOpEncrypt
 	}
 	op := s.bindInt(&s.fileOp)
-	ui.Segmented(op,
+	fileOps := ui.Segmented(op,
 		s.tr("op.encrypt"), s.tr("op.decrypt"), s.tr("op.sign"), s.tr("op.verify"), s.mailText("tab"),
-	).FillEqually().OnChange(func() {
+	).FillEqually()
+	fileOps.OnChange(func() {
+		syncSegment(op, &s.fileOp)
 		s.noteFileOpChanged()
+		s.studioFocus = studioFocusFileOp
 		s.bumpUI()
 	})
+	s.restoreStudioFocus(fileOps, s.fileOp, studioFocusFileOp)
 	if s.fileOp == studioOpMail {
 		s.viewMailWorkbench()
 		return
@@ -64,6 +75,38 @@ func (s *uiState) viewFileWorkbench() {
 			s.viewFileRight()
 		})
 	}).Style(style.Grow(1), style.MinHeight(0))
+}
+
+const (
+	studioFocusNone = iota
+	studioFocusTextOp
+	studioFocusFileOp
+	studioFocusEncMode
+)
+
+// syncSegment copies a segmented control into the field it edits. OnChange
+// runs before the field watch, and the next build treats a stale field as
+// the source of truth.
+func syncSegment(sig *ui.Signal[int], dst *int) {
+	if sig == nil || dst == nil {
+		return
+	}
+	if got := sig.Peek(); *dst != got {
+		*dst = got
+	}
+}
+
+// restoreStudioFocus puts the keyboard back on the choice the user just
+// made. The page rebuild that follows OnChange otherwise drops it.
+func (s *uiState) restoreStudioFocus(seg *ui.ChoiceElement, index, which int) {
+	if s.studioFocus != which || seg == nil {
+		return
+	}
+	s.studioFocus = studioFocusNone
+	choice := seg.Choice(index)
+	if choice.Valid() {
+		choice.Focus()
+	}
 }
 
 func (s *uiState) viewTextLeft() {
@@ -319,10 +362,15 @@ func (s *uiState) encryptModeBlock(file bool) {
 		return
 	}
 	cur := ui.NewSignal(mode)
-	ui.Segmented(cur, s.tr("mode.password"), s.tr("mode.pubkey")).FillEqually().OnChange(func() {
+	modes := ui.Segmented(cur, s.tr("mode.password"), s.tr("mode.pubkey")).FillEqually()
+	modes.OnChange(func() {
+		// Read the control, then store it, then rebuild. The mode is not a
+		// watched field, so the rebuild must not run ahead of this write.
 		s.noteEncryptMode(file, cur.Peek())
+		s.studioFocus = studioFocusEncMode
 		s.bumpUI()
 	})
+	s.restoreStudioFocus(modes, mode, studioFocusEncMode)
 	if mode == encModePubKey {
 		ui.Text(s.tr("hint.mode_pubkey")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		s.recipientPicker()
