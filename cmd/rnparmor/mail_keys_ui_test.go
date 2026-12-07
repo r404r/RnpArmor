@@ -67,7 +67,7 @@ func TestMailKeyPreviewKeepsWrappedContentAndActionsReachable(t *testing.T) {
 					first := &hold.preview.Candidates[0]
 					longUID := strings.Repeat("中文 日本語 Long user ID ", 4) + "<qa@example.test>"
 					first.UIDs = []string{longUID}
-					first.Clues[0].Text = strings.Repeat("unbroken", 16) + ".asc"
+					first.Clues[0].Text = strings.Repeat("unbroken", 24) + ".asc"
 					first.Subkeys = []string{strings.Repeat("EF", 32)}
 					for i := 0; i < 3; i++ {
 						hold.preview.Candidates = append(hold.preview.Candidates, *first)
@@ -91,16 +91,16 @@ func TestMailKeyPreviewKeepsWrappedContentAndActionsReachable(t *testing.T) {
 					cancelAt, confirmAt := find(cancel), find(confirm)
 					checkBody := func(label string) {
 						t.Helper()
-						r := find(label)
-						// 1.0 Find is the full layout box. 0.10 intersected
-						// it with the scroll clip, which is the part a
-						// person sees above the pinned footer.
-						vis := r
-						if vis.Y < cancelAt.Y && vis.Y+vis.H > cancelAt.Y {
-							vis.H = cancelAt.Y - vis.Y
+						layout, ok := tt.Find(label)
+						if !ok || layout.W < 1 || layout.X < titleAt.X-1 || layout.X+layout.W > titleAt.X+titleAt.W {
+							t.Fatalf("%q exceeds the modal width: %+v title %+v", label, layout, titleAt)
 						}
-						if vis.H < 1 || vis.X < titleAt.X-1 || vis.X+vis.W > titleAt.X+titleAt.W || vis.Y+vis.H > cancelAt.Y {
-							t.Fatalf("%q does not fit above the modal footer: %+v title %+v (footer %+v)", label, r, titleAt, cancelAt)
+						// The full box can extend past the window at high zoom.
+						// AccessNamed measures the part clipped by the scroller.
+						item, ok := tt.AccessNamed(label)
+						vis := item.Bounds
+						if !ok || vis.W < 1 || vis.H < 1 || vis.Y < titleAt.Y+titleAt.H-1 || vis.Y+vis.H > cancelAt.Y {
+							t.Fatalf("%q is not visible between the title and footer: %+v title %+v footer %+v", label, vis, titleAt, cancelAt)
 						}
 					}
 					checkBody(state.mailText("key_hint_not_trust"))
